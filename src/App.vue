@@ -80,6 +80,8 @@ async function acceptInvite() {
   finally { sessionStorage.removeItem('folio-invite'); inviteToken.value = null; accepting = false }
 }
 watch(me, value => { if (value && inviteToken.value) void acceptInvite() })
+// After signing in from #/login, land on Home instead of keeping the login hash around.
+watch(me, value => { if (value && location.hash.startsWith('#/login')) navigate({ name: 'home' }) })
 
 // ---------- keyboard ----------
 let pendingG = false
