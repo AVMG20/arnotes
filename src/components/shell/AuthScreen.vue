@@ -11,14 +11,21 @@ import Logo from './Logo.vue'
 defineProps<{ inviteGroup?: string | null }>()
 const mode = ref<'login' | 'register'>('login')
 const name = ref('')
-const email = ref('olivia@folio.team')
-const password = ref('folio-demo')
+const email = ref('')
+const password = ref('')
 const busy = ref(false)
 const error = ref('')
 // Sign-up is offered when the instance allows it, or when the visitor holds an invite.
 const signupEnabled = ref(true)
+// Demo instance (FOLIO_DEMO=1): wiped + reseeded on every deploy, so the fixed demo accounts are
+// safe to surface directly.
+const demoEnabled = ref(false)
 onMounted(async () => {
-  try { signupEnabled.value = (await get<{ signup_enabled: boolean }>('/auth/config')).signup_enabled } catch { /* keep default */ }
+  try {
+    const config = await get<{ signup_enabled: boolean; demo: boolean }>('/auth/config')
+    signupEnabled.value = config.signup_enabled
+    demoEnabled.value = config.demo
+  } catch { /* keep defaults */ }
 })
 
 async function submit() {
@@ -29,14 +36,20 @@ async function submit() {
   } catch (e) { error.value = (e as Error).message }
   finally { busy.value = false }
 }
-function demo(address: string) { mode.value = 'login'; email.value = address; password.value = 'folio-demo'; void submit() }
+function demoFill(as: 'member' | 'client') {
+  mode.value = 'login'
+  email.value = as === 'member' ? 'olivia@folio.team' : 'client@folio.team'
+  password.value = 'folio-demo'
+  void submit()
+}
 </script>
 
 <template>
   <div class="relative grid min-h-full place-items-center overflow-hidden bg-sidebar px-4 py-10">
     <!-- Bold backdrop: a hard-edged accent slab + faint grid, no pastel gradients. -->
     <div class="pointer-events-none absolute inset-0 opacity-[.07] [background-image:linear-gradient(var(--foreground)_1px,transparent_1px),linear-gradient(90deg,var(--foreground)_1px,transparent_1px)] [background-size:48px_48px]" />
-    <div class="pointer-events-none absolute -top-40 -right-40 size-[520px] rotate-12 rounded-[80px] bg-primary opacity-20 blur-3xl" />
+    <!-- Cheap radial-gradient accent instead of a blurred blob — CSS blur filters stall rendering. -->
+    <div class="pointer-events-none absolute -top-40 -right-40 size-[520px] rounded-[80px] opacity-20 [background:radial-gradient(closest-side,var(--primary),transparent)]" />
 
     <form class="relative w-full max-w-[360px]" @submit.prevent="submit">
       <div class="mb-8 flex items-center gap-2.5">
@@ -73,13 +86,12 @@ function demo(address: string) { mode.value = 'login'; email.value = address; pa
         </button>
       </p>
 
-      <div class="mt-8 rounded-lg border bg-background/60 p-3 backdrop-blur">
-        <div class="section-label mb-2">Demo workspace · password <code class="font-mono normal-case">folio-demo</code></div>
-        <div class="grid grid-cols-2 gap-2">
-          <Button type="button" variant="outline" size="sm" @click="demo('olivia@folio.team')">Team member</Button>
-          <Button type="button" variant="outline" size="sm" @click="demo('client@folio.team')">Client view</Button>
-        </div>
-      </div>
+      <p v-if="demoEnabled" class="mt-4 text-center text-xs text-muted-foreground">
+        Preview the demo as
+        <button type="button" class="font-medium text-foreground underline-offset-2 hover:underline" @click="demoFill('member')">Team member</button>
+        ·
+        <button type="button" class="font-medium text-foreground underline-offset-2 hover:underline" @click="demoFill('client')">Client</button>
+      </p>
     </form>
   </div>
 </template>

@@ -107,7 +107,9 @@ interface ProjectMember { project_id: number; member_id: number; role: ProjectRo
 
 ## Auth & workspaces (groups)
 
-- `GET /auth/config` → `{signup_enabled: boolean}` (public; `false` when `FOLIO_ALLOW_SIGNUP=0`).
+- `GET /auth/config` → `{signup_enabled: boolean, demo: boolean}` (public; `signup_enabled` is
+  `false` when `FOLIO_ALLOW_SIGNUP=0`; `demo` is `true` when `FOLIO_DEMO=1` — the frontend uses it
+  to show the "preview the demo" links on the sign-in screen).
 - `POST /auth/register {name,email,password, invite?}` → `{member}` (+cookie). New users have no group yet.
   `invite` = invite token (`{id}.{secret}` from the `/invite/{token}` link). Required when sign-up is
   disabled (`403 "Sign-up is invite only"` / `"This invite link is invalid or expired"` / `"This invite

@@ -46,6 +46,10 @@ type ApiResult<T> = Result<Json<T>, ApiError>;
 struct AppState {
     db: Db,
     events: broadcast::Sender<realtime::Event>,
+    /// Resolved once at startup from `FOLIO_DEMO` (tests set this explicitly instead of the
+    /// process-wide env var, since tests run concurrently). Gates `demo_enabled` in `/auth/config`
+    /// and whether `POST /auth/demo` exists at all (404 when off).
+    demo_enabled: bool,
 }
 
 impl AppState {
@@ -291,8 +295,10 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> impl IntoR
     ([(header::SET_COOKIE, security::clear_session_cookie(&headers))], StatusCode::NO_CONTENT)
 }
 #[derive(Serialize)]
-struct AuthConfig { signup_enabled: bool }
-async fn auth_config() -> Json<AuthConfig> { Json(AuthConfig { signup_enabled: security::config().allow_signup }) }
+struct AuthConfig { signup_enabled: bool, demo: bool }
+async fn auth_config(State(state): State<AppState>) -> Json<AuthConfig> {
+    Json(AuthConfig { signup_enabled: security::config().allow_signup, demo: state.demo_enabled })
+}
 
 /// Stores the active group on the caller's session. Takes the already-held DB guard (the DB
 /// mutex is not re-entrant).
@@ -625,14 +631,25 @@ async fn delete_member(State(state): State<AppState>, headers: HeaderMap, Path(i
 // Websocket (`GET /api/ws`): upgrade, per-socket loop, presence and ephemeral relays live in
 // `realtime.rs` (`realtime::websocket`).
 
-/// Opens + migrates the database and builds the shared state. Used by `main` and the tests.
+/// Opens + migrates the database and builds the shared state, from `FOLIO_DEMO`. Used by `main`.
 fn open_state(db_path: &str) -> Result<AppState, Box<dyn std::error::Error>> {
+    open_state_with(db_path, db::demo_enabled())
+}
+
+/// Same as `open_state`, but with the demo flag passed explicitly instead of read from the
+/// process-wide env var — used directly by the tests so toggling demo mode never touches it
+/// (tests run concurrently and share one process).
+fn open_state_with(db_path: &str, demo: bool) -> Result<AppState, Box<dyn std::error::Error>> {
     let upload_dir = attachments::configure(db_path)?; // FOLIO_UPLOAD_DIR / FOLIO_MAX_UPLOAD_MB
+    if demo {
+        // A demo instance is wiped clean and reseeded on every start (= every deploy), so nothing
+        // ever accumulates: delete the SQLite file + its WAL/SHM sidecars and empty the uploads
+        // dir before opening anything. Never runs outside demo mode.
+        wipe_for_demo(db_path, &upload_dir)?;
+    }
     let conn = Connection::open(db_path)?;
     pool::configure(&conn)?; // busy_timeout + foreign_keys (WAL is set in db::init)
-    let demo_password = env::var("FOLIO_DEMO_PASSWORD").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| "folio-demo".into());
-    let demo_hash = password_hash(&demo_password).map_err(|e| e.1)?;
-    db::init(&conn, &demo_hash)?;
+    db::init(&conn)?;
     security::init_schema(&conn)?;
     inbox::init_schema(&conn)?;
     profile::init_schema(&conn)?;
@@ -644,13 +661,36 @@ fn open_state(db_path: &str) -> Result<AppState, Box<dyn std::error::Error>> {
     attachments::startup_sweep(&conn);
     tracing::info!(dir = %upload_dir.display(), "attachments directory");
     let _ = dummy_password_hash();
-    if db::seed_demo_enabled() && demo_password == "folio-demo" && security::config().secure_cookie == Some(true) {
-        tracing::warn!("demo accounts use the default password. Set FOLIO_SEED_DEMO=0 (or FOLIO_DEMO_PASSWORD) in production.");
+    if demo {
+        // Fixed, publicly-known password for every demo account: fine, since a demo instance is
+        // wiped and reseeded on every deploy and holds no real data.
+        let demo_hash = password_hash(db::DEMO_PASSWORD).map_err(|e| e.1)?;
+        db::seed_demo(&conn, &demo_hash)?;
     }
     let (events, _) = broadcast::channel(1024);
     let readers = env::var("FOLIO_DB_READERS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(8);
     let db = pool::Database::new(conn, db_path, readers)?;
-    Ok(AppState { db, events })
+    Ok(AppState { db, events, demo_enabled: demo })
+}
+
+/// Deletes the SQLite file (+ `-wal`/`-shm` sidecars) and empties the uploads directory, so a demo
+/// instance starts every deploy from nothing before `db::seed_demo` repopulates it. Only ever
+/// called when `FOLIO_DEMO` is on.
+fn wipe_for_demo(db_path: &str, upload_dir: &std::path::Path) -> std::io::Result<()> {
+    for suffix in ["", "-wal", "-shm"] {
+        match std::fs::remove_file(format!("{db_path}{suffix}")) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if upload_dir.is_dir() {
+        for entry in std::fs::read_dir(upload_dir)? {
+            let path = entry?.path();
+            if path.is_dir() { std::fs::remove_dir_all(&path)?; } else { std::fs::remove_file(&path)?; }
+        }
+    }
+    Ok(())
 }
 
 /// Periodic jobs. Not started by the tests.

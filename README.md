@@ -1,26 +1,34 @@
 # Folio
 
-A lightweight Asana-style workspace built with Vue, Rust, and SQLite. Projects, people, and tasks are stored locally in `server/folio.db` by default.
+Fast, realtime, self-hosted project management — a Plane / Asana-style workspace built with **Rust (axum) + SQLite** and **Vue 3**. MIT licensed.
 
-## Run locally
+- **Five views** over the same tasks: List, Board, Table, Calendar, Timeline — with filters, grouping, bulk edits and saved views
+- **Custom workflows**: per-project states (edit columns right on the board) and typed custom properties
+- **Realtime**: presence, "is typing…", live description drafts, instant updates over WebSockets
+- **Inbox**: mentions, assignments, replies and status changes with message context
+- **Rich tasks**: rich-text descriptions, checklists, sub-tasks, relations (blocks / relates / duplicate), attachments, comments with reactions and threads, watchers
+- **Access control**: workspaces, per-project roles (admin / editor / viewer), client accounts, invite links
+- **Production-ready**: hashed DB sessions, CSRF/Origin checks, rate limits, strict CSP, automatic backups, health checks, graceful shutdown
 
-In two terminals:
+## Deploy
 
-```sh
-cd server && cargo run
-```
-
-```sh
-npm install && npm run dev
-```
-
-Open http://localhost:5173. The database and demo workspace are created on the first start. Sign in as `olivia@folio.team` with password `folio-demo` for the employee view. A client preview account and API details are documented in [server/README.md](server/README.md).
-
-## Production build
+One container, one volume. See **[DEPLOY.md](DEPLOY.md)** — including a ready-made Coolify file (`docker-compose.coolify.yml`).
 
 ```sh
-npm run build
-cd server && cargo run --release
+docker compose up -d --build   # uncomment the ports: block in docker-compose.yml for http://localhost:3000
 ```
 
-The Rust server serves the built Vue app at http://localhost:3001. Set `DATABASE_URL` to choose a SQLite file and `PORT` to change the server port.
+## Develop
+
+```sh
+cd server && cargo run          # API on http://localhost:3001
+npm install && npm run dev      # web app on http://localhost:5173 (proxies /api)
+```
+
+Start the server with `FOLIO_DEMO=1` to get the demo workspace (wiped and reseeded on every start). Tests: `cd server && cargo test`, `npm test`.
+
+Docs: [API](docs/API.md) · [Changelog](docs/CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
+
+## License
+
+[MIT](LICENSE)

@@ -29,9 +29,9 @@ services:
       FOLIO_TRUST_PROXY: ${FOLIO_TRUST_PROXY:-1}
       FOLIO_ORIGIN: ${FOLIO_ORIGIN:-}
       FOLIO_ALLOW_SIGNUP: ${FOLIO_ALLOW_SIGNUP:-1}
-      # Demo data is OFF by default. Only for throwaway demo instances:
-      FOLIO_SEED_DEMO: ${FOLIO_SEED_DEMO:-0}
-      FOLIO_DEMO_PASSWORD: ${FOLIO_DEMO_PASSWORD:-}
+      # Demo instance is OFF by default. Set to 1 for a throwaway public demo: wipes and reseeds
+      # the database (and uploads) on every start/deploy. Local dev: FOLIO_DEMO=1 cargo run.
+      FOLIO_DEMO: ${FOLIO_DEMO:-0}
       # Task attachments are stored next to the DB in /data/uploads (same volume);
       # override with FOLIO_UPLOAD_DIR. Per-file size limit in MB:
       FOLIO_MAX_UPLOAD_MB: ${FOLIO_MAX_UPLOAD_MB:-25}

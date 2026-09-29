@@ -48,7 +48,7 @@ ENV DATABASE_URL=/data/folio.db \
     STATIC_DIR=/app/dist \
     FOLIO_SECURE_COOKIE=1 \
     FOLIO_TRUST_PROXY=1 \
-    FOLIO_SEED_DEMO=0
+    FOLIO_DEMO=0
 
 VOLUME ["/data"]
 EXPOSE 3000

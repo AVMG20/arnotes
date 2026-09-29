@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import AppSidebar from '@/components/shell/AppSidebar.vue'
 import TopBar from '@/components/shell/TopBar.vue'
 import AuthScreen from '@/components/shell/AuthScreen.vue'
+import LandingPage from '@/components/shell/LandingPage.vue'
 import Onboarding from '@/components/shell/Onboarding.vue'
 import QuickCreate from '@/components/shell/QuickCreate.vue'
 import CommandPalette from '@/components/shell/CommandPalette.vue'
@@ -37,6 +38,9 @@ const collapsed = ref(readCollapsed())
 function readCollapsed() { try { return localStorage.getItem('folio-sidebar') === 'collapsed' } catch { return false } }
 watch(collapsed, v => { try { localStorage.setItem('folio-sidebar', v ? 'collapsed' : 'open') } catch { /* ignore */ } })
 const mobileNav = ref(false)
+// Logged-out visitors see the landing page; `#/login` (or a pending invite) shows the sign-in form.
+const wantsLogin = ref(location.hash.startsWith('#/login'))
+window.addEventListener('hashchange', () => { wantsLogin.value = location.hash.startsWith('#/login') })
 const shortcutsOpen = ref(false)
 
 // A project route pointing at a deleted / foreign project falls back to Home.
@@ -117,7 +121,13 @@ const currentView = computed(() => (route.value.name === 'project' ? views[route
     <Toaster :theme="dark ? 'dark' : 'light'" position="bottom-right" rich-colors close-button />
 
     <div v-if="!authReady" class="grid h-full place-items-center bg-sidebar text-muted-foreground"><Loader2 class="size-5 animate-spin" /></div>
-    <AuthScreen v-else-if="!me" :invite-group="inviteGroup" />
+    <template v-else-if="!me">
+      <div v-if="wantsLogin || inviteGroup" class="relative h-full">
+        <a href="#/" class="absolute top-4 left-4 z-10 text-xs text-muted-foreground hover:text-foreground">← Back to home</a>
+        <AuthScreen :invite-group="inviteGroup" />
+      </div>
+      <LandingPage v-else />
+    </template>
     <Onboarding v-else-if="noWorkspace" />
 
     <div v-else class="flex h-full overflow-hidden bg-sidebar">

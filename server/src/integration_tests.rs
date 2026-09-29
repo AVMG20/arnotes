@@ -19,7 +19,7 @@ fn init_env() {
         // Set once, before anything reads them (config/attachments cache these in OnceLocks).
         std::env::set_var("FOLIO_UPLOAD_DIR", base.join("uploads"));
         std::env::set_var("FOLIO_MAX_UPLOAD_MB", "1");
-        std::env::set_var("FOLIO_SEED_DEMO", "0");
+        std::env::set_var("FOLIO_DEMO", "0");
         std::env::set_var("FOLIO_BACKUP_DIR", base.join("backups"));
         std::env::set_var("STATIC_DIR", &statics);
     });
@@ -386,4 +386,85 @@ async fn readers_cannot_write() {
     assert!(n.is_err());
     let count = t.state.read(|db| Ok(db.query_row("SELECT COUNT(*) FROM groups WHERE name='a'", [], |r| r.get::<_, i64>(0))?)).await.unwrap();
     assert_eq!(count, 0, "write_tx rolls back on Err");
+}
+
+// ---------- FOLIO_DEMO ----------
+// `open_state_with` takes the demo flag directly (instead of reading the process-wide
+// `FOLIO_DEMO` env var) so these can run concurrently with every other test.
+
+#[tokio::test]
+async fn demo_login_works_only_in_demo_mode() {
+    init_env();
+    let login = |ip: u8, app: &Router, email: &str, password: &str| {
+        let mut req = Request::builder().method("POST").uri("/api/auth/login").header("host", "localhost:3001")
+            .header("content-type", "application/json")
+            .body(Body::from(json!({"email": email, "password": password}).to_string())).unwrap();
+        req.extensions_mut().insert(ConnectInfo(SocketAddr::from(([10, 9, 0, ip], 40000))));
+        app.clone().oneshot(req)
+    };
+
+    // Demo mode: /auth/config advertises it, and both seeded accounts sign in with the fixed
+    // demo password.
+    let demo_dir = tempfile::tempdir().unwrap();
+    let demo_state = open_state_with(demo_dir.path().join("folio.db").to_str().unwrap(), true).unwrap();
+    let demo_app = build_app(demo_state.clone());
+    let mut cfg_req = Request::builder().uri("/api/auth/config").header("host", "localhost:3001").body(Body::empty()).unwrap();
+    cfg_req.extensions_mut().insert(ConnectInfo(SocketAddr::from(([10, 9, 0, 1], 40000))));
+    let cfg = demo_app.clone().oneshot(cfg_req).await.unwrap();
+    let cfg_body: Value = serde_json::from_slice(&cfg.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(cfg_body["demo"], true);
+    let res = login(2, &demo_app, "olivia@folio.team", "folio-demo").await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "team member demo login");
+    let res = login(3, &demo_app, "client@folio.team", "folio-demo").await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "client demo login");
+
+    // Production (no FOLIO_DEMO): nothing was seeded, so the same credentials don't exist.
+    let prod = &TestApp::new(94);
+    let cfg = prod.call("GET", "/api/auth/config", None, None).await;
+    assert_eq!(cfg.body["demo"], false);
+    let res = login(4, &prod.app, "olivia@folio.team", "folio-demo").await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "no demo account outside demo mode");
+}
+
+#[tokio::test]
+async fn production_start_never_seeds_demo_data() {
+    let t = &TestApp::new(95);
+    let members: i64 = t.exec(|db| db.query_row("SELECT COUNT(*) FROM members", [], |r| r.get(0))).unwrap();
+    let projects: i64 = t.exec(|db| db.query_row("SELECT COUNT(*) FROM projects", [], |r| r.get(0))).unwrap();
+    assert_eq!((members, projects), (0, 0), "a production start must never seed demo data");
+}
+
+#[tokio::test]
+async fn demo_start_wipes_pre_existing_data() {
+    init_env();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("folio.db");
+    let path = path.to_str().unwrap();
+
+    // A real (non-demo) instance with real data...
+    {
+        let state = open_state_with(path, false).unwrap();
+        state.db.writer().execute(
+            "INSERT INTO members(name,email,color,role,password_hash) VALUES('Real User','real@example.com','#123456','Admin','x')",
+            [],
+        ).unwrap();
+        let count: i64 = state.db.writer().query_row("SELECT COUNT(*) FROM members", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 1);
+        // Dropped at the end of this block, closing every connection so the file can be replaced.
+    }
+
+    // ...started again with FOLIO_DEMO on wipes it completely and reseeds the demo workspace fresh.
+    let state = open_state_with(path, true).unwrap();
+    let app = build_app(state.clone());
+    let real: i64 = state.db.writer().query_row("SELECT COUNT(*) FROM members WHERE email='real@example.com'", [], |r| r.get(0)).unwrap();
+    assert_eq!(real, 0, "pre-existing data must be wiped when demo mode starts");
+    let olivia: i64 = state.db.writer().query_row("SELECT COUNT(*) FROM members WHERE email='olivia@folio.team'", [], |r| r.get(0)).unwrap();
+    assert_eq!(olivia, 1, "demo workspace must be reseeded fresh");
+
+    let mut req = Request::builder().method("POST").uri("/api/auth/login").header("host", "localhost:3001")
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"email":"olivia@folio.team","password":"folio-demo"}).to_string())).unwrap();
+    req.extensions_mut().insert(ConnectInfo(SocketAddr::from(([10, 9, 0, 5], 40000))));
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "seeded demo account can sign in after the wipe+reseed");
 }

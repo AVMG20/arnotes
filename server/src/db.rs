@@ -43,7 +43,9 @@ pub fn derive_identifier(name: &str, taken: &[String]) -> String {
 
 /// Creates the full current schema on a fresh database (all `IF NOT EXISTS`, so harmless to
 /// re-run) and migrates any legacy tables (pre-groups, pre-fields, pre-subtasks) in place.
-pub fn init(db: &Connection, demo_password_hash: &str) -> rusqlite::Result<()> {
+/// Demo seeding is a separate step (`seed_demo`, called by `main::open_state_with` after this) —
+/// this function never seeds and never depends on demo mode.
+pub fn init(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch("PRAGMA journal_mode = WAL;")?;
     // Project access control arrived with `project_members`; remember whether this DB predates it
     // so existing projects are backfilled exactly once (see step 6).
@@ -266,14 +268,10 @@ pub fn init(db: &Connection, demo_password_hash: &str) -> rusqlite::Result<()> {
     db.execute("CREATE INDEX IF NOT EXISTS idx_projects_group ON projects(group_id,id)", [])?;
 
     // --- 5. Ensure every member has a password, fold legacy ungrouped data into a group ---
-    let seed_demo = seed_demo_enabled();
-    // The demo Client account is only ever created on a DB that is being demo-seeded.
-    if seed_demo && !demo_already_seeded(db)? {
-        db.execute("INSERT OR IGNORE INTO members(name,email,color,role,password_hash) VALUES('Client Preview','client@folio.team','#98a8bc','Client',?)", [demo_password_hash])?;
-    }
-    // Legacy members without a password: demo password in demo mode, otherwise a locked hash
-    // ('!' never verifies) so production never ends up with a well-known password.
-    db.execute("UPDATE members SET password_hash=? WHERE password_hash=''", [if seed_demo { demo_password_hash } else { "!" }])?;
+    // Legacy members without a password get a locked hash ('!' never verifies) so production
+    // never ends up with a well-known password. (Demo accounts are always inserted with a real
+    // hash by `seed_demo`, so this never touches them.)
+    db.execute("UPDATE members SET password_hash='!' WHERE password_hash=''", [])?;
 
     let orphan_projects: i64 = db.query_row("SELECT COUNT(*) FROM projects WHERE group_id IS NULL", [], |r| r.get(0))?;
     let ungrouped_members: i64 = db.query_row("SELECT COUNT(*) FROM members m WHERE NOT EXISTS(SELECT 1 FROM group_members gm WHERE gm.member_id=m.id)", [], |r| r.get(0))?;
@@ -307,9 +305,6 @@ pub fn init(db: &Connection, demo_password_hash: &str) -> rusqlite::Result<()> {
         }
     }
 
-    if seed_demo {
-        seed_fresh_if_empty(db, demo_password_hash)?;
-    }
     augment_existing_groups(db)?;
     // --- 6. Project access backfill (once, when upgrading a DB that predates project_members):
     // keep today's behaviour — employees become editors, Clients viewers, the lead admin.
@@ -328,37 +323,33 @@ pub fn init(db: &Connection, demo_password_hash: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Rich demo dataset for a brand-new database (no projects anywhere yet).
-/// `FOLIO_SEED_DEMO` (default on for local dev; the Docker image defaults it to 0).
-pub fn seed_demo_enabled() -> bool {
-    std::env::var("FOLIO_SEED_DEMO").map(|v| v.trim() != "0" && !v.trim().eq_ignore_ascii_case("false")).unwrap_or(true)
-}
-
-/// Seeding runs at most once per database. Without this marker a real workspace whose projects
-/// were all deleted would be re-seeded on restart (re-creating demo Admins with a known password).
-fn demo_already_seeded(db: &Connection) -> rusqlite::Result<bool> {
-    db.execute("CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", [])?;
-    db.query_row("SELECT EXISTS(SELECT 1 FROM app_meta WHERE key='demo_seeded')", [], |r| r.get(0))
-}
-
-fn seed_fresh_if_empty(db: &Connection, demo_password_hash: &str) -> rusqlite::Result<()> {
-    if demo_already_seeded(db)? { return Ok(()); }
-    let count: i64 = db.query_row("SELECT COUNT(*) FROM projects", [], |r| r.get(0))?;
-    if count > 0 {
-        db.execute("INSERT OR IGNORE INTO app_meta(key,value) VALUES('demo_seeded','existing-data')", [])?;
-        return Ok(());
+/// `FOLIO_DEMO=1` = demo instance: `main::open_state_with` wipes the whole database + uploads dir
+/// on every start and this module reseeds it fresh (see `seed_demo`). Off by default (production).
+pub fn demo_enabled() -> bool {
+    match std::env::var("FOLIO_DEMO") {
+        Ok(v) => { let v = v.trim(); v != "0" && !v.eq_ignore_ascii_case("false") }
+        Err(_) => false,
     }
+}
 
-    db.execute_batch("BEGIN;")?;
-    let members = [
-        ("Olivia Rhye", "olivia@folio.team", "#9b8fe6", "Admin"),
-        ("Phoenix Baker", "phoenix@folio.team", "#e3a589", "Member"),
-        ("Lana Steiner", "lana@folio.team", "#83b8b1", "Member"),
-        ("Demi Wilkinson", "demi@folio.team", "#c29cb8", "Member"),
-        ("Client Preview", "client@folio.team", "#98a8bc", "Client"),
-    ];
+/// Fixed, publicly-known password shared by every seeded demo account. Fine: a demo instance is
+/// wiped and reseeded on every deploy and never holds real data.
+pub const DEMO_PASSWORD: &str = "folio-demo";
+
+const DEMO_MEMBERS: [(&str, &str, &str, &str); 5] = [
+    ("Olivia Rhye", "olivia@folio.team", "#9b8fe6", "Admin"),
+    ("Phoenix Baker", "phoenix@folio.team", "#e3a589", "Member"),
+    ("Lana Steiner", "lana@folio.team", "#83b8b1", "Member"),
+    ("Demi Wilkinson", "demi@folio.team", "#c29cb8", "Member"),
+    ("Client Preview", "client@folio.team", "#98a8bc", "Client"),
+];
+
+/// Inserts (or refreshes the password hash of) the 5 fixed demo accounts. Returns their ids by
+/// email. `members.role` is intentionally left at its default here — the workspace-scoped role
+/// that actually matters is set on `group_members` by `seed_demo_content`.
+fn seed_demo_members(db: &Connection, demo_password_hash: &str) -> rusqlite::Result<HashMap<&'static str, i64>> {
     let mut member_ids: HashMap<&str, i64> = HashMap::new();
-    for (name, email, color, _) in members {
+    for (name, email, color, _) in DEMO_MEMBERS {
         db.execute(
             "INSERT INTO members(name,email,color,role,password_hash) VALUES(?,?,?,'Member',?) ON CONFLICT(email) DO UPDATE SET password_hash=excluded.password_hash",
             params![name, email, color, demo_password_hash],
@@ -366,20 +357,34 @@ fn seed_fresh_if_empty(db: &Connection, demo_password_hash: &str) -> rusqlite::R
         let id: i64 = db.query_row("SELECT id FROM members WHERE email=?", [email], |r| r.get(0))?;
         member_ids.insert(email, id);
     }
+    Ok(member_ids)
+}
+
+/// Seeds the demo workspace into what `main::open_state_with` has just guaranteed is an empty
+/// database (it wipes the SQLite file before opening whenever demo mode is on — see there). Called
+/// unconditionally on every demo-mode start; there is no "already seeded" check because the
+/// database never has anything else in it by the time this runs.
+pub fn seed_demo(db: &Connection, demo_password_hash: &str) -> rusqlite::Result<()> {
+    db.execute_batch("BEGIN;")?;
+    let member_ids = seed_demo_members(db, demo_password_hash)?;
+    let olivia = member_ids["olivia@folio.team"];
+    db.execute("INSERT INTO groups(name,created_by) VALUES('Studio North',?)", [olivia])?;
+    let group_id = db.last_insert_rowid();
+    seed_demo_content(db, group_id, &member_ids)?;
+    db.execute_batch("COMMIT;")?;
+    Ok(())
+}
+
+/// Populates an already-created, empty group with the full demo dataset: memberships, 4 projects
+/// + access, labels, custom fields, ~31 tasks, a few comments/events.
+fn seed_demo_content(db: &Connection, group_id: i64, member_ids: &HashMap<&str, i64>) -> rusqlite::Result<()> {
     let olivia = member_ids["olivia@folio.team"];
     let phoenix = member_ids["phoenix@folio.team"];
     let lana = member_ids["lana@folio.team"];
     let demi = member_ids["demi@folio.team"];
     let client = member_ids["client@folio.team"];
 
-    // On a brand-new DB, step 5 already folded the pre-inserted demo Client into an (empty)
-    // "Studio North" group; reuse it instead of creating a duplicate the Client would land in.
-    let existing: Option<i64> = db.query_row("SELECT id FROM groups WHERE name='Studio North' ORDER BY id LIMIT 1", [], |r| r.get(0)).optional()?;
-    let group_id = match existing {
-        Some(id) => { db.execute("UPDATE groups SET created_by=? WHERE id=?", params![olivia, id])?; id }
-        None => { db.execute("INSERT INTO groups(name,created_by) VALUES('Studio North',?)", [olivia])?; db.last_insert_rowid() }
-    };
-    for (email, role) in members.iter().map(|(_, e, _, r)| (*e, *r)) {
+    for (_, email, _, role) in DEMO_MEMBERS {
         db.execute("INSERT OR REPLACE INTO group_members(group_id,member_id,role) VALUES(?,?,?)", params![group_id, member_ids[email], role])?;
     }
 
@@ -545,8 +550,6 @@ fn seed_fresh_if_empty(db: &Connection, demo_password_hash: &str) -> rusqlite::R
     db.execute("INSERT INTO task_updates(task_id,member_id,kind,content) VALUES(?,?,'note',?)", params![web_task(3), demi, "Blocked briefly on final copy, unblocked now."])?;
     db.execute("INSERT INTO task_updates(task_id,member_id,kind,content) VALUES(?,?,'event',?)", params![task_ids[15], lana, "assigned Lana Steiner"])?;
 
-    db.execute("INSERT OR IGNORE INTO app_meta(key,value) VALUES('demo_seeded',datetime('now'))", [])?;
-    db.execute_batch("COMMIT;")?;
     Ok(())
 }
 

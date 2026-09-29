@@ -33,9 +33,9 @@ services:
       # Sign-up: leave on until you've created your own account + workspace, then set to 0
       # (invite links keep working when sign-up is off).
       - FOLIO_ALLOW_SIGNUP=${FOLIO_ALLOW_SIGNUP:-1}
-      # Demo data — keep 0 in production (demo accounts share one known password).
-      - FOLIO_SEED_DEMO=${FOLIO_SEED_DEMO:-0}
-      - FOLIO_DEMO_PASSWORD=${FOLIO_DEMO_PASSWORD:-}
+      # Demo instance — set to 1 for a public demo: wipes and reseeds the database (and uploads)
+      # on every deploy. Keep 0 (default) in production.
+      - FOLIO_DEMO=${FOLIO_DEMO:-0}
       # Attachments (stored in /data/uploads on the same volume).
       - FOLIO_MAX_UPLOAD_MB=${FOLIO_MAX_UPLOAD_MB:-25}
       # Automatic SQLite backups into /data/backups (0 disables).

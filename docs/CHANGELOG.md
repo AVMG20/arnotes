@@ -15,6 +15,24 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-09-29 — Demo instance: single `FOLIO_DEMO` flag, wipe-and-reseed on every start
+- [feature] Replaced the old `FOLIO_SEED_DEMO`/`FOLIO_DEMO_RESET`/`FOLIO_DEMO_PASSWORD` combo (and
+  the half-built `POST /auth/demo` + demo-account edit protections) with one flag: `FOLIO_DEMO=1`.
+  On every server start in demo mode, `main::open_state_with` deletes the SQLite file (+
+  `-wal`/`-shm`) and empties the uploads dir *before* opening anything, then `db::seed_demo` seeds
+  the fixed "Studio North" demo workspace fresh — so a redeploy always resets a public demo
+  instance, and nothing ever needs an "already seeded" marker. Without `FOLIO_DEMO` (default,
+  production), nothing is ever seeded and nothing is ever wiped. Demo accounts
+  (`olivia@folio.team`, `client@folio.team`, …) all use the fixed password `folio-demo` and sign in
+  through the normal `POST /auth/login` — no special endpoint. All edits are allowed on demo
+  accounts (removed the `profile.rs`/`main.rs` "demo accounts can't be changed" checks — a redeploy
+  wipes it anyway). `GET /auth/config` now returns `{signup_enabled, demo}`; the sign-in screen
+  shows a small "Preview the demo as **Team member** · **Client**" line when `demo` is true, which
+  pre-fills the email/password fields and submits like a normal login (`AuthScreen.vue`). Removed
+  the decorative `blur-3xl` blob (cheap `radial-gradient` div instead — CSS blur filters stall
+  rendering) and `backdrop-blur` from the old big demo box. — `db.rs`, `main.rs`, `profile.rs`,
+  `security.rs`, `AuthScreen.vue`, `Dockerfile`, `docker-compose*.yml`, `DEPLOY.md`, `API.md`
+
 ### 2026-09-29 — Production & operations: DB pool, logging, graceful shutdown, backups, tests, CI
 - [perf] **DB access model** (`server/src/pool.rs`): `state.db` = one **writer** connection (mutex) + an r2d2 pool of **read-only** connections (`PRAGMA query_only`; WAL readers never wait for the writer). `AppState::read(|db| ..)`, `write(|db| ..)` and `write_tx(|db| ..)` (one `BEGIN IMMEDIATE` transaction, rollback on Err) run the closure on tokio's blocking pool. **Use these in all new handler code**; `lock(&state.db)` is legacy (sync writer guard). Pattern: `state.clone().write(move |db| { ...; state.emit(..); Ok(Json(x)) }).await` (no `.await` inside; move owned inputs in). Auth helpers (`session_info`, `session_member`, `active_group`) read through the pool; the 10-min sliding session touch is written in the background (`security::peek_session` + `touch_session`). Converted: workspace snapshot (read), all task/label/field handlers (`create_task`/`patch_task` in `write_tx` → a failing PATCH no longer leaves partial writes), comments create/edit/delete/reactions, inbox list/count, project-access endpoints, all group/invite/project/member handlers in main.rs, attachment list/download reads, websocket auth + ACL checks (`realtime.rs` → reader pool). **Todo (still `lock`)**: `trash.rs`, `views.rs`, `watchers.rs`, `profile.rs`, `inbox::bulk`, attachment upload/delete, background jobs — mechanical, convert when those files are quiet. — `pool.rs`, `main.rs`, `tasks.rs`, `comments.rs`, `access.rs`, `inbox.rs`, `realtime.rs`, `attachments.rs`
 - [ops] Structured logging with `tracing` (`RUST_LOG`, `FOLIO_LOG_JSON=1` for JSON lines; no ANSI when not a tty). One access-log event per request (method, path with invite tokens redacted, status, latency, `request_id`); `x-request-id` kept from the proxy or generated, echoed on the response. No headers/cookies/query strings logged; probes not logged. All `println!/eprintln!` replaced by `tracing::{info,warn,error}!`. — `ops.rs`
@@ -108,6 +126,12 @@ Most plumbing lives in the new `server/src/security.rs` (sessions, rate limits, 
 - [frontend] `TaskAttachments.vue` (mounted in `TaskPeek.vue` between description and sub-tasks): thumbnail/file-type grid, uploader + size + time, lightbox (←/→, download, delete), upload button, drag & drop anywhere over the task panel (full-panel overlay; captured before TipTap), paste (Ctrl+V; inside editors only images), per-file XHR progress + cancel, client-side size check (limit from `X-Max-Upload-Bytes`). Reloads when the snapshot's `task.attachments` count changes (remote `attachments_changed` falls through to the snapshot refresh in `stores/realtime.ts`). Helpers in `src/lib/attachments.ts`; `Attachment` type + optional `Task.attachments` in `types.ts`.
 - [deploy] Uploads live in `/data/uploads` (same volume as the DB) — Dockerfile, docker-compose (`FOLIO_MAX_UPLOAD_MB`), DEPLOY.md (env + backups); `.gitignore` ignores `uploads/`.
 - [not done] Inline images in the description editor (TipTap has no Image extension yet; files dropped on the editor become attachments instead). Views don't show a paperclip count yet — `task.attachments` is available for that.
+
+### 2026-09-29 — Public landing page + MIT
+- [feat] Logged-out visitors get a marketing landing page (`shell/LandingPage.vue`): hero with a live HTML product mock (real status/priority/avatar atoms, no image assets), measured performance metrics, feature grid, self-host section, open-source CTA. `#/login` shows the sign-in form with a "Back to home" link (`App.vue`).
+- [perf] No CSS `blur()` glows on public pages — huge blur filters stalled rendering; radial gradients instead.
+- [metrics] Release build on a laptop, DB copy: workspace snapshot ~2 ms, health ~1.4 ms, 3,639 req/s (p50 14.6 ms, p99 60 ms, 64 concurrent), 17–24 MB RSS, 8.5 MB binary, 341 KB gzip JS.
+- [license] MIT `LICENSE` ("Folio contributors"), license fields in package.json + Cargo.toml, README rewritten.
 
 ### 2026-09-29 — Coolify build fix
 - [deploy] First Coolify build died early (exit 255 while pulling images — build helper killed, typical of disk/RAM exhaustion). Dockerfile made lean: `rust:1-slim-bookworm` instead of the full image, one Rust stage (no copying the whole `target/` dir between stages), `--locked`, `CARGO_BUILD_JOBS=2` (build arg), no `# syntax` frontend pull, `npm ci --no-audit --no-fund`; `.dockerignore` excludes uploads/backups/cookie jars.

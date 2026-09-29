@@ -22,7 +22,7 @@ It uses Coolify's magic variables, so domain, HTTPS and WebSockets need zero man
 Checklist after the first deploy:
 - Coolify → *Storages* shows the `folio-data` volume (database, uploads, `/data/backups`). Add it to your server backups.
 - `https://<domain>/api/health` returns `ok` and `/api/ready` returns `ready` (DB reachable).
-- Leave `FOLIO_SEED_DEMO=0` (default). Only set `1` on a throwaway demo instance.
+- Leave `FOLIO_DEMO=0` (default). Only set `1` on a throwaway demo instance — see "Demo instance" below.
 - If you put Cloudflare (proxied) in front of Coolify, set `FOLIO_TRUST_PROXY=2`.
 
 The generic `docker-compose.yml` below also works on Coolify (and locally); the Coolify file just
@@ -38,12 +38,9 @@ pre-wires the domain/origin and production defaults.
    (used by `/api/ws`) work out of the box, no extra config needed.
 3. Set environment variables on the resource as needed (all optional, sane
    defaults shown):
-   - `FOLIO_SEED_DEMO` — `0` (default in Docker) starts with an empty
-     database; `1` seeds the demo workspace/users **once** on a fresh
-     database. Never enable it on a public instance: the demo accounts
-     (including an Admin) share one password.
-   - `FOLIO_DEMO_PASSWORD` — password for the seeded demo accounts (default
-     `folio-demo`). Only relevant when `FOLIO_SEED_DEMO=1`.
+   - `FOLIO_DEMO` — `0` (default in Docker) starts with an empty database and
+     never seeds or touches existing data. `1` makes this a demo instance —
+     see "Demo instance" below. Never enable it on an instance with real data.
    - `FOLIO_SECURE_COOKIE` — `1` (default) marks the session cookie `Secure`
      and sends HSTS, which requires HTTPS. Keep this at `1` behind Coolify's
      proxy. (Unset = auto: secure when the trusted proxy reports
@@ -76,6 +73,24 @@ docker compose up --build
 Uncomment the `ports:` block in `docker-compose.yml` first (it's commented
 out by default since Coolify handles routing itself) to reach the app at
 <http://localhost:3000>.
+
+## Demo instance
+
+Set `FOLIO_DEMO=1` to run this deployment as a public demo. On **every** server start (so on every
+deploy/restart) it wipes the database file and the uploads directory completely and reseeds the
+"Studio North" demo workspace fresh — nothing ever accumulates, and a redeploy is all it takes to
+reset a demo that's been messed with. All changes are allowed for the demo accounts (there is no
+special protection against editing/deleting demo data — a redeploy wipes it anyway).
+
+Seeded accounts, all with password `folio-demo`:
+- `olivia@folio.team` — team member (workspace Admin)
+- `client@folio.team` — client (viewer-only on a couple of projects)
+
+The frontend's sign-in screen shows "Preview the demo as Team member · Client" links whenever
+`GET /api/auth/config` reports `demo: true`.
+
+Never set `FOLIO_DEMO=1` on an instance that holds real data — the wipe is unconditional and
+happens on every start.
 
 ## Data and backups
 
@@ -153,8 +168,9 @@ snapshots. Files missing on restore just 404; unreferenced files are removed at 
 
 - Serve over HTTPS only (Coolify/Traefik does this) and keep
   `FOLIO_SECURE_COOKIE=1`, `FOLIO_TRUST_PROXY=1`.
-- Keep `FOLIO_SEED_DEMO=0`. If a database was ever demo-seeded, delete the
-  `*@folio.team` demo accounts or change their passwords before going live.
+- Keep `FOLIO_DEMO=0` (default). It's an all-or-nothing switch: `1` wipes the whole database and
+  uploads directory on every start and reseeds the demo workspace — never enable it on an instance
+  with real data. See "Demo instance" above.
 - Decide on `FOLIO_ALLOW_SIGNUP`: `0` for a private team instance (members
   join through invite links created by a workspace Admin).
 - No secrets are baked into the image; all configuration is via env vars.
