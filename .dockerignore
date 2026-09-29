@@ -20,3 +20,9 @@ docs
 Dockerfile
 docker-compose.yml
 DEPLOY.md
+server/uploads
+server/backups
+uploads
+backups
+server/*.txt
+.github

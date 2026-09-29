@@ -109,6 +109,9 @@ Most plumbing lives in the new `server/src/security.rs` (sessions, rate limits, 
 - [deploy] Uploads live in `/data/uploads` (same volume as the DB) — Dockerfile, docker-compose (`FOLIO_MAX_UPLOAD_MB`), DEPLOY.md (env + backups); `.gitignore` ignores `uploads/`.
 - [not done] Inline images in the description editor (TipTap has no Image extension yet; files dropped on the editor become attachments instead). Views don't show a paperclip count yet — `task.attachments` is available for that.
 
+### 2026-09-29 — Coolify build fix
+- [deploy] First Coolify build died early (exit 255 while pulling images — build helper killed, typical of disk/RAM exhaustion). Dockerfile made lean: `rust:1-slim-bookworm` instead of the full image, one Rust stage (no copying the whole `target/` dir between stages), `--locked`, `CARGO_BUILD_JOBS=2` (build arg), no `# syntax` frontend pull, `npm ci --no-audit --no-fund`; `.dockerignore` excludes uploads/backups/cookie jars.
+
 ### 2026-09-29 — Lead audit pass 3
 - [ui] Home redesigned (user feedback: unbalanced grid, empty widgets): centered two-column layout — left "My work" (Upcoming/Overdue/No date tabs, inline status, project, priority, due) + "For you" (latest inbox notifications with actor, task and message excerpt); right "This week" agenda (per-day task list) + compact Projects (open count, thin progress bar, lock). Inline counters replace stat widgets — `pages/HomePage.vue`.
 - [deploy] `docker-compose.coolify.yml`: Coolify-tailored compose (magic `SERVICE_FQDN_FOLIO_3000` domain routing, `FOLIO_ORIGIN` from `SERVICE_FQDN_FOLIO`, production defaults, backups env, hardening). DEPLOY.md gained a step-by-step "Coolify (recommended)" section (Compose Location `/docker-compose.coolify.yml`, first-account bootstrap, then `FOLIO_ALLOW_SIGNUP=0`).
