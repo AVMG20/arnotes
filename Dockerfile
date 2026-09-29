@@ -1,5 +1,6 @@
 # Lean multi-stage build: small base images and no duplicated Rust target dir between stages,
-# so it fits on small Coolify servers (disk + RAM). Lower CARGO_BUILD_JOBS if the server has < 2 GB RAM.
+# so it fits on small Coolify servers. Cargo uses all CPU cores by default; pass the build arg
+# CARGO_BUILD_JOBS=<n> only to limit memory on tiny servers.
 
 # ---- Stage 1: build the Vue frontend ---------------------------------------
 FROM node:22-alpine AS frontend
@@ -8,19 +9,25 @@ COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY index.html tsconfig.json vite.config.ts components.json ./
 COPY src ./src
-RUN npm run build
+# Give vue-tsc + Vite plenty of heap (the default ~2 GB can run out on the type-check).
+RUN NODE_OPTIONS=--max-old-space-size=4096 npm run build
 
 # ---- Stage 2: build the Rust server -----------------------------------------
 # rust:slim still ships gcc + libc6-dev, which the bundled SQLite (rusqlite) needs.
 FROM rust:1-slim-bookworm AS server
-ARG CARGO_BUILD_JOBS=2
-ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS} CARGO_TERM_COLOR=never
+ARG CARGO_BUILD_JOBS
+ENV CARGO_TERM_COLOR=never
 WORKDIR /app/server
 # Dependencies first (cached layer as long as Cargo.toml/Cargo.lock don't change).
 COPY server/Cargo.toml server/Cargo.lock ./
-RUN mkdir -p src && echo "fn main() {}" > src/main.rs     && cargo build --release --locked     && rm -rf src target/release/folio-server target/release/deps/folio_server-* target/release/.fingerprint/folio-server-*
+RUN mkdir -p src && echo "fn main() {}" > src/main.rs \
+    && cargo build --release --locked ${CARGO_BUILD_JOBS:+--jobs $CARGO_BUILD_JOBS} \
+    && rm -rf src target/release/folio-server target/release/deps/folio_server-* target/release/.fingerprint/folio-server-*
 COPY server/src ./src
-RUN cargo build --release --locked     && strip target/release/folio-server     && cp target/release/folio-server /folio-server     && rm -rf target
+RUN cargo build --release --locked ${CARGO_BUILD_JOBS:+--jobs $CARGO_BUILD_JOBS} \
+    && strip target/release/folio-server \
+    && cp target/release/folio-server /folio-server \
+    && rm -rf target
 
 # ---- Stage 3: slim runtime ---------------------------------------------------
 FROM debian:bookworm-slim AS runtime
