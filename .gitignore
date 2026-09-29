@@ -5,3 +5,17 @@ target/
 *.db-shm
 *.db-wal
 .env
+server/uploads/
+uploads/
+
+# Local artefacts
+*.db.bak
+*.bak
+*.log
+backups/
+server/backups/
+server/bj.txt
+server/tj.txt
+server/*.txt
+*cookie*.txt
+cj.txt

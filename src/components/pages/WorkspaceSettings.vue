@@ -1,0 +1,95 @@
+<script setup lang="ts">
+import { confirmDialog } from '@/lib/confirm'
+import { ref } from 'vue'
+import { Moon, Plus, Sun, Trash2 } from '@lucide/vue'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Switch } from '@/components/ui/switch'
+import { Button } from '@/components/ui/button'
+import type { Label } from '@/lib/types'
+import { PALETTE } from '@/lib/meta'
+import { dark, data, deleteLabel, createLabel, isAdmin, renameGroup, updateLabel } from '@/stores/workspace'
+
+const nameDraft = ref(data.value.group.name)
+function saveName() {
+  const value = nameDraft.value.trim()
+  if (value && value !== data.value.group.name) renameGroup(value)
+  else nameDraft.value = data.value.group.name
+}
+
+function renameLabel(l: Label, value: string) {
+  const name = value.trim()
+  if (name && name !== l.name) updateLabel(l.id, name, l.color)
+}
+function recolorLabel(l: Label, color: string) { updateLabel(l.id, l.name, color) }
+function removeLabel(l: Label) {
+  void confirmDialog({ title: `Delete label "${l.name}"?`, description: 'It will be removed from every task.', confirmLabel: 'Delete label' }).then(ok => { if (ok) void deleteLabel(l.id) })
+}
+
+const newLabelName = ref('')
+const newLabelColor = ref(PALETTE[0])
+async function addLabel() {
+  const name = newLabelName.value.trim()
+  if (!name) return
+  const created = await createLabel(name, newLabelColor.value)
+  if (created) { newLabelName.value = ''; newLabelColor.value = PALETTE[(data.value.labels.length + 1) % PALETTE.length] }
+}
+</script>
+
+<template>
+  <div class="flex-1 min-h-0 overflow-y-auto">
+    <div class="mx-auto max-w-3xl space-y-8 px-6 py-6">
+      <!-- General -->
+      <section>
+        <h2 class="mb-3 text-[13px] font-semibold">General</h2>
+        <div class="rounded-lg border p-3">
+          <label class="mb-1.5 block text-xs text-muted-foreground">Workspace name</label>
+          <div class="flex gap-2">
+            <input v-model="nameDraft" :disabled="!isAdmin" maxlength="80"
+              class="h-8 flex-1 rounded-md border bg-transparent px-2.5 text-[13px] outline-none focus:border-ring disabled:opacity-60"
+              @keydown.enter.prevent="saveName" @blur="saveName" />
+            <Button v-if="isAdmin" size="sm" variant="outline" class="h-8 text-xs" @click="saveName">Save</Button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Labels -->
+      <section>
+        <h2 class="mb-3 text-[13px] font-semibold">Labels</h2>
+        <div class="divide-y rounded-lg border">
+          <div v-for="l in data.labels" :key="l.id" class="flex h-10 items-center gap-2 px-3">
+            <Popover>
+              <PopoverTrigger as-child :disabled="!isAdmin">
+                <button type="button" class="size-3.5 shrink-0 rounded-full" :style="{ background: l.color }" :disabled="!isAdmin" />
+              </PopoverTrigger>
+              <PopoverContent align="start" class="w-44 p-2 shadow-pop">
+                <div class="grid grid-cols-6 gap-1.5">
+                  <button v-for="c in PALETTE" :key="c" type="button" class="size-5 rounded-full" :style="{ background: c }" @click="recolorLabel(l, c)" />
+                </div>
+              </PopoverContent>
+            </Popover>
+            <input :value="l.name" :disabled="!isAdmin" class="h-7 flex-1 rounded bg-transparent px-1 text-[13px] outline-none focus:bg-accent disabled:opacity-80"
+              @keydown.enter.prevent="($event.target as HTMLInputElement).blur()" @blur="renameLabel(l, ($event.target as HTMLInputElement).value)" />
+            <button v-if="isAdmin" type="button" class="grid size-6 shrink-0 place-items-center rounded text-faint hover:bg-accent hover:text-destructive" title="Delete label" @click="removeLabel(l)">
+              <Trash2 class="size-3.5" />
+            </button>
+          </div>
+          <p v-if="!data.labels.length" class="px-3 py-4 text-center text-xs text-faint">No labels yet</p>
+          <div v-if="isAdmin" class="flex h-10 items-center gap-2 px-3">
+            <span class="size-3.5 shrink-0 rounded-full border border-dashed" :style="{ borderColor: newLabelColor }" />
+            <input v-model="newLabelName" placeholder="New label name" class="h-7 flex-1 bg-transparent text-[13px] outline-none placeholder:text-faint" @keydown.enter.prevent="addLabel" />
+            <button type="button" class="grid size-6 shrink-0 place-items-center rounded text-faint hover:bg-accent hover:text-foreground" title="Add label" @click="addLabel"><Plus class="size-3.5" /></button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Appearance -->
+      <section>
+        <h2 class="mb-3 text-[13px] font-semibold">Appearance</h2>
+        <div class="flex h-12 items-center justify-between rounded-lg border px-3">
+          <span class="flex items-center gap-2 text-[13px]"><Sun v-if="!dark" class="size-4 text-muted-foreground" /><Moon v-else class="size-4 text-muted-foreground" /> Dark theme</span>
+          <Switch :model-value="dark" @update:model-value="dark = $event" />
+        </div>
+      </section>
+    </div>
+  </div>
+</template>

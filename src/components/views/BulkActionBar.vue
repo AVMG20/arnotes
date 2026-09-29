@@ -1,0 +1,140 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { toast } from 'vue-sonner'
+import { ArrowRightLeft, CalendarDays, CircleDot, Flag, Tag, Trash2, UserRound, X } from '@lucide/vue'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import StatusIcon from '@/components/props/StatusIcon.vue'
+import PriorityIcon from '@/components/props/PriorityIcon.vue'
+import MemberAvatar from '@/components/props/MemberAvatar.vue'
+import DatePicker from '@/components/props/DatePicker.vue'
+import { PRIORITIES, STATE_CATEGORIES } from '@/lib/meta'
+import { statesFor } from '@/stores/states'
+import type { TaskPatch } from '@/lib/types'
+import { activeProjectId, canEdit, data, deleteTasks, editableProjects, memberHasAccess, taskById, updateTask } from '@/stores/workspace'
+import { clearSelection, selectedIds } from './selection'
+
+const count = computed(() => selectedIds.value.size)
+// Status: the shared project's states when every selected task is in one project, else categories.
+const sharedProject = computed(() => { const ps = new Set([...selectedIds.value].map(id => taskById.value.get(id)?.project_id)); return ps.size === 1 ? [...ps][0] ?? null : null })
+const bulkStates = computed(() => statesFor(sharedProject.value))
+const ids = computed(() => [...selectedIds.value])
+const assignees = computed(() => data.value.members.filter(m => m.role !== 'Client' && memberHasAccess(m.id, activeProjectId.value)))
+const moveTargets = computed(() => editableProjects.value.filter(p => p.id !== activeProjectId.value))
+
+function summary(verb: string) {
+  return `${verb} ${ids.value.length} task${ids.value.length === 1 ? '' : 's'}`
+}
+async function applyBulk(patch: TaskPatch, verb: string) {
+  const targets = ids.value
+  if (!targets.length) return
+  await Promise.all(targets.map(id => updateTask(id, patch)))
+  toast.success(summary(verb))
+}
+async function addLabel(labelId: number) {
+  const targets = ids.value
+  if (!targets.length) return
+  await Promise.all(targets.map(id => {
+    const t = taskById.value.get(id)
+    if (!t || t.label_ids.includes(labelId)) return undefined
+    return updateTask(id, { label_ids: [...t.label_ids, labelId] })
+  }))
+  toast.success(summary('Labelled'))
+}
+
+const confirmDelete = ref(false)
+watch(selectedIds, () => { confirmDelete.value = false })
+async function handleDelete() {
+  if (!confirmDelete.value) { confirmDelete.value = true; return }
+  const targets = ids.value
+  confirmDelete.value = false
+  clearSelection()
+  await deleteTasks(targets) // one toast with Undo (soft delete, see stores/workspace.ts)
+}
+</script>
+
+<template>
+  <div v-if="count && canEdit" class="fixed inset-x-0 bottom-5 z-40 flex justify-center px-3">
+    <div class="flex max-w-full items-center gap-0.5 overflow-x-auto rounded-xl border bg-popover p-1 shadow-pop">
+      <span class="shrink-0 px-2.5 text-[12.5px] font-medium tabular-nums">{{ count }} selected</span>
+      <div class="mx-0.5 h-5 w-px shrink-0 bg-border" />
+
+      <DropdownMenu>
+        <DropdownMenuTrigger as-child>
+          <button type="button" class="chip chip-ghost shrink-0"><CircleDot class="size-3.5" /> Status</button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="center" class="w-44">
+          <template v-if="bulkStates.length">
+            <DropdownMenuItem v-for="s in bulkStates" :key="s.id" @select="applyBulk({ state_id: s.id }, 'Updated')">
+              <StatusIcon :state-id="s.id" /> {{ s.name }}
+            </DropdownMenuItem>
+          </template>
+          <template v-else>
+            <DropdownMenuItem v-for="c in STATE_CATEGORIES" :key="c.id" @select="applyBulk({ status: c.status }, 'Updated')">
+              <StatusIcon :category="c.id" /> {{ c.label }}
+            </DropdownMenuItem>
+          </template>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      <DropdownMenu>
+        <DropdownMenuTrigger as-child>
+          <button type="button" class="chip chip-ghost shrink-0"><Flag class="size-3.5" /> Priority</button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="center" class="w-44">
+          <DropdownMenuItem v-for="p in PRIORITIES" :key="p.id" @select="applyBulk({ priority: p.id }, 'Updated')">
+            <PriorityIcon :priority="p.id" /> {{ p.label }}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      <DropdownMenu>
+        <DropdownMenuTrigger as-child>
+          <button type="button" class="chip chip-ghost shrink-0"><UserRound class="size-3.5" /> Assignee</button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="center" class="w-48">
+          <DropdownMenuItem @select="applyBulk({ assignee_id: null }, 'Updated')"><MemberAvatar :size="16" /> No assignee</DropdownMenuItem>
+          <DropdownMenuItem v-for="m in assignees" :key="m.id" @select="applyBulk({ assignee_id: m.id }, 'Updated')">
+            <MemberAvatar :member="m" :size="16" /> {{ m.name }}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      <DropdownMenu>
+        <DropdownMenuTrigger as-child>
+          <button type="button" class="chip chip-ghost shrink-0"><Tag class="size-3.5" /> Labels</button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="center" class="w-48">
+          <template v-if="data.labels.length">
+            <DropdownMenuItem v-for="l in data.labels" :key="l.id" @select="addLabel(l.id)">
+              <span class="size-2.5 shrink-0 rounded-full" :style="{ background: l.color }" /> {{ l.name }}
+            </DropdownMenuItem>
+          </template>
+          <p v-else class="px-2 py-3 text-center text-xs text-faint">No labels yet</p>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      <DatePicker :model-value="null" @update:model-value="v => applyBulk({ due_date: v }, 'Updated')">
+        <button type="button" class="chip chip-ghost shrink-0"><CalendarDays class="size-3.5" /> Due date</button>
+      </DatePicker>
+
+      <DropdownMenu v-if="moveTargets.length">
+        <DropdownMenuTrigger as-child>
+          <button type="button" class="chip chip-ghost shrink-0"><ArrowRightLeft class="size-3.5" /> Move to</button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="center" class="w-48">
+          <DropdownMenuItem v-for="p in moveTargets" :key="p.id" @select="applyBulk({ project_id: p.id }, 'Moved')">
+            {{ p.name }}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      <div class="mx-0.5 h-5 w-px shrink-0 bg-border" />
+      <button type="button" class="chip chip-ghost shrink-0" :class="confirmDelete ? 'border-destructive/50 text-destructive' : ''" @click="handleDelete">
+        <Trash2 class="size-3.5" /> {{ confirmDelete ? 'Confirm delete' : 'Delete' }}
+      </button>
+      <button type="button" class="grid size-7 shrink-0 place-items-center rounded-md text-faint hover:bg-accent hover:text-foreground" title="Clear selection" @click="clearSelection">
+        <X class="size-3.5" />
+      </button>
+    </div>
+  </div>
+</template>

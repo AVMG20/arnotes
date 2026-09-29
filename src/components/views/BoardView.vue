@@ -1,0 +1,145 @@
+<script setup lang="ts">
+import { computed, nextTick, ref } from 'vue'
+import { KanbanSquare, Paperclip, Plus } from '@lucide/vue'
+import StatusIcon from '@/components/props/StatusIcon.vue'
+import { isClosed, isClosedCategory, taskKey } from '@/lib/meta'
+import type { GroupBy } from '@/lib/types'
+import { activeProject, canAdminProject, canEdit, createTask, data, groupBy, newTask, peekTaskId, viewTasks } from '@/stores/workspace'
+import { statesFor } from '@/stores/states'
+import StateMenu from '@/components/states/StateMenu.vue'
+import StateName from '@/components/states/StateName.vue'
+import AddStateColumn from '@/components/states/AddStateColumn.vue'
+import { groupTasks, type TaskGroup } from './grouping'
+import { useDragReorder } from './dragReorder'
+import { subtaskLabel } from './taskHelpers'
+import GroupIcon from './GroupIcon.vue'
+import TaskRowProps from './TaskRowProps.vue'
+import TaskContextMenu from './TaskContextMenu.vue'
+
+const effectiveGroupBy = computed<GroupBy>(() => (groupBy.value === 'none' ? 'status' : groupBy.value))
+const states = computed(() => statesFor(activeProject.value?.id))
+const groups = computed(() => groupTasks(viewTasks.value, effectiveGroupBy.value, { members: data.value.members, labels: data.value.labels, states: states.value }))
+// Workflow states are editable right on the board (project admins): header menu + "Add column".
+const manageStates = computed(() => effectiveGroupBy.value === 'status' && canAdminProject(activeProject.value?.id))
+const renamingId = ref<string | null>(null)
+const projectEmpty = computed(() => activeProject.value != null && !data.value.tasks.some(t => t.project_id === activeProject.value!.id))
+
+// Done/Cancelled start collapsed and remember whatever the user does with them (status columns only —
+// other group-by modes reset each visit since their column set varies per project).
+// Workflow-state columns: stored per state id ('state-12': true/false); unset → closed categories collapsed.
+const STATUS_COLLAPSE_KEY = 'folio-board-collapsed-states'
+function readCollapsedStates(): Record<string, boolean> {
+  try { return JSON.parse(localStorage.getItem(STATUS_COLLAPSE_KEY) ?? '{}') ?? {} } catch { return {} }
+}
+const stateCollapse = ref<Record<string, boolean>>(readCollapsedStates())
+const collapsedGroups = ref(new Set<string>())
+function collapsed(id: string) {
+  const group = groups.value.find(g => g.id === id)
+  if (group?.state) return stateCollapse.value[id] ?? isClosedCategory(group.state.category)
+  return collapsedGroups.value.has(id)
+}
+function toggleCollapse(id: string) {
+  if (groups.value.find(g => g.id === id)?.state) {
+    stateCollapse.value = { ...stateCollapse.value, [id]: !collapsed(id) }
+    try { localStorage.setItem(STATUS_COLLAPSE_KEY, JSON.stringify(stateCollapse.value)) } catch { /* private mode */ }
+    return
+  }
+  const next = new Set(collapsedGroups.value)
+  next.has(id) ? next.delete(id) : next.add(id)
+  collapsedGroups.value = next
+}
+
+const addingGroupId = ref<string | null>(null)
+const addingValue = ref('')
+const addInputEl = ref<HTMLInputElement>()
+function startAdd(group: TaskGroup) {
+  if (!canEdit.value) return
+  if (collapsed(group.id)) toggleCollapse(group.id)
+  addingGroupId.value = group.id
+  addingValue.value = ''
+  nextTick(() => addInputEl.value?.focus())
+}
+function submitAdd(group: TaskGroup) {
+  const title = addingValue.value.trim()
+  if (!title || !activeProject.value) return
+  createTask({ project_id: activeProject.value.id, title, ...group.addDefaults })
+  addingValue.value = ''
+  nextTick(() => addInputEl.value?.focus())
+}
+
+const { onDragStart, onItemDragOver, onGroupDragOver, onDrop, resetDrag, isDropBefore, isDropEnd, dragTask } = useDragReorder()
+</script>
+
+<template>
+  <div v-if="projectEmpty" class="flex h-full flex-col items-center justify-center gap-2 text-center">
+    <KanbanSquare class="size-6 text-faint" />
+    <p class="text-[13px] text-muted-foreground">No tasks yet</p>
+    <button v-if="canEdit" type="button" class="chip" @click="newTask()">Create task</button>
+  </div>
+
+  <div v-else class="flex h-full gap-3 overflow-x-auto p-3">
+    <div v-for="group in groups" :key="group.id" class="flex h-full shrink-0 flex-col" :class="collapsed(group.id) ? 'w-10' : 'w-[300px]'">
+      <button v-if="collapsed(group.id)" type="button" class="flex h-full w-10 flex-col items-center gap-2 rounded-lg bg-muted/40 py-3 text-xs font-medium hover:bg-muted/60" @click="toggleCollapse(group.id)">
+        <GroupIcon :group="group" />
+        <span class="flex-1 [writing-mode:vertical-rl]">{{ group.label }}</span>
+        <span class="text-faint">{{ group.tasks.length }}</span>
+      </button>
+
+      <template v-else>
+        <div class="mb-2 flex shrink-0 cursor-pointer items-center gap-1.5 rounded-t-lg bg-muted/40 px-2.5 py-2" @click="toggleCollapse(group.id)">
+          <GroupIcon :group="group" />
+          <StateName v-if="group.state" :state="group.state" :editing="renamingId === group.id" @update:editing="v => renamingId = v ? group.id : null" />
+          <span v-else class="text-[12.5px] font-semibold">{{ group.label }}</span>
+          <span class="text-[11px] tabular-nums text-faint">{{ group.tasks.length }}</span>
+          <span class="ml-auto flex items-center">
+            <StateMenu v-if="manageStates && group.state" :state="group.state" @rename="renamingId = group.id" />
+            <button v-if="canEdit" type="button" class="grid size-6 place-items-center rounded text-faint hover:bg-accent hover:text-foreground" @click.stop="startAdd(group)">
+              <Plus class="size-3.5" />
+            </button>
+          </span>
+        </div>
+
+        <div class="min-h-0 flex-1 overflow-y-auto rounded-b-lg bg-muted/20 px-2 pb-2" @dragover="onGroupDragOver($event, group)" @drop="onDrop(group)">
+          <template v-for="task in group.tasks" :key="task.id">
+            <div v-if="isDropBefore(group, task)" class="my-1 h-0.5 rounded-full bg-primary" />
+            <TaskContextMenu :task="task">
+              <div
+                class="mb-2 cursor-pointer rounded-md border bg-card p-2.5 text-[13px] shadow-xs transition-opacity"
+                :class="[peekTaskId === task.id && '!border-primary/70 bg-selected', dragTask?.id === task.id && 'dragging']"
+                draggable="true"
+                @dragstart="onDragStart($event, task)"
+                @dragend="resetDrag"
+                @dragover="onItemDragOver($event, group, task)"
+                @drop.stop="onDrop(group)"
+                @click="peekTaskId = task.id"
+              >
+                <div class="mb-1.5 flex items-center justify-between gap-2">
+                  <span class="task-key">{{ taskKey(task, activeProject ?? undefined) }}</span>
+                  <StatusIcon :status="task.status" :state-id="task.state_id" />
+                </div>
+                <p class="mb-2 line-clamp-2 font-medium" :class="isClosed(task.status) && 'text-muted-foreground line-through decoration-faint'">{{ task.title }}</p>
+                <p v-if="subtaskLabel(task.id) || task.attachments" class="mb-1.5 flex items-center gap-2 text-[11px] tabular-nums text-faint">
+                  <span v-if="subtaskLabel(task.id)">{{ subtaskLabel(task.id) }}</span>
+                  <span v-if="task.attachments" class="inline-flex items-center gap-0.5"><Paperclip class="size-3" />{{ task.attachments }}</span>
+                </p>
+                <TaskRowProps :task="task" dense />
+              </div>
+            </TaskContextMenu>
+          </template>
+          <div v-if="isDropEnd(group)" class="my-1 h-0.5 rounded-full bg-primary" />
+
+          <div v-if="canEdit" class="mt-1">
+            <form v-if="addingGroupId === group.id" @submit.prevent="submitAdd(group)">
+              <input ref="addInputEl" v-model="addingValue" class="h-8 w-full rounded-md border bg-transparent px-2 text-[13px] outline-none focus:border-ring placeholder:text-faint" placeholder="Task title, press Enter" @keydown.esc="addingGroupId = null" />
+            </form>
+            <button v-else type="button" class="flex h-8 w-full items-center gap-1.5 rounded-md px-2 text-left text-[13px] text-faint hover:bg-accent hover:text-muted-foreground" @click="startAdd(group)">
+              <Plus class="size-3.5" /> Add task
+            </button>
+          </div>
+          <p v-else-if="!group.tasks.length" class="py-4 text-center text-xs text-faint">No tasks</p>
+        </div>
+      </template>
+    </div>
+    <AddStateColumn v-if="manageStates && activeProject" :project-id="activeProject.id" />
+  </div>
+</template>

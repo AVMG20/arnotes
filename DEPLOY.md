@@ -1,0 +1,172 @@
+# Deploying Folio
+
+Folio ships as a single Docker image: the Rust server (axum) serves both the
+`/api/*` routes and the built Vue frontend, backed by a SQLite file on a
+persistent volume.
+
+## Coolify (recommended) — `docker-compose.coolify.yml`
+
+A compose file tailored for Coolify lives at the repo root: **`docker-compose.coolify.yml`**.
+It uses Coolify's magic variables, so domain, HTTPS and WebSockets need zero manual wiring.
+
+1. **Push** this repo to GitHub/GitLab (private is fine — connect it via a Coolify GitHub App or deploy key).
+2. In Coolify: **+ New → Resource → (your server) → Git repository** → pick the repo/branch.
+3. **Build Pack: Docker Compose**, **Docker Compose Location: `/docker-compose.coolify.yml`**, then *Continue*.
+4. On the `folio` service set the **Domain** (e.g. `https://folio.example.com`) or keep the generated one.
+   `SERVICE_FQDN_FOLIO_3000` routes it to port 3000; `FOLIO_ORIGIN` is filled from it automatically.
+5. **Deploy.** First build takes a few minutes (Rust release build); later builds reuse the dependency cache.
+6. Open the domain → **Create an account** → create your workspace → invite your team (Members → Invite).
+7. Lock it down: in Coolify → Environment Variables set **`FOLIO_ALLOW_SIGNUP=0`** and redeploy.
+   Invite links keep working; strangers can no longer register.
+
+Checklist after the first deploy:
+- Coolify → *Storages* shows the `folio-data` volume (database, uploads, `/data/backups`). Add it to your server backups.
+- `https://<domain>/api/health` returns `ok` and `/api/ready` returns `ready` (DB reachable).
+- Leave `FOLIO_SEED_DEMO=0` (default). Only set `1` on a throwaway demo instance.
+- If you put Cloudflare (proxied) in front of Coolify, set `FOLIO_TRUST_PROXY=2`.
+
+The generic `docker-compose.yml` below also works on Coolify (and locally); the Coolify file just
+pre-wires the domain/origin and production defaults.
+
+## Coolify (generic compose)
+
+1. In Coolify, create a **new resource → Docker Compose**, pointing at this
+   git repository (it will pick up `docker-compose.yml` at the repo root).
+2. Set a **domain** for the `folio` service on port `3000`. Coolify reads the
+   `SERVICE_FQDN_FOLIO_3000` convention referenced in `docker-compose.yml` and
+   wires up its Traefik proxy automatically — HTTPS and WebSocket upgrades
+   (used by `/api/ws`) work out of the box, no extra config needed.
+3. Set environment variables on the resource as needed (all optional, sane
+   defaults shown):
+   - `FOLIO_SEED_DEMO` — `0` (default in Docker) starts with an empty
+     database; `1` seeds the demo workspace/users **once** on a fresh
+     database. Never enable it on a public instance: the demo accounts
+     (including an Admin) share one password.
+   - `FOLIO_DEMO_PASSWORD` — password for the seeded demo accounts (default
+     `folio-demo`). Only relevant when `FOLIO_SEED_DEMO=1`.
+   - `FOLIO_SECURE_COOKIE` — `1` (default) marks the session cookie `Secure`
+     and sends HSTS, which requires HTTPS. Keep this at `1` behind Coolify's
+     proxy. (Unset = auto: secure when the trusted proxy reports
+     `X-Forwarded-Proto: https`.)
+   - `FOLIO_TRUST_PROXY` — `1` (default in Docker) = one reverse proxy
+     (Traefik) in front; its `X-Forwarded-For`/`-Host`/`-Proto` are trusted for
+     rate limiting and Origin checks. Use `2` if there is another proxy (e.g.
+     Cloudflare) in front of Traefik, `0` if the container is exposed directly.
+   - `FOLIO_ORIGIN` — comma-separated extra allowed origins, e.g.
+     `https://folio.example.com`. Normally not needed: a request whose
+     `Origin` matches the `Host` it was sent to is always allowed. Set it if
+     state-changing requests fail with `403 Cross-origin request blocked`.
+   - `FOLIO_ALLOW_SIGNUP` — `1` (default) allows public registration; `0`
+     makes the instance invite-only (people can still register through an
+     invite link).
+   - `FOLIO_MAX_UPLOAD_MB` — per-file limit for task attachments, default `25`.
+     If you put another proxy in front with its own body-size limit (e.g. nginx
+     `client_max_body_size`), raise it to at least this value + 1 MB.
+   - `FOLIO_UPLOAD_DIR` — where attachment files are stored. Defaults to
+     `uploads/` next to the database, i.e. `/data/uploads` on the same volume.
+4. Deploy. Coolify builds the image from the root `Dockerfile` and starts the
+   `folio` service with a named volume (`folio-data`) mounted at `/data`.
+
+## Running locally
+
+```sh
+docker compose up --build
+```
+
+Uncomment the `ports:` block in `docker-compose.yml` first (it's commented
+out by default since Coolify handles routing itself) to reach the app at
+<http://localhost:3000>.
+
+## Data and backups
+
+All persistent state lives in the `folio-data` volume (`/data`):
+
+| Path | What |
+| --- | --- |
+| `/data/folio.db` (+ `-wal`/`-shm`) | SQLite database (WAL mode) |
+| `/data/uploads/` | task attachments, named by random keys — the DB maps them to filenames |
+| `/data/backups/` | automatic database snapshots (`folio-YYYYMMDD-HHMM.db`) |
+
+### Automatic database backups
+
+The server takes an online, consistent snapshot with SQLite `VACUUM INTO` while it keeps
+serving requests:
+
+| Env var | Default | Meaning |
+| --- | --- | --- |
+| `FOLIO_BACKUP_INTERVAL_HOURS` | `24` | hours between snapshots; `0` disables the schedule. The schedule survives restarts (first run when the newest snapshot is one interval old). |
+| `FOLIO_BACKUP_KEEP` | `7` | keep the N newest `folio-*.db` files; `0` = never prune |
+| `FOLIO_BACKUP_DIR` | `/data/backups` | target directory (default: `backups/` next to the DB) |
+| `FOLIO_ADMIN_EMAILS` | *(unset)* | comma-separated instance admins who may trigger a backup; unset = the first account created on the instance |
+
+Trigger one on demand (instance admin, signed in; rate limited):
+
+```sh
+curl -X POST -H 'Content-Type: application/json' -b 'folio_session=…' https://folio.example.com/api/admin/backup
+# → {"file":"folio-20260929-2130.db","bytes":249856,"pruned":0}
+```
+
+Snapshots live on the **same volume**, so they protect against bad writes/mistakes, not against
+losing the disk: copy `/data/backups` (and `/data/uploads`) off the server too, e.g. with Coolify's
+volume backups or:
+
+```sh
+docker run --rm -v folio-data:/data -v "$PWD":/backup debian:bookworm-slim \
+  tar czf /backup/folio-backup.tar.gz -C /data backups uploads
+```
+
+**Attachments are not inside the database snapshot.** Back up `/data/uploads` together with the
+snapshots. Files missing on restore just 404; unreferenced files are removed at startup.
+
+### Restore
+
+1. Stop the app (`docker compose stop folio`, or *Stop* in Coolify). Graceful shutdown checkpoints
+   the WAL, so `/data/folio.db` is self-contained afterwards.
+2. In the volume, move the live DB aside and put the snapshot in its place — and delete stale
+   sidecars, they belong to the old DB:
+   ```sh
+   docker run --rm -v folio-data:/data debian:bookworm-slim sh -c '
+     cd /data && mkdir -p pre-restore && mv folio.db* pre-restore/ 2>/dev/null;
+     cp backups/folio-20260929-2130.db folio.db && chown 10001:10001 folio.db'
+   ```
+3. (Optional) restore `/data/uploads` from the same point in time.
+4. Start the app and check `GET /api/ready`. Sessions from after the snapshot are gone, so people
+   may have to sign in again. Remove `pre-restore/` once everything looks right.
+
+## Health, logs, shutdown
+
+- `GET /api/health` → `200 ok` (cheap liveness, no DB access).
+- `GET /api/ready` → `200 ready` when the database answers a query, `503` otherwise or while
+  shutting down. Used by the Docker `HEALTHCHECK` and both compose files.
+- Logs are structured (`tracing`): `RUST_LOG` sets the filter (default `info`, e.g.
+  `RUST_LOG=folio_server=debug,info`); `FOLIO_LOG_JSON=1` emits one JSON object per line. Every
+  request is logged once with method, path (invite tokens redacted, no query strings, no headers or
+  cookies), status, latency and a request id (`x-request-id`: taken from the proxy/client or
+  generated, echoed on the response). Health/ready probes are not logged.
+- `docker stop` (SIGTERM) / Ctrl+C shuts down gracefully: stop accepting, finish in-flight
+  requests, close websockets with `1001` (clients reconnect automatically), checkpoint the WAL.
+  The compose files give it `stop_grace_period: 20s`.
+- `FOLIO_DB_READERS` (default 8): size of the read-only SQLite connection pool (writes go through
+  a single writer connection).
+
+## Production checklist (security)
+
+- Serve over HTTPS only (Coolify/Traefik does this) and keep
+  `FOLIO_SECURE_COOKIE=1`, `FOLIO_TRUST_PROXY=1`.
+- Keep `FOLIO_SEED_DEMO=0`. If a database was ever demo-seeded, delete the
+  `*@folio.team` demo accounts or change their passwords before going live.
+- Decide on `FOLIO_ALLOW_SIGNUP`: `0` for a private team instance (members
+  join through invite links created by a workspace Admin).
+- No secrets are baked into the image; all configuration is via env vars.
+  The container runs as the non-root `folio` user with all capabilities
+  dropped (`cap_drop: ALL`, `no-new-privileges`).
+- Sessions are stored server-side in SQLite (`sessions` table, SHA-256 of the
+  token only): 7-day idle timeout, 30-day absolute lifetime, survive
+  restarts. Changing a password signs out all other sessions. To force
+  everyone out: `DELETE FROM sessions;`.
+- The server sends CSP, HSTS (when secure), `X-Frame-Options: DENY`,
+  `nosniff`, `Referrer-Policy: same-origin` and `Permissions-Policy` itself;
+  no proxy configuration is required. Login/registration are rate limited per
+  client IP and per email (in memory, reset on restart).
+- Copy `/data/backups` + `/data/uploads` off the server regularly (see above); backups contain password hashes
+  and session hashes, so store it like a secret.

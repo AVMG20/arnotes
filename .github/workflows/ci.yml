@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: Rust (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server
+      - name: cargo fmt --check
+        # TODO: make blocking after a one-off `cargo fmt` of the (hand-formatted) codebase.
+        continue-on-error: true
+        run: cargo fmt --check
+      - name: cargo clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: cargo test
+        run: cargo test --locked
+
+  frontend:
+    name: Frontend (vue-tsc, vitest, vite build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx vue-tsc --noEmit
+      - run: npm test
+      - run: npx vite build
+
+  docker:
+    name: Docker image (amd64)
+    runs-on: ubuntu-latest
+    needs: [server, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: folio:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test
+        run: |
+          docker run -d --name folio -p 3000:3000 folio:ci
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:3000/api/ready && break; sleep 1; done
+          curl -fsS http://127.0.0.1:3000/api/health
+          curl -fsS http://127.0.0.1:3000/ | grep -qi '<div id="app"'
+          # Websocket upgrade without a session must be refused with 401 (route + upgrade path alive).
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+            -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+            http://127.0.0.1:3000/api/ws)" = "401"
+          docker stop -t 20 folio
+          docker logs folio 2>&1 | tail -20
+          docker logs folio 2>&1 | grep -q "checkpointed"
+
+  docker-multiarch:
+    name: Docker image (amd64 + arm64, optional)
+    runs-on: ubuntu-latest
+    needs: [docker]
+    if: github.event_name == 'push'
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: false
+          cache-from: type=gha

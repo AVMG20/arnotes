@@ -1,0 +1,114 @@
+import { ref, shallowRef, watch } from 'vue'
+import { toast } from 'vue-sonner'
+import { get, post } from '@/lib/api'
+import type { InboxNotification } from '@/lib/types'
+import { connected, data, me, member, peekTaskId, project } from '@/stores/workspace'
+import { onServerEvent } from '@/stores/realtime'
+
+/*
+ * Personal inbox (notifications) — backend: inbox.rs, contract: docs/API.md → Inbox.
+ * `unreadCount` is kept fresh for the sidebar badge (on workspace load, reconnect and every
+ * targeted `notification` websocket event). The list itself loads lazily (InboxPage).
+ */
+export type InboxFilter = 'all' | 'unread' | 'mentions' | 'assigned'
+
+export const unreadCount = ref(0)
+export const notifications = shallowRef<InboxNotification[]>([])
+export const inboxFilter = ref<InboxFilter>('all')
+export const showArchived = ref(false)
+export const inboxLoading = ref(false)
+/** Tasks I was ever mentioned in (incl. archived notifications) — the "Mentioned" tab. */
+export const mentionedTaskIds = shallowRef<Set<number>>(new Set())
+
+let listLoaded = false
+let mentionsLoaded = false
+
+function fail(e: unknown) { toast.error(e instanceof Error ? e.message : String(e)) }
+
+export async function loadCount() {
+  if (!me.value || !data.value.group.id) return
+  try { unreadCount.value = (await get<{ unread: number }>('/inbox/count')).unread } catch { /* badge is best effort */ }
+}
+
+let seq = 0
+export async function loadInbox() {
+  const mine = ++seq
+  inboxLoading.value = true
+  try {
+    const q = `filter=${inboxFilter.value}&archived=${showArchived.value ? 1 : 0}`
+    const result = await get<{ notifications: InboxNotification[]; unread: number }>(`/inbox?${q}`)
+    if (mine !== seq) return
+    notifications.value = result.notifications
+    unreadCount.value = result.unread
+    listLoaded = true
+  } catch (e) { if (mine === seq) fail(e) } finally { if (mine === seq) inboxLoading.value = false }
+}
+
+export async function loadMentionedTasks() {
+  try {
+    const result = await get<{ notifications: InboxNotification[] }>('/inbox?filter=mentions&archived=all')
+    mentionedTaskIds.value = new Set(result.notifications.map(n => n.task_id))
+    mentionsLoaded = true
+  } catch (e) { fail(e) }
+}
+
+/** Patches local items, then calls the endpoint; rolls back on failure. */
+async function mutate(path: string, body: object, patch: (n: InboxNotification) => InboxNotification | null, ids: number[] | 'all') {
+  const before = notifications.value
+  const hit = (n: InboxNotification) => ids === 'all' || ids.includes(n.id)
+  notifications.value = before.flatMap(n => (hit(n) ? (patch(n) ?? []) : [n]))
+  try { unreadCount.value = (await post<{ unread: number }>(path, body)).unread }
+  catch (e) { notifications.value = before; fail(e) }
+}
+const now = () => new Date().toISOString().slice(0, 19).replace('T', ' ')
+
+export const markRead = (ids: number[]) => ids.length
+  ? mutate('/inbox/read', { ids }, n => ({ ...n, read_at: n.read_at ?? now() }), ids) : Promise.resolve()
+export const markUnread = (ids: number[]) => ids.length
+  ? mutate('/inbox/read', { ids, unread: true }, n => ({ ...n, read_at: null }), ids) : Promise.resolve()
+export const markAllRead = () => mutate('/inbox/read', { all: true }, n => ({ ...n, read_at: n.read_at ?? now() }), 'all')
+/** Archived items leave the current (non-archived) list, and vice versa. */
+export const archive = (ids: number[]) => ids.length
+  ? mutate('/inbox/archive', { ids }, n => (showArchived.value ? { ...n, archived_at: now(), read_at: n.read_at ?? now() } : null), ids) : Promise.resolve()
+export const unarchive = (ids: number[]) => ids.length
+  ? mutate('/inbox/unarchive', { ids }, n => (showArchived.value ? null : { ...n, archived_at: null }), ids) : Promise.resolve()
+
+/** "Olivia mentioned you" style sentence (without the task). */
+export function describe(n: Pick<InboxNotification, 'kind' | 'actor_id' | 'source' | 'snippet'>) {
+  const who = member(n.actor_id)?.name.split(' ')[0] ?? 'Someone'
+  switch (n.kind) {
+    case 'mentioned': return `${who} mentioned you${n.source === 'description' ? ' in the description' : ''}`
+    case 'assigned': return `${who} assigned you`
+    case 'commented': return `${who} commented`
+    case 'status_changed': return `${who} changed the status`
+    case 'due_soon': return n.snippet && n.snippet <= new Date().toLocaleDateString('en-CA') ? 'Due today' : 'Due tomorrow'
+  }
+}
+
+// ---------- lifecycle & realtime ----------
+watch(() => [data.value.group.id, me.value?.id] as const, ([groupId, memberId], old) => {
+  if (old && (old[0] !== groupId || old[1] !== memberId)) {
+    notifications.value = []; mentionedTaskIds.value = new Set(); listLoaded = false; mentionsLoaded = false; unreadCount.value = 0
+  }
+  if (groupId && memberId) loadCount()
+}, { immediate: true })
+watch(connected, v => { if (v) loadCount() })
+
+let reloadTimer: ReturnType<typeof setTimeout> | undefined
+onServerEvent(m => {
+  if (m.type !== 'notification') return
+  const e = m as typeof m & { kind?: string; read_sync?: boolean }
+  // Coalesce bursts; refresh whatever is loaded.
+  clearTimeout(reloadTimer)
+  reloadTimer = setTimeout(() => {
+    if (listLoaded) loadInbox(); else loadCount()
+    if (mentionsLoaded && e.kind === 'mentioned') loadMentionedTasks()
+  }, 150)
+  if (e.read_sync || (e.kind !== 'mentioned' && e.kind !== 'assigned') || e.task_id == null || e.task_id === peekTaskId.value) return
+  const taskId = e.task_id
+  const actor = member(e.actor_id)?.name.split(' ')[0] ?? 'Someone'
+  const p = project(e.project_id)
+  toast(`${actor} ${e.kind === 'mentioned' ? 'mentioned' : 'assigned'} you${p ? ` · ${p.identifier}` : ''}`, {
+    action: { label: 'Open', onClick: () => { peekTaskId.value = taskId } },
+  })
+})

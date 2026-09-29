@@ -1,0 +1,54 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { Plus } from '@lucide/vue'
+import StatusPicker from '@/components/props/StatusPicker.vue'
+import AssigneePicker from '@/components/props/AssigneePicker.vue'
+import type { Task } from '@/lib/types'
+import { isClosed, taskKey } from '@/lib/meta'
+import { canEditTask, createTask, project, subtasksOf, updateTask } from '@/stores/workspace'
+
+const props = defineProps<{ task: Task }>()
+const canEdit = computed(() => canEditTask(props.task)) // project ACL
+const emit = defineEmits<{ open: [id: number] }>()
+
+const subtasks = computed(() => subtasksOf(props.task.id))
+const done = computed(() => subtasks.value.filter(t => isClosed(t.status)).length)
+
+const draft = ref('')
+async function submit() {
+  const title = draft.value.trim()
+  if (!title) return
+  draft.value = ''
+  await createTask({ project_id: props.task.project_id, parent_id: props.task.id, title })
+}
+</script>
+
+<template>
+  <section v-if="subtasks.length || canEdit">
+    <div class="mb-2 flex items-center justify-between">
+      <p class="section-label">Sub-tasks</p>
+      <div v-if="subtasks.length" class="flex items-center gap-2 text-[11px] text-faint">
+        <span class="tabular-nums">{{ done }}/{{ subtasks.length }}</span>
+        <span class="h-1 w-16 overflow-hidden rounded-full bg-accent">
+          <span class="block h-full rounded-full bg-primary transition-all" :style="{ width: `${subtasks.length ? (done / subtasks.length) * 100 : 0}%` }" />
+        </span>
+      </div>
+    </div>
+
+    <div class="divide-y rounded-md border">
+      <div v-for="s in subtasks" :key="s.id" class="group flex h-9 items-center gap-2 px-2 hover:bg-hover">
+        <StatusPicker :model-value="s.state_id" :project-id="s.project_id" :status="s.status" compact :disabled="!canEdit" @update:model-value="updateTask(s.id, { state_id: $event })" />
+        <span class="task-key">{{ taskKey(s, project(s.project_id)) }}</span>
+        <button type="button" class="min-w-0 flex-1 truncate text-left text-[13px]" :class="isClosed(s.status) ? 'text-muted-foreground line-through' : ''" @click="emit('open', s.id)">
+          {{ s.title }}
+        </button>
+        <AssigneePicker :model-value="s.assignee_id" :project-id="s.project_id" compact :disabled="!canEdit" @update:model-value="updateTask(s.id, { assignee_id: $event })" />
+      </div>
+      <div v-if="canEdit" class="flex h-9 items-center gap-2 px-2">
+        <Plus class="size-3.5 shrink-0 text-faint" />
+        <input v-model="draft" placeholder="Add sub-task" class="h-full flex-1 bg-transparent text-[13px] outline-none placeholder:text-faint" @keydown.enter.prevent="submit" @blur="submit" />
+      </div>
+      <p v-if="!subtasks.length && !canEdit" class="px-2 py-2.5 text-xs text-faint">No sub-tasks</p>
+    </div>
+  </section>
+</template>

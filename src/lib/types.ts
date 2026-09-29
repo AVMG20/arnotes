@@ -1,0 +1,89 @@
+// Mirrors docs/API.md — keep both in sync.
+export type Status = 'backlog' | 'todo' | 'in_progress' | 'in_review' | 'done' | 'cancelled'
+export type Priority = 'urgent' | 'high' | 'medium' | 'low' | 'none'
+export type FieldKind = 'text' | 'number' | 'select' | 'multi_select' | 'date' | 'checkbox' | 'url' | 'person'
+export type Role = 'Admin' | 'Member' | 'Client'
+
+export type MemberStatus = 'active' | 'away' | 'busy'
+export interface Member {
+  id: number; name: string; email: string; color: string; role: Role
+  status?: MemberStatus; status_text?: string; status_until?: string | null   // UTC "YYYY-MM-DD HH:MM:SS"
+}
+export type NotificationKind = 'assigned' | 'mentioned' | 'commented' | 'status_changed' | 'due_soon'
+export interface InboxNotification {
+  id: number; kind: NotificationKind; source: '' | 'comment' | 'description'
+  task_id: number; project_id: number; actor_id: number | null; comment_id: number | null
+  snippet: string; created_at: string; read_at: string | null; archived_at: string | null
+  task: { id: number; project_id: number; seq: number; title: string; status: Status; priority: Priority; identifier: string; state_id?: number | null }
+}
+export interface Group { id: number; name: string; role: Role }
+export interface Project {
+  id: number; name: string; description: string; color: string; icon: string
+  identifier: string; lead_id: number | null; created_at: string
+}
+export interface Label { id: number; name: string; color: string }
+export interface FieldOption { id: string; label: string; color: string }
+export interface Field { id: number; project_id: number; name: string; kind: FieldKind; options: FieldOption[]; position: number }
+export type FieldValue = string | number | boolean | string[] | null
+export interface Task {
+  id: number; project_id: number; seq: number; parent_id: number | null
+  title: string; description: string; status: Status; priority: Priority
+  assignee_id: number | null; start_date: string | null; due_date: string | null
+  position: number; label_ids: number[]; fields: Record<string, FieldValue>
+  created_by: number | null; created_at: string; updated_at: string; completed_at: string | null
+  /** Number of file attachments (server-computed). */
+  attachments?: number
+  /** Workflow state (project_states); `status` is the legacy status of its category. */
+  state_id?: number | null
+}
+/** Workflow state category — drives icon + semantics (completed/cancelled = closed). */
+export type StateCategory = 'backlog' | 'unstarted' | 'started' | 'review' | 'completed' | 'cancelled'
+export interface ProjectState { id: number; project_id: number; name: string; color: string; category: StateCategory; position: number }
+export type RelationKind = 'blocks' | 'relates_to' | 'duplicate_of'
+/** One row per task pair; "blocked by" is the inverse of `blocks`. */
+export interface TaskRelation { id: number; task_id: number; related_id: number; kind: RelationKind; created_by: number | null; created_at: string }
+export interface Attachment { id: number; task_id: number; member_id: number | null; filename: string; mime: string; size: number; created_at: string }
+export interface ActivityItem { id: number; task_id: number; member_id: number | null; content: string; kind: 'comment' | 'note' | 'event'; created_at: string }
+export interface Reaction { emoji: string; member_ids: number[] }
+/** A task comment: optionally a one-level reply (`parent_id`), editable by its author, with emoji reactions. */
+export interface CommentItem extends ActivityItem { kind: 'comment'; parent_id: number | null; edited_at: string | null; reactions: Reaction[] }
+export interface TaskActivity { updates: ActivityItem[]; comments: CommentItem[] }
+/** Saved view config — opaque to the server; the frontend owns its shape. */
+export interface SavedViewConfig { layout?: ViewKind; groupBy?: GroupBy; filters?: Partial<Filters> }
+export interface SavedView {
+  id: number; project_id: number; owner_id: number; name: string; config: SavedViewConfig
+  shared: boolean; position: number; created_at: string; updated_at: string
+}
+/** Project trash entry (`GET /projects/{id}/trash`): root of a deletion + how many sub-tasks went with it. */
+export interface TrashItem { task: Task; deleted_at: string; deleted_by: number | null; subtasks: number }
+/** Project-level access. Workspace Admins implicitly have `admin` on every project; Clients are always `viewer`. */
+export type ProjectRole = 'admin' | 'editor' | 'viewer'
+export interface ProjectMember { project_id: number; member_id: number; role: ProjectRole }
+export interface Workspace { group: Group; projects: Project[]; members: Member[]; tasks: Task[]; labels: Label[]; fields: Field[]; project_members: ProjectMember[]; states?: ProjectState[]; relations?: TaskRelation[]; saved_views?: SavedView[] }
+
+export type TaskPatch = Partial<Pick<Task, 'title' | 'description' | 'status' | 'state_id' | 'priority' | 'assignee_id' | 'start_date' | 'due_date' | 'position' | 'project_id' | 'parent_id' | 'label_ids'>> & { fields?: Record<string, FieldValue> }
+export type TaskCreate = Partial<Omit<TaskPatch, 'project_id'>> & { project_id: number; title: string }
+
+export type ViewKind = 'list' | 'board' | 'table' | 'calendar' | 'timeline'
+export type GroupBy = 'status' | 'priority' | 'assignee' | 'label' | 'none'
+export type Route =
+  | { name: 'home' }
+  | { name: 'my-tasks' }
+  | { name: 'project'; projectId: number; view: ViewKind }
+  | { name: 'project-settings'; projectId: number }
+  | { name: 'members' }
+  | { name: 'inbox' }
+  | { name: 'profile' }
+  | { name: 'settings' }
+
+export interface Filters {
+  search: string
+  statuses: Status[]
+  /** Workflow state ids (project views); empty = all. */
+  states?: number[]
+  priorities: Priority[]
+  assignees: (number | null)[]   // null = unassigned
+  labels: number[]
+  showCompleted: boolean
+  showSubtasks: boolean
+}

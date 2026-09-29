@@ -1,0 +1,62 @@
+# Folio on Coolify — production compose file.
+#
+# In Coolify: + New Resource → your Git repo → Build Pack "Docker Compose"
+#   → Docker Compose Location: /docker-compose.coolify.yml
+# Then set the domain for the "folio" service (or keep the generated one) and deploy.
+# Full walkthrough: DEPLOY.md → "Coolify (recommended)".
+#
+# Coolify magic variables used below:
+#   SERVICE_FQDN_FOLIO_3000  → Coolify generates a domain and routes it (HTTPS + WebSockets) to port 3000
+#   SERVICE_FQDN_FOLIO       → that public URL (https://…), used as the allowed Origin
+# Everything else has production-safe defaults and can be overridden in Coolify's "Environment Variables" tab.
+
+services:
+  folio:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    # SIGTERM → graceful shutdown (drain requests, close websockets, checkpoint the WAL).
+    stop_grace_period: 20s
+    environment:
+      # Routing (Coolify fills these in).
+      - SERVICE_FQDN_FOLIO_3000
+      - FOLIO_ORIGIN=${SERVICE_FQDN_FOLIO:-}
+      # Server
+      - PORT=3000
+      - DATABASE_URL=/data/folio.db
+      - STATIC_DIR=/app/dist
+      - RUST_LOG=${RUST_LOG:-info}
+      # Security: Coolify terminates HTTPS in Traefik (one trusted proxy hop).
+      - FOLIO_SECURE_COOKIE=${FOLIO_SECURE_COOKIE:-1}
+      - FOLIO_TRUST_PROXY=${FOLIO_TRUST_PROXY:-1}
+      # Sign-up: leave on until you've created your own account + workspace, then set to 0
+      # (invite links keep working when sign-up is off).
+      - FOLIO_ALLOW_SIGNUP=${FOLIO_ALLOW_SIGNUP:-1}
+      # Demo data — keep 0 in production (demo accounts share one known password).
+      - FOLIO_SEED_DEMO=${FOLIO_SEED_DEMO:-0}
+      - FOLIO_DEMO_PASSWORD=${FOLIO_DEMO_PASSWORD:-}
+      # Attachments (stored in /data/uploads on the same volume).
+      - FOLIO_MAX_UPLOAD_MB=${FOLIO_MAX_UPLOAD_MB:-25}
+      # Automatic SQLite backups into /data/backups (0 disables).
+      - FOLIO_BACKUP_INTERVAL_HOURS=${FOLIO_BACKUP_INTERVAL_HOURS:-24}
+      - FOLIO_BACKUP_KEEP=${FOLIO_BACKUP_KEEP:-7}
+      - FOLIO_ADMIN_EMAILS=${FOLIO_ADMIN_EMAILS:-}
+      - FOLIO_LOG_JSON=${FOLIO_LOG_JSON:-0}
+    volumes:
+      # Database, uploads and backups. Back this volume up (Coolify → Storages).
+      - folio-data:/data
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      # /api/ready also checks the database (liveness-only probe: /api/health)
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  folio-data:

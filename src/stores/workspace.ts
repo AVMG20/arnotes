@@ -1,0 +1,449 @@
+import { computed, reactive, ref, shallowRef, watch } from 'vue'
+import { toast } from 'vue-sonner'
+import { ApiError, del, get, patch, post, put } from '@/lib/api'
+import { isClosed, statusOfCategory } from '@/lib/meta'
+import { connectRealtime, disconnectRealtime } from '@/stores/realtime'
+import type {
+  Field, FieldKind, FieldOption, Filters, GroupBy, Group, Label, Member, Project, ProjectMember, ProjectRole, Route,
+  Task, TaskCreate, TaskPatch, ViewKind, Workspace,
+} from '@/lib/types'
+
+/*
+ * One app-wide store. Snapshots from GET /workspace replace `data` wholesale (shallowRef);
+ * task edits are applied optimistically and then reconciled with the server response.
+ */
+const empty = (): Workspace => ({ group: { id: 0, name: '', role: 'Member' }, projects: [], members: [], tasks: [], labels: [], fields: [], project_members: [] })
+
+export const data = shallowRef<Workspace>(empty())
+export const me = ref<Member | null>(null)
+export const groups = ref<Group[]>([])
+export const authReady = ref(false)
+export const loading = ref(true)
+export const noWorkspace = ref(false)
+export const loadError = ref('')
+export const connected = ref(false)
+export const peekTaskId = ref<number | null>(null)
+export const commandOpen = ref(false)
+/** Set by views / buttons: opens the quick-create dialog with these defaults. */
+export const createDraft = ref<Partial<TaskCreate> | null>(null)
+
+// ---------- theme ----------
+export const dark = ref(readPref('folio-theme', 'dark') === 'dark')
+watch(dark, v => {
+  document.documentElement.classList.toggle('dark', v)
+  writePref('folio-theme', v ? 'dark' : 'light')
+}, { immediate: true })
+
+function readPref(key: string, fallback: string) { try { return localStorage.getItem(key) ?? fallback } catch { return fallback } }
+function writePref(key: string, value: string) { try { localStorage.setItem(key, value) } catch { /* private mode */ } }
+
+// ---------- route (hash based: #/p/3/board, #/my-tasks, ...) ----------
+export const route = ref<Route>(parseHash())
+function parseHash(): Route {
+  const parts = location.hash.replace(/^#\/?/, '').split('?')[0].split('/').filter(Boolean)
+  if (parts[0] === 'p' && parts[1]) {
+    const projectId = Number(parts[1])
+    if (parts[2] === 'settings') return { name: 'project-settings', projectId }
+    const view = (['list', 'board', 'table', 'calendar', 'timeline'].includes(parts[2]) ? parts[2] : readPref('folio-view', 'list')) as ViewKind
+    return { name: 'project', projectId, view }
+  }
+  if (parts[0] === 'my-tasks') return { name: 'inbox' } // My tasks lives inside the Inbox now
+  if (parts[0] === 'members') return { name: 'members' }
+  if (parts[0] === 'settings') return { name: 'settings' }
+  if (parts[0] === 'inbox') return { name: 'inbox' }
+  if (parts[0] === 'profile') return { name: 'profile' }
+  return { name: 'home' }
+}
+function routeHash(r: Route) {
+  switch (r.name) {
+    case 'project': return `#/p/${r.projectId}/${r.view}`
+    case 'project-settings': return `#/p/${r.projectId}/settings`
+    case 'home': return '#/'
+    default: return `#/${r.name}`
+  }
+}
+/** Full hash incl. the open task panel (`?task=12`) so task links are shareable. */
+const fullHash = (r: Route) => `${routeHash(r)}${peekTaskId.value ? `?task=${peekTaskId.value}` : ''}`
+function hashTask() {
+  const id = Number(new URLSearchParams(location.hash.split('?')[1] ?? '').get('task'))
+  return id > 0 ? id : null
+}
+peekTaskId.value = hashTask()
+export function navigate(r: Route) {
+  route.value = r
+  if (r.name === 'project') writePref('folio-view', r.view)
+  if (location.hash !== fullHash(r)) history.pushState(null, '', fullHash(r))
+}
+watch(peekTaskId, () => { if (location.hash !== fullHash(route.value)) history.replaceState(null, '', fullHash(route.value)) })
+window.addEventListener('popstate', () => { route.value = parseHash(); peekTaskId.value = hashTask() })
+/** Shareable URL for a task: opens its panel over the list view of its project. */
+export const taskUrl = (task: { id: number; project_id: number }) => `${location.origin}/#/p/${task.project_id}/list?task=${task.id}`
+export const openProject = (projectId: number, view?: ViewKind) =>
+  navigate({ name: 'project', projectId, view: view ?? (readPref('folio-view', 'list') as ViewKind) })
+
+// ---------- derived ----------
+export const role = computed(() => data.value.group.role)
+export const isAdmin = computed(() => role.value === 'Admin')
+/** Workspace Admin/Member ("employee"): may create projects and labels. */
+export const isEmployee = computed(() => role.value === 'Admin' || role.value === 'Member')
+export const activeProjectId = computed(() => 'projectId' in route.value ? route.value.projectId : null)
+export const activeProject = computed(() => data.value.projects.find(p => p.id === activeProjectId.value) ?? null)
+
+// ---------- project access (see docs/API.md "Project access") ----------
+const ROLE_RANK: Record<ProjectRole, number> = { viewer: 0, editor: 1, admin: 2 }
+const myProjectRoles = computed(() => new Map(data.value.project_members.filter(pm => pm.member_id === me.value?.id).map(pm => [pm.project_id, pm.role])))
+/** My effective role on a project: workspace Admin → admin, Clients never above viewer, null = no access. */
+export function projectRole(projectId: number | null | undefined): ProjectRole | null {
+  if (projectId == null || !projectById.value.has(projectId)) return null
+  if (role.value === 'Admin') return 'admin'
+  const r = myProjectRoles.value.get(projectId) ?? null
+  return r && role.value === 'Client' ? 'viewer' : r
+}
+export function canEditProject(projectId: number | null | undefined) {
+  const r = projectRole(projectId)
+  return r !== null && ROLE_RANK[r] >= ROLE_RANK.editor
+}
+export const canAdminProject = (projectId: number | null | undefined) => projectRole(projectId) === 'admin'
+/** For panels showing tasks from any project (TaskPeek, My tasks, Home). */
+export const canEditTask = (task: { project_id: number } | null | undefined) => !!task && canEditProject(task.project_id)
+/** "Can edit in the current context": project routes → editor+ on the active project; elsewhere → workspace Admin/Member. */
+export const canEdit = computed(() => (activeProjectId.value != null ? canEditProject(activeProjectId.value) : isEmployee.value))
+/** Explicit access rows of a project (workspace Admins have implicit access and may be absent). */
+export const projectMembers = (projectId: number | null | undefined): ProjectMember[] =>
+  data.value.project_members.filter(pm => pm.project_id === projectId)
+/** Can this workspace member see the project? (for assignee / person pickers) */
+export function memberHasAccess(memberId: number, projectId: number | null | undefined) {
+  if (projectId == null) return true
+  if (memberById.value.get(memberId)?.role === 'Admin') return true
+  return data.value.project_members.some(pm => pm.project_id === projectId && pm.member_id === memberId)
+}
+/** Projects I can create tasks in. */
+export const editableProjects = computed(() => data.value.projects.filter(p => canEditProject(p.id)))
+/** True when some non-Client workspace member can't see the project (e.g. for a lock icon in the sidebar). */
+export const projectRestricted = (projectId: number) =>
+  data.value.members.some(m => m.role !== 'Client' && !memberHasAccess(m.id, projectId))
+
+export const projectById = computed(() => new Map(data.value.projects.map(p => [p.id, p])))
+export const memberById = computed(() => new Map(data.value.members.map(m => [m.id, m])))
+export const labelById = computed(() => new Map(data.value.labels.map(l => [l.id, l])))
+export const taskById = computed(() => new Map(data.value.tasks.map(t => [t.id, t])))
+export const project = (id: number | null | undefined) => (id == null ? undefined : projectById.value.get(id))
+export const member = (id: number | null | undefined) => (id == null ? undefined : memberById.value.get(id))
+export const label = (id: number) => labelById.value.get(id)
+export const fieldsFor = (projectId: number | null | undefined) =>
+  data.value.fields.filter(f => f.project_id === projectId).sort((a, b) => a.position - b.position || a.id - b.id)
+export const subtasksOf = (taskId: number) =>
+  data.value.tasks.filter(t => t.parent_id === taskId).sort((a, b) => a.position - b.position || a.id - b.id)
+
+// ---------- filters & display (per session, shared by all views) ----------
+export const filters = reactive<Filters>({ search: '', statuses: [], states: [], priorities: [], assignees: [], labels: [], showCompleted: true, showSubtasks: false })
+export const groupBy = ref<GroupBy>((readPref('folio-group', 'status') as GroupBy))
+watch(groupBy, v => writePref('folio-group', v))
+export const filtersActive = computed(() => !!(filters.search || filters.statuses.length || filters.states?.length || filters.priorities.length || filters.assignees.length || filters.labels.length || !filters.showCompleted))
+export function clearFilters() {
+  Object.assign(filters, { search: '', statuses: [], states: [], priorities: [], assignees: [], labels: [], showCompleted: true })
+}
+export function applyFilters(tasks: Task[]) {
+  const q = filters.search.trim().toLowerCase()
+  return tasks.filter(t =>
+    (filters.showSubtasks || t.parent_id === null) &&
+    (filters.showCompleted || !isClosed(t.status)) &&
+    (!filters.statuses.length || filters.statuses.includes(t.status)) &&
+    (!filters.states?.length || (t.state_id != null && filters.states.includes(t.state_id))) &&
+    (!filters.priorities.length || filters.priorities.includes(t.priority)) &&
+    (!filters.assignees.length || filters.assignees.includes(t.assignee_id)) &&
+    (!filters.labels.length || t.label_ids.some(id => filters.labels.includes(id))) &&
+    (!q || t.title.toLowerCase().includes(q)),
+  ).sort((a, b) => a.position - b.position || a.id - b.id)
+}
+/** Filtered tasks of the active project — what every project view renders. */
+export const viewTasks = computed(() => applyFilters(data.value.tasks.filter(t => t.project_id === activeProjectId.value)))
+
+// ---------- loading ----------
+function fail(e: unknown) { toast.error(e instanceof Error ? e.message : String(e)) }
+
+export async function refresh() {
+  try {
+    const snapshot = await get<Workspace>('/workspace')
+    data.value = { ...snapshot, project_members: snapshot.project_members ?? [] }
+    noWorkspace.value = false
+    loadError.value = ''
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 409) noWorkspace.value = true
+    else if (e instanceof ApiError && e.status === 401) me.value = null
+    else loadError.value = (e as Error).message
+  } finally { loading.value = false }
+}
+export async function loadGroups() {
+  const result = await get<{ groups: Group[]; active_group_id: number | null }>('/groups')
+  groups.value = result.groups
+}
+export async function boot() {
+  try {
+    const session = await get<{ member: Member | null }>('/auth/me')
+    me.value = session.member
+    if (session.member) await afterSignIn()
+  } catch (e) { loadError.value = (e as Error).message }
+  finally { authReady.value = true; loading.value = false }
+}
+async function afterSignIn() {
+  loading.value = true
+  await Promise.all([refresh(), loadGroups().catch(() => {})])
+  connectRealtime()
+}
+export async function signIn(email: string, password: string) {
+  const session = await post<{ member: Member }>('/auth/login', { email, password })
+  me.value = session.member
+  await afterSignIn()
+}
+export async function register(name: string, email: string, password: string) {
+  // Invite-only instances (FOLIO_ALLOW_SIGNUP=0) accept a registration that carries a valid invite token.
+  let invite: string | null = null
+  try { invite = sessionStorage.getItem('folio-invite') } catch { /* storage blocked */ }
+  const session = await post<{ member: Member }>('/auth/register', { name, email, password, invite })
+  me.value = session.member
+  await afterSignIn()
+}
+export async function signOut() {
+  await post('/auth/logout').catch(() => {})
+  disconnectRealtime()
+  me.value = null
+  data.value = empty()
+  peekTaskId.value = null
+}
+
+// ---------- workspaces ----------
+export async function createGroup(name: string) {
+  try { await post<Group>('/groups', { name }); await switchReload() } catch (e) { fail(e) }
+}
+export async function switchGroup(id: number) {
+  try { await post(`/groups/${id}/activate`); await switchReload(); navigate({ name: 'home' }) } catch (e) { fail(e) }
+}
+async function switchReload() {
+  peekTaskId.value = null
+  await Promise.all([refresh(), loadGroups()])
+  disconnectRealtime(); connectRealtime()
+}
+export async function renameGroup(name: string) {
+  try { await put(`/groups/${data.value.group.id}`, { name }); await Promise.all([refresh(), loadGroups()]); toast.success('Workspace renamed') } catch (e) { fail(e) }
+}
+export async function createInvite(email?: string) {
+  return post<{ token: string; email: string | null; expires_at: string; invite_url: string }>(`/groups/${data.value.group.id}/invites`, { email: email || null })
+}
+
+// ---------- tasks ----------
+function replaceTask(task: Task) {
+  const tasks = data.value.tasks
+  const i = tasks.findIndex(t => t.id === task.id)
+  data.value = { ...data.value, tasks: i === -1 ? [...tasks, task] : tasks.map(t => (t.id === task.id ? task : t)) }
+}
+export async function createTask(input: TaskCreate) {
+  try {
+    const task = await post<Task>('/tasks', input)
+    replaceTask(task)
+    return task
+  } catch (e) { fail(e) }
+}
+// In-flight PATCHes per task: realtime payloads for these tasks must not clobber optimistic state.
+const pendingPatches = new Map<number, number>()
+const remoteWhilePending = new Set<number>()
+export async function updateTask(id: number, changes: TaskPatch) {
+  const before = taskById.value.get(id)
+  if (before) {
+    const optimistic: Task = { ...before, ...changes, fields: changes.fields ? { ...before.fields, ...changes.fields } : before.fields } as Task
+    // Workflow states: status follows the state's category (stores/states.ts).
+    const state = changes.state_id != null ? data.value.states?.find(s => s.id === changes.state_id) : undefined
+    if (state) optimistic.status = statusOfCategory(state.category)
+    else if (changes.status && changes.status !== before.status) {
+      const first = (data.value.states ?? []).filter(s => s.project_id === optimistic.project_id && statusOfCategory(s.category) === changes.status)
+        .sort((a, b) => a.position - b.position || a.id - b.id)[0]
+      if (first) optimistic.state_id = first.id
+    }
+    replaceTask(optimistic)
+    // Closing a task that still has open blockers: warn, don't block.
+    if (!isClosed(before.status) && optimistic.status === 'done') {
+      const blockers = (data.value.relations ?? []).filter(r => r.kind === 'blocks' && r.related_id === id)
+        .map(r => taskById.value.get(r.task_id)).filter(t => t && !isClosed(t.status))
+      if (blockers.length) toast.warning(`Completed while blocked by ${blockers.length} open task${blockers.length === 1 ? '' : 's'}`, { description: blockers.map(t => t!.title).slice(0, 3).join(', ') })
+    }
+  }
+  pendingPatches.set(id, (pendingPatches.get(id) ?? 0) + 1)
+  try {
+    const task = await patch<Task>(`/tasks/${id}`, changes)
+    replaceTask(task)
+    return task
+  } catch (e) {
+    if (before) replaceTask(before)
+    fail(e)
+  } finally {
+    const left = (pendingPatches.get(id) ?? 1) - 1
+    if (left > 0) pendingPatches.set(id, left)
+    else {
+      pendingPatches.delete(id)
+      // Someone else changed the task while our PATCH was in flight: fetch the merged truth.
+      if (remoteWhilePending.delete(id)) queueRefresh()
+    }
+  }
+}
+/**
+ * Apply a `task_changed` payload from the websocket without refetching. Own events (`mine`) are
+ * only applied when strictly newer (another tab of mine); a late echo of my own PATCH is ignored,
+ * and nothing overrides a task with an in-flight optimistic PATCH.
+ */
+export function applyRemoteTask(task: Task, mine = false) {
+  if (pendingPatches.has(task.id)) { if (!mine) remoteWhilePending.add(task.id); return }
+  const current = taskById.value.get(task.id)
+  if (current && (mine ? task.updated_at <= current.updated_at : task.updated_at < current.updated_at)) return
+  replaceTask(task)
+}
+export function removeRemoteTask(id: number) {
+  const tasks = data.value.tasks
+  if (tasks.some(t => t.id === id || t.parent_id === id)) data.value = { ...data.value, tasks: tasks.filter(t => t.id !== id && t.parent_id !== id) }
+}
+/** `silent`: skip the per-task toast — callers deleting many tasks at once show their own summary. */
+export async function deleteTask(id: number, silent = false) {
+  if (silent) return removeTasks([id])
+  return deleteTasks([id])
+}
+/**
+ * Deletes are soft (server trash, see trash.rs): tasks disappear optimistically, then one toast
+ * offers "Undo" for 6 s (also Ctrl/Cmd+Z), which restores them. Returns the ids actually deleted.
+ */
+export async function deleteTasks(ids: number[]) {
+  const title = ids.length === 1 ? taskById.value.get(ids[0])?.title : undefined
+  const done = await removeTasks(ids)
+  if (!done.length) return done
+  offerUndo(done.length === 1 ? (title ? `Deleted "${title.length > 40 ? `${title.slice(0, 40)}…` : title}"` : 'Task deleted') : `Deleted ${done.length} tasks`,
+    () => restoreTasks(done))
+  return done
+}
+async function removeTasks(ids: number[]) {
+  const gone = new Set(ids)
+  const snapshot = data.value
+  data.value = { ...snapshot, tasks: snapshot.tasks.filter(t => !gone.has(t.id) && !(t.parent_id != null && gone.has(t.parent_id))) }
+  if (peekTaskId.value != null && gone.has(peekTaskId.value)) peekTaskId.value = null
+  const results = await Promise.allSettled(ids.map(id => del(`/tasks/${id}`)))
+  const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
+  if (failed) { fail(failed.reason); await refresh() }
+  return ids.filter((_, i) => results[i].status === 'fulfilled')
+}
+/** Brings tasks back from the trash (with the sub-tasks deleted together with them). */
+export async function restoreTasks(ids: number[]) {
+  const results = await Promise.allSettled(ids.map(id => post<Task>(`/tasks/${id}/restore`)))
+  for (const r of results) if (r.status === 'fulfilled') replaceTask(r.value)
+  const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
+  if (failed) fail(failed.reason)
+  else toast.success(ids.length === 1 ? 'Task restored' : `Restored ${ids.length} tasks`)
+  queueRefresh() // sub-tasks restored alongside arrive via task_changed; refetch to be safe
+}
+
+// ---------- undo (toast action + Ctrl/Cmd+Z while the toast is up) ----------
+const UNDO_MS = 6000
+let pendingUndo: { run: () => unknown; until: number; toastId: string | number } | null = null
+export function offerUndo(message: string, run: () => unknown) {
+  const toastId = toast(message, { duration: UNDO_MS, action: { label: 'Undo', onClick: () => runUndo() } })
+  pendingUndo = { run, until: Date.now() + UNDO_MS, toastId }
+}
+function runUndo() {
+  const u = pendingUndo
+  pendingUndo = null
+  if (!u || Date.now() > u.until) return false
+  toast.dismiss(u.toastId)
+  u.run()
+  return true
+}
+window.addEventListener('keydown', e => {
+  if (!pendingUndo || e.shiftKey || e.altKey || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z') return
+  const el = e.target as HTMLElement | null
+  if (el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))) return // native text undo
+  if (runUndo()) e.preventDefault()
+})
+export function newTask(defaults: Partial<TaskCreate> = {}) {
+  // Prefer the requested / active project when I may edit it, else my first editable project.
+  const preferred = defaults.project_id ?? activeProjectId.value
+  const projectId = canEditProject(preferred) ? preferred : editableProjects.value[0]?.id
+  if (projectId == null) return
+  createDraft.value = { ...defaults, project_id: projectId }
+}
+
+// ---------- projects ----------
+type ProjectInput = Pick<Project, 'name' | 'description' | 'color' | 'icon'> & { identifier?: string; lead_id?: number | null }
+/** Creates a project (creator becomes its admin) and optionally grants `invite` members access (editor; Clients viewer). */
+export async function createProject(input: ProjectInput, invite: number[] = []) {
+  try {
+    const p = await post<Project>('/projects', input)
+    for (const memberId of invite) {
+      const role: ProjectRole = member(memberId)?.role === 'Client' ? 'viewer' : 'editor'
+      await post(`/projects/${p.id}/members`, { member_id: memberId, role }).catch(fail)
+    }
+    await refresh(); openProject(p.id); return p
+  } catch (e) { fail(e) }
+}
+export async function updateProject(id: number, input: ProjectInput) {
+  try { const p = await put<Project>(`/projects/${id}`, input); await refresh(); return p } catch (e) { fail(e) }
+}
+export async function deleteProject(id: number) {
+  try { await del(`/projects/${id}`); navigate({ name: 'home' }); await refresh(); toast('Project deleted') } catch (e) { fail(e) }
+}
+
+// ---------- project access ----------
+export async function addProjectMember(projectId: number, memberId: number, role: ProjectRole) {
+  try { await post<ProjectMember>(`/projects/${projectId}/members`, { member_id: memberId, role }); await refresh(); return true } catch (e) { fail(e); return false }
+}
+export async function setProjectMemberRole(projectId: number, memberId: number, role: ProjectRole) {
+  try { await put<ProjectMember>(`/projects/${projectId}/members/${memberId}`, { role }); await refresh() } catch (e) { fail(e) }
+}
+export async function removeProjectMember(projectId: number, memberId: number) {
+  try {
+    await del(`/projects/${projectId}/members/${memberId}`)
+    await refresh()
+    // Removed myself from a project I can no longer see → leave its routes.
+    if (activeProjectId.value === projectId && !projectById.value.has(projectId)) navigate({ name: 'home' })
+  } catch (e) { fail(e) }
+}
+
+// ---------- custom fields ----------
+export async function createField(projectId: number, input: { name: string; kind: FieldKind; options?: FieldOption[] }) {
+  try { const f = await post<Field>(`/projects/${projectId}/fields`, input); await refresh(); return f } catch (e) { fail(e) }
+}
+export async function updateField(id: number, input: { name: string; options?: FieldOption[]; position?: number }) {
+  try { const f = await put<Field>(`/fields/${id}`, input); await refresh(); return f } catch (e) { fail(e) }
+}
+export async function deleteField(id: number) {
+  try { await del(`/fields/${id}`); await refresh() } catch (e) { fail(e) }
+}
+
+// ---------- labels ----------
+export async function createLabel(name: string, color: string) {
+  try { const l = await post<Label>('/labels', { name, color }); await refresh(); return l } catch (e) { fail(e) }
+}
+export async function updateLabel(id: number, name: string, color: string) {
+  try { await put(`/labels/${id}`, { name, color }); await refresh() } catch (e) { fail(e) }
+}
+export async function deleteLabel(id: number) {
+  try { await del(`/labels/${id}`); await refresh() } catch (e) { fail(e) }
+}
+
+// ---------- members ----------
+export async function addMember(input: { name: string; email: string; color: string; role: string; password: string }) {
+  try { await post('/members', input); await refresh(); toast.success('Member added'); return true } catch (e) { fail(e); return false }
+}
+export async function setMemberRole(id: number, role: string) {
+  try { await put(`/members/${id}`, { role }); await refresh() } catch (e) { fail(e) }
+}
+export async function removeMember(id: number) {
+  try { await del(`/members/${id}`); await refresh(); toast('Member removed') } catch (e) { fail(e) }
+}
+
+// ---------- realtime ----------
+// Socket, presence, typing and live drafts live in stores/realtime.ts; re-exported here so the
+// store's public API stays stable.
+/** Increments on activity-relevant realtime events (details: realtime.lastActivityEvent). */
+export const activityBus = ref(0)
+export { connectRealtime, disconnectRealtime }
+let refreshQueued: ReturnType<typeof setTimeout> | undefined
+/** Coalesce bursts of change events (e.g. drag reorder, bulk edits) into one snapshot fetch. */
+export function queueRefresh(delay = 120) {
+  clearTimeout(refreshQueued)
+  refreshQueued = setTimeout(refresh, delay)
+}

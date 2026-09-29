@@ -1,0 +1,37 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { UserRound } from '@lucide/vue'
+import type { Member } from '@/lib/types'
+import { initials } from '@/lib/meta'
+import { onlineIds } from '@/stores/realtime'
+
+/** `presence`: show a small green dot while the member is online (realtime presence). */
+/** `showStatus`: availability dot from the member's profile status (away = amber ring, busy = red);
+ *  wins over the presence dot. The tooltip always includes the status text. */
+const props = withDefaults(defineProps<{ member?: Member | null; size?: number; presence?: boolean; showStatus?: boolean }>(), { size: 20, presence: false, showStatus: false })
+const online = computed(() => props.presence && !!props.member && onlineIds.value.has(props.member.id))
+const status = computed(() => (props.member?.status === 'away' || props.member?.status === 'busy' ? props.member.status : null))
+const statusDot = computed(() => (props.showStatus ? status.value : null))
+const title = computed(() => {
+  const m = props.member
+  if (!m) return 'Unassigned'
+  const extra = [online.value && 'online', status.value && (status.value === 'away' ? 'Away' : 'Busy'), m.status_text].filter(Boolean).join(' · ')
+  return extra ? `${m.name} · ${extra}` : m.name
+})
+</script>
+
+<template>
+  <span v-if="member" class="relative inline-grid shrink-0 place-items-center rounded-full font-semibold text-white select-none"
+    :style="{ width: `${size}px`, height: `${size}px`, background: member.color, fontSize: `${Math.max(8, size * .42)}px` }" :title="title">
+    {{ initials(member.name) }}
+    <span v-if="statusDot" class="absolute -right-0.5 -bottom-0.5 rounded-full ring-2 ring-background"
+      :class="statusDot === 'busy' ? 'bg-red-500' : 'border-2 border-amber-400 bg-background'"
+      :style="{ width: `${Math.max(6, Math.round(size * .36))}px`, height: `${Math.max(6, Math.round(size * .36))}px` }" />
+    <span v-else-if="online" class="absolute -right-0.5 -bottom-0.5 rounded-full bg-emerald-500 ring-2 ring-background"
+      :style="{ width: `${Math.max(6, Math.round(size * .32))}px`, height: `${Math.max(6, Math.round(size * .32))}px` }" />
+  </span>
+  <span v-else class="inline-grid shrink-0 place-items-center rounded-full border border-dashed border-faint text-faint"
+    :style="{ width: `${size}px`, height: `${size}px` }" title="Unassigned">
+    <UserRound :size="size * .6" />
+  </span>
+</template>

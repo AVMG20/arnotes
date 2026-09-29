@@ -1,0 +1,53 @@
+import { ref } from 'vue'
+import { between } from '@/lib/meta'
+import type { Task, TaskPatch } from '@/lib/types'
+import { canEdit, updateTask } from '@/stores/workspace'
+import { groupPatch, type TaskGroup } from './grouping'
+
+/**
+ * Shared HTML5 drag-reorder logic for ListView rows and BoardView cards.
+ * A `TaskGroup`'s own tasks array (already in position order) is the source of truth for
+ * neighbour lookup; dropping into a different group also applies that group's defining property.
+ */
+export function useDragReorder() {
+  const dragTask = ref<Task | null>(null)
+  const dropHint = ref<{ groupId: string; beforeId: number | null } | null>(null)
+
+  function onDragStart(e: DragEvent, task: Task) {
+    if (!canEdit.value) { e.preventDefault(); return }
+    dragTask.value = task
+    if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(task.id)) }
+  }
+  function onItemDragOver(e: DragEvent, group: TaskGroup, task: Task) {
+    if (!dragTask.value) return
+    e.preventDefault()
+    e.stopPropagation()
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    const before = e.clientY - rect.top < rect.height / 2
+    const idx = group.tasks.indexOf(task)
+    dropHint.value = { groupId: group.id, beforeId: before ? task.id : (group.tasks[idx + 1]?.id ?? null) }
+  }
+  function onGroupDragOver(e: DragEvent, group: TaskGroup) {
+    if (!dragTask.value) return
+    e.preventDefault()
+    dropHint.value = { groupId: group.id, beforeId: null }
+  }
+  function onDrop(group: TaskGroup) {
+    const task = dragTask.value
+    const hint = dropHint.value
+    dragTask.value = null
+    dropHint.value = null
+    if (!task || !hint || hint.groupId !== group.id || !canEdit.value) return
+    const siblings = group.tasks.filter(t => t.id !== task.id)
+    const idx = hint.beforeId == null ? siblings.length : siblings.findIndex(t => t.id === hint.beforeId)
+    const before = siblings[idx - 1]
+    const after = idx === -1 ? undefined : siblings[idx]
+    const patch: TaskPatch = { position: between(before?.position, after?.position), ...groupPatch(group, task) }
+    updateTask(task.id, patch)
+  }
+  function resetDrag() { dragTask.value = null; dropHint.value = null }
+  function isDropBefore(group: TaskGroup, task: Task) { return dropHint.value?.groupId === group.id && dropHint.value.beforeId === task.id }
+  function isDropEnd(group: TaskGroup) { return dropHint.value?.groupId === group.id && dropHint.value.beforeId === null }
+
+  return { dragTask, dropHint, onDragStart, onItemDragOver, onGroupDragOver, onDrop, resetDrag, isDropBefore, isDropEnd }
+}

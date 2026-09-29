@@ -1,0 +1,62 @@
+# Coolify deploys this as "Docker Compose from a git repo" — see DEPLOY.md.
+#
+# Coolify auto-generates a domain for a service+port pair named
+# SERVICE_FQDN_<SERVICE>_<PORT> (here: SERVICE_FQDN_FOLIO_3000). You don't need
+# to set it yourself; Coolify injects it and wires its Traefik proxy
+# (including WebSocket upgrades for /api/ws) to this service automatically.
+#
+# For local use (`docker compose up --build`), uncomment the `ports:` block
+# below to reach the app at http://localhost:3000.
+
+services:
+  folio:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    # SIGTERM → graceful shutdown (drain requests, close websockets, checkpoint the WAL).
+    stop_grace_period: 20s
+    # ports:
+    #   - "3000:3000"
+    expose:
+      - "3000"
+    environment:
+      DATABASE_URL: /data/folio.db
+      PORT: 3000
+      STATIC_DIR: /app/dist
+      # Security settings — see DEPLOY.md "Production checklist".
+      FOLIO_SECURE_COOKIE: ${FOLIO_SECURE_COOKIE:-1}
+      FOLIO_TRUST_PROXY: ${FOLIO_TRUST_PROXY:-1}
+      FOLIO_ORIGIN: ${FOLIO_ORIGIN:-}
+      FOLIO_ALLOW_SIGNUP: ${FOLIO_ALLOW_SIGNUP:-1}
+      # Demo data is OFF by default. Only for throwaway demo instances:
+      FOLIO_SEED_DEMO: ${FOLIO_SEED_DEMO:-0}
+      FOLIO_DEMO_PASSWORD: ${FOLIO_DEMO_PASSWORD:-}
+      # Task attachments are stored next to the DB in /data/uploads (same volume);
+      # override with FOLIO_UPLOAD_DIR. Per-file size limit in MB:
+      FOLIO_MAX_UPLOAD_MB: ${FOLIO_MAX_UPLOAD_MB:-25}
+      # Logging: RUST_LOG filter; FOLIO_LOG_JSON=1 for JSON lines.
+      RUST_LOG: ${RUST_LOG:-info}
+      FOLIO_LOG_JSON: ${FOLIO_LOG_JSON:-0}
+      # Online SQLite backups into /data/backups (VACUUM INTO). 0 disables the schedule.
+      FOLIO_BACKUP_INTERVAL_HOURS: ${FOLIO_BACKUP_INTERVAL_HOURS:-24}
+      FOLIO_BACKUP_KEEP: ${FOLIO_BACKUP_KEEP:-7}
+      # Who may POST /api/admin/backup (default: the first account on the instance).
+      FOLIO_ADMIN_EMAILS: ${FOLIO_ADMIN_EMAILS:-}
+    volumes:
+      - folio-data:/data
+    # The server needs no Linux capabilities (unprivileged port 3000, non-root user).
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      # /api/ready also checks the database (liveness-only probe: /api/health)
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/ready"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  folio-data:

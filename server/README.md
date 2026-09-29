@@ -9,11 +9,23 @@ The Rust server stores the workspace in SQLite and serves the built Vue app. Run
 | Employee | `olivia@folio.team` | `folio-demo` |
 | Client | `client@folio.team` | `folio-demo` |
 
-Set `FOLIO_DEMO_PASSWORD` before first startup to replace the seeded password. Existing members from older databases with no password get this password during migration. New members may be created with a `password` field; when omitted they receive the demo password. This is a local prototype: use unique passwords and HTTPS before exposing it to others. Set `FOLIO_SECURE_COOKIE=1` when served over HTTPS. Sessions are held in memory for eight hours and end on server restart.
+Set `FOLIO_DEMO_PASSWORD` before first startup to replace the seeded password. Existing members from older databases with no password get this password during migration. Registration and admin-created members require passwords of at least eight characters. Use HTTPS in production and set `FOLIO_SECURE_COOKIE=1`. Sessions are stored in the `sessions` table (SHA-256 of the token only) with a 7-day sliding idle timeout and a 30-day absolute lifetime, so they survive restarts. Security-related env vars (`FOLIO_TRUST_PROXY`, `FOLIO_ORIGIN`, `FOLIO_ALLOW_SIGNUP`, …) are documented in `../DEPLOY.md` and `src/security.rs`.
 
 ## API
 
 `POST /api/auth/login` accepts `{ "email", "password" }`, sets an HttpOnly session cookie, and returns `{ "member": Member }`. `GET /api/auth/me` returns `{ "member": Member | null }`; `POST /api/auth/logout` clears the cookie.
+
+### Groups and invitations
+
+- `POST /api/auth/register` accepts `{ "name", "email", "password" }`, creates an account and signs in. The new user can then create or join a group.
+- `GET /api/groups` returns `{ "groups": [{ "id", "name", "role" }], "active_group_id" }`.
+- `POST /api/groups` accepts `{ "name" }`, creates a group with the current user as Admin, activates it, and returns the group.
+- `POST /api/groups/:id/activate` switches the session to a group the user belongs to and returns `{ "active_group_id" }`.
+- `POST /api/groups/:id/invites` accepts `{ "email"?: string }` for group Admins. It returns `{ "token", "email", "expires_at", "invite_url" }`. An omitted email creates a shareable link; an email restricts acceptance to that registered address. Links expire after seven days and can be used once.
+- `GET /api/invites/:token` returns `{ "group_name", "email", "expires_at" }` while the invite is valid.
+- `POST /api/invites/:token/accept` requires sign-in, joins and activates the group, and returns `{ "group", "active_group_id" }`.
+
+The legacy `Studio North` data is migrated into a group. `/api/workspace`, task routes, project routes, comments, private notes, and WebSocket events are scoped to the active group. Members added through the legacy `POST /api/members` route must have an explicit password; removing a member removes their group membership only.
 
 `GET /api/workspace` requires a signed-in session and returns projects, members, and tasks. Public task `description` is a text field that can hold serialized TipTap JSON. Private descriptions are stored separately and never appear in the workspace payload:
 

@@ -1,31 +1,96 @@
+// TODO(clippy): remove once the codebase has had one `cargo clippy --fix` pass while no other
+// work is in flight (`&db` on closure params is harmless; inbox hooks take many args).
+#![allow(clippy::needless_borrow, clippy::too_many_arguments, clippy::needless_question_mark, clippy::needless_character_iteration, clippy::useless_format)]
+
 use axum::{
-    extract::{ws::{Message, WebSocket, WebSocketUpgrade}, Path, State},
+    extract::{Path, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
 use argon2::{password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString}, Argon2};
-use rand_core::{OsRng, RngCore};
+use rand_core::OsRng;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, env, net::SocketAddr, sync::{Arc, Mutex}, time::{Duration, Instant}};
+use std::{env, net::SocketAddr, sync::OnceLock};
 use tokio::sync::broadcast;
-use tower_http::services::{ServeDir, ServeFile};
+use axum::{extract::DefaultBodyLimit, Extension};
+use tower_http::{catch_panic::CatchPanicLayer, services::{ServeDir, ServeFile}};
 
-type Db = Arc<Mutex<Connection>>;
+mod access;
+mod attachments;
+mod backup;
+mod comments;
+mod db;
+mod inbox;
+mod ops;
+mod pool;
+mod profile;
+mod realtime;
+mod security;
+mod states;
+mod tasks;
+mod trash;
+mod views;
+mod watchers;
+
+use security::ClientIp;
+use tasks::Task;
+
+/// Writer connection + reader pool (pool.rs). New code: use `state.read/write/write_tx` below.
+type Db = pool::Db;
 type ApiResult<T> = Result<Json<T>, ApiError>;
+// Sessions live in the `sessions` table (see security.rs), not in memory.
 #[derive(Clone)]
 struct AppState {
     db: Db,
-    sessions: Arc<Mutex<HashMap<String, Session>>>,
-    events: broadcast::Sender<String>,
+    events: broadcast::Sender<realtime::Event>,
 }
-#[derive(Clone, Copy)]
-struct Session { member_id: i64, expires: Instant }
 
 impl AppState {
-    fn emit(&self, value: serde_json::Value) { let _ = self.events.send(value.to_string()); }
+    fn emit(&self, value: serde_json::Value) { realtime::publish(&self.events, value); }
+
+    /// Read-only DB work on a pooled reader connection, off the async worker threads.
+    /// Concurrent with other reads and with the writer (WAL). Writes fail (`query_only`).
+    async fn read<T, F>(&self, f: F) -> Result<T, ApiError>
+    where T: Send + 'static, F: FnOnce(&Connection) -> Result<T, ApiError> + Send + 'static {
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || { let conn = reader(&db)?; f(&conn) }).await.map_err(join_error)?
+    }
+
+    /// DB work that writes, on the single writer connection (serialised), off the async workers.
+    /// Pattern: `state.clone().write(move |db| { ...; state.emit(..); Ok(x) }).await`.
+    async fn write<T, F>(&self, f: F) -> Result<T, ApiError>
+    where T: Send + 'static, F: FnOnce(&mut Connection) -> Result<T, ApiError> + Send + 'static {
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || f(&mut db.writer())).await.map_err(join_error)?
+    }
+
+    /// Like `write`, inside one `BEGIN IMMEDIATE` transaction: committed when the closure returns
+    /// Ok, rolled back on Err (all-or-nothing handlers).
+    #[allow(dead_code)]
+    async fn write_tx<T, F>(&self, f: F) -> Result<T, ApiError>
+    where T: Send + 'static, F: FnOnce(&Connection) -> Result<T, ApiError> + Send + 'static {
+        self.write(move |conn| {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let value = f(&tx)?;
+            tx.commit()?;
+            Ok(value)
+        }).await
+    }
+}
+
+fn join_error(e: tokio::task::JoinError) -> ApiError {
+    tracing::error!(error = %e, "database task panicked");
+    ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Internal error".into())
+}
+/// Synchronous pooled reader (for small sync helpers such as session lookups).
+fn reader(db: &Db) -> Result<pool::Reader, ApiError> {
+    db.reader().map_err(|e| {
+        tracing::error!(error = %e, "no database reader available");
+        ApiError(StatusCode::SERVICE_UNAVAILABLE, "Database busy".into())
+    })
 }
 
 #[derive(Debug)]
@@ -39,7 +104,7 @@ impl IntoResponse for ApiError {
 
 impl From<rusqlite::Error> for ApiError {
     fn from(value: rusqlite::Error) -> Self {
-        eprintln!("database error: {value}");
+        tracing::error!(error = %value, "database error");
         Self(StatusCode::INTERNAL_SERVER_ERROR, "Database error".into())
     }
 }
@@ -48,8 +113,10 @@ fn bad_request(message: &str) -> ApiError { ApiError(StatusCode::BAD_REQUEST, me
 fn not_found() -> ApiError { ApiError(StatusCode::NOT_FOUND, "Not found".into()) }
 fn unauthorized() -> ApiError { ApiError(StatusCode::UNAUTHORIZED, "Sign in required".into()) }
 fn forbidden() -> ApiError { ApiError(StatusCode::FORBIDDEN, "Employees only".into()) }
+/// Legacy synchronous access to the writer connection (blocks the calling thread while another
+/// write runs). Prefer `state.read(..)` / `state.write(..)` in new code.
 fn lock(db: &Db) -> Result<std::sync::MutexGuard<'_, Connection>, ApiError> {
-    db.lock().map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Database unavailable".into()))
+    Ok(db.writer())
 }
 
 #[derive(Debug, Serialize)]
@@ -59,6 +126,8 @@ struct Project {
     description: String,
     color: String,
     icon: String,
+    identifier: String,
+    lead_id: Option<i64>,
     created_at: String,
 }
 
@@ -69,412 +138,622 @@ struct Member {
     email: String,
     color: String,
     role: String,
+    // Availability (profile.rs): 'active' | 'away' | 'busy', short text, optional auto-clear time.
+    status: String,
+    status_text: String,
+    status_until: Option<String>,
 }
+
+#[derive(Debug, Serialize, Clone)]
+struct Label { id: i64, name: String, color: String }
+
+#[derive(Debug, Serialize, Clone, Deserialize)]
+struct FieldOption { id: String, label: String, color: String }
 
 #[derive(Debug, Serialize)]
-struct Task {
-    id: i64,
-    project_id: i64,
-    title: String,
-    description: String,
-    status: String,
-    priority: String,
-    assignee_id: Option<i64>,
-    due_date: Option<String>,
-    position: i64,
-    created_at: String,
-}
+struct Field { id: i64, project_id: i64, name: String, kind: String, options: Vec<FieldOption>, position: i64 }
 
 #[derive(Serialize)]
-struct Workspace { projects: Vec<Project>, members: Vec<Member>, tasks: Vec<Task> }
+struct Workspace { group: Group, projects: Vec<Project>, members: Vec<Member>, tasks: Vec<Task>, labels: Vec<Label>, fields: Vec<Field>, project_members: Vec<access::ProjectMember>, saved_views: Vec<views::SavedView>, states: Vec<states::ProjectState>, relations: Vec<states::Relation> }
 
 #[derive(Deserialize)]
-struct ProjectInput { name: String, description: String, color: String, icon: String }
+struct ProjectInput {
+    name: String, description: String, color: String, icon: String,
+    #[serde(default)] identifier: Option<String>,
+    #[serde(default)] lead_id: Option<i64>,
+}
 
 #[derive(Deserialize)]
 struct MemberInput { name: String, email: String, color: String, role: String, password: Option<String> }
+#[derive(Deserialize)]
+struct MemberRoleInput { role: String }
 
 #[derive(Deserialize)]
 struct LoginInput { email: String, password: String }
 #[derive(Serialize)]
 struct AuthOutput { member: Option<Member> }
 #[derive(Deserialize)]
-struct ContentInput { content: String }
+struct RegisterInput { name: String, email: String, password: String, #[serde(default)] invite: Option<String> }
+#[derive(Deserialize)]
+struct GroupInput { name: String }
 #[derive(Serialize)]
-struct ContentOutput { content: String }
-#[derive(Debug, Serialize)]
-struct ActivityItem { id: i64, task_id: i64, member_id: i64, content: String, created_at: String }
+struct Group { id: i64, name: String, role: String }
 #[derive(Serialize)]
-struct Activity { updates: Vec<ActivityItem>, comments: Vec<ActivityItem> }
+struct GroupsOutput { groups: Vec<Group>, active_group_id: Option<i64> }
+#[derive(Serialize)]
+struct ActiveGroupOutput { active_group_id: i64 }
+#[derive(Deserialize)]
+struct InviteInput { email: Option<String> }
+#[derive(Serialize)]
+struct InviteOutput { token: String, email: Option<String>, expires_at: String, invite_url: String }
+#[derive(Serialize)]
+struct InviteInfo { group_name: String, email: Option<String>, expires_at: String }
+#[derive(Serialize)]
+struct AcceptOutput { group: Group, active_group_id: i64 }
 
 fn password_hash(password: &str) -> Result<String, ApiError> {
     let salt = SaltString::generate(&mut OsRng);
     Argon2::default().hash_password(password.as_bytes(), &salt)
         .map(|h| h.to_string()).map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Password hashing failed".into()))
 }
-fn cookie_token(headers: &HeaderMap) -> Option<&str> {
-    headers.get(header::COOKIE)?.to_str().ok()?.split(';').find_map(|part| part.trim().strip_prefix("folio_session="))
+/// Argon2 hash of a random secret, verified against when the login email is unknown so the
+/// response time does not reveal which emails have accounts.
+fn dummy_password_hash() -> &'static str {
+    static DUMMY: OnceLock<String> = OnceLock::new();
+    DUMMY.get_or_init(|| password_hash(&security::random_token()).unwrap_or_default())
+}
+fn cookie_token(headers: &HeaderMap) -> Option<&str> { security::cookie_token(headers) }
+/// Current session (member id + active group), or 401.
+fn session_info(state: &AppState, headers: &HeaderMap) -> Result<security::SessionInfo, ApiError> {
+    // Pooled reader: session checks never queue behind writes. The (rare, every 10 min) sliding
+    // expiry refresh is written in the background on the writer.
+    let token = cookie_token(headers).ok_or_else(unauthorized)?;
+    let (session, touch) = security::peek_session(&*reader(&state.db)?, token)?.ok_or_else(unauthorized)?;
+    if touch {
+        let (db, token) = (state.db.clone(), token.to_string());
+        tokio::task::spawn_blocking(move || { let _ = security::touch_session(&db.writer(), &token); });
+    }
+    Ok(session)
 }
 fn session_member(state: &AppState, headers: &HeaderMap) -> Result<Member, ApiError> {
-    let token = cookie_token(headers).ok_or_else(unauthorized)?;
-    let id = {
-        let mut sessions = state.sessions.lock().map_err(|_| unauthorized())?;
-        sessions.retain(|_, session| session.expires > Instant::now());
-        sessions.get(token).map(|s| s.member_id).ok_or_else(unauthorized)?
-    };
-    let db = lock(&state.db)?;
-    get_member(&db, id).map_err(|_| unauthorized())
+    let session = session_info(state, headers)?;
+    let db = reader(&state.db)?;
+    get_member(&db, session.member_id).map_err(|_| unauthorized())
 }
 fn employee(state: &AppState, headers: &HeaderMap) -> Result<Member, ApiError> {
-    let member = session_member(state, headers)?;
-    if member.role == "Admin" || member.role == "Member" { Ok(member) } else { Err(forbidden()) }
+    let (member, _, role) = active_group(state, headers)?;
+    if role == "Admin" || role == "Member" { Ok(member) } else { Err(forbidden()) }
+}
+/// Member, active group and the member's role in it. Membership is re-checked on every call, so
+/// removing someone from a group (or changing their role) takes effect immediately.
+fn active_group(state: &AppState, headers: &HeaderMap) -> Result<(Member, i64, String), ApiError> {
+    let session = session_info(state, headers)?;
+    let db = reader(&state.db)?;
+    let member = get_member(&db, session.member_id).map_err(|_| unauthorized())?;
+    let group_id = session.group_id.ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "Create or join a group first".into()))?;
+    let role: String = db.query_row("SELECT role FROM group_members WHERE group_id=? AND member_id=?", params![group_id,member.id], |r| r.get(0))
+        .optional()?.ok_or_else(forbidden)?;
+    Ok((member,group_id,role))
+}
+#[allow(dead_code)] // TODO: unused since the project ACL (access.rs) took over
+fn resource_group(db: &Connection, project_id: i64, group_id: i64) -> Result<(), ApiError> {
+    let exists: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE id=? AND group_id=?)", params![project_id,group_id], |r| r.get(0))?;
+    if exists { Ok(()) } else { Err(not_found()) }
+}
+fn member_group(db: &Connection, member_id: i64, group_id: i64) -> Result<(), ApiError> {
+    let exists: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM group_members WHERE member_id=? AND group_id=?)", params![member_id,group_id], |r| r.get(0))?;
+    if exists { Ok(()) } else { Err(not_found()) }
+}
+#[allow(dead_code)]
+fn task_group(db: &Connection, task_id: i64, group_id: i64) -> Result<Task, ApiError> {
+    let task = tasks::get_task(db,task_id)?;
+    resource_group(db,task.project_id,group_id)?;
+    Ok(task)
 }
 
-async fn login(State(state): State<AppState>, Json(input): Json<LoginInput>) -> Result<impl IntoResponse, ApiError> {
-    let member = {
-        let db = lock(&state.db)?;
-        let row: Option<(i64, String)> = db.query_row("SELECT id,password_hash FROM members WHERE lower(email)=lower(?)", [input.email.trim()], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-        let (id, hash) = row.ok_or_else(unauthorized)?;
-        let parsed = PasswordHash::new(&hash).map_err(|_| unauthorized())?;
-        Argon2::default().verify_password(input.password.as_bytes(), &parsed).map_err(|_| unauthorized())?;
-        get_member(&db, id)?
+fn invalid_login() -> ApiError { ApiError(StatusCode::UNAUTHORIZED, "Invalid email or password".into()) }
+
+async fn login(State(state): State<AppState>, Extension(ClientIp(ip)): Extension<ClientIp>, headers: HeaderMap, Json(input): Json<LoginInput>) -> Result<impl IntoResponse, ApiError> {
+    let email = security::normalize_email(&input.email);
+    if email.is_empty() || email.len() > 254 || input.password.is_empty() || input.password.len() > security::MAX_PASSWORD { return Err(invalid_login()); }
+    security::check_login_rate(ip, &email)?;
+    let row: Option<(i64, String)> = {
+        let db = reader(&state.db)?;
+        db.query_row("SELECT id,password_hash FROM members WHERE lower(email)=?", [&email], |r| Ok((r.get(0)?, r.get(1)?))).optional()?
     };
-    let mut bytes = [0u8; 32];
-    OsRng.fill_bytes(&mut bytes);
-    let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    state.sessions.lock().map_err(|_| unauthorized())?.insert(token.clone(), Session { member_id: member.id, expires: Instant::now() + Duration::from_secs(8 * 3600) });
-    let secure = if env::var("FOLIO_SECURE_COOKIE").as_deref() == Ok("1") { "; Secure" } else { "" };
-    let cookie = format!("folio_session={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=28800{secure}");
-    Ok(([(header::SET_COOKIE, cookie)], Json(AuthOutput { member: Some(member) })))
+    // Argon2 runs off the DB lock and on a blocking thread; unknown emails verify against a dummy
+    // hash so both paths cost the same.
+    let (id, hash) = match row { Some((id, hash)) => (Some(id), hash), None => (None, dummy_password_hash().to_string()) };
+    let password = input.password;
+    let verified = tokio::task::spawn_blocking(move || {
+        let fallback = PasswordHash::new(dummy_password_hash()).ok();
+        match PasswordHash::new(&hash).ok().or(fallback) {
+            Some(parsed) => Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok(),
+            None => false,
+        }
+    }).await.unwrap_or(false);
+    let Some(id) = id.filter(|_| verified) else { return Err(invalid_login()) };
+    security::login_succeeded(&email);
+    state.clone().write(move |db| {
+        let member = get_member(&db, id)?;
+        let group_id: Option<i64> = db.query_row("SELECT group_id FROM group_members WHERE member_id=? ORDER BY group_id LIMIT 1", [member.id], |r| r.get(0)).optional()?;
+        let token = security::create_session(&db, member.id, group_id)?;
+        Ok(([(header::SET_COOKIE, security::session_cookie(&token, &headers))], Json(AuthOutput { member: Some(member) })))
+    }).await
 }
 async fn me(State(state): State<AppState>, headers: HeaderMap) -> Json<AuthOutput> {
     Json(AuthOutput { member: session_member(&state, &headers).ok() })
 }
 async fn logout(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Some(token) = cookie_token(&headers) { if let Ok(mut sessions) = state.sessions.lock() { sessions.remove(token); } }
-    ([(header::SET_COOKIE, "folio_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")], StatusCode::NO_CONTENT)
+    if let Some(token) = cookie_token(&headers) {
+        if let Ok(db) = lock(&state.db) { let _ = security::delete_session(&db, token); }
+    }
+    ([(header::SET_COOKIE, security::clear_session_cookie(&headers))], StatusCode::NO_CONTENT)
 }
+#[derive(Serialize)]
+struct AuthConfig { signup_enabled: bool }
+async fn auth_config() -> Json<AuthConfig> { Json(AuthConfig { signup_enabled: security::config().allow_signup }) }
 
-#[derive(Deserialize)]
-struct TaskInput {
-    project_id: i64,
-    title: String,
-    description: String,
-    status: String,
-    priority: String,
-    assignee_id: Option<i64>,
-    due_date: Option<String>,
-    position: i64,
+/// Stores the active group on the caller's session. Takes the already-held DB guard (the DB
+/// mutex is not re-entrant).
+fn set_active_group(db: &Connection, headers: &HeaderMap, id: i64) -> Result<(), ApiError> {
+    let token = cookie_token(headers).ok_or_else(unauthorized)?;
+    if security::set_session_group(db, token, Some(id))? { Ok(()) } else { Err(unauthorized()) }
+}
+async fn register(State(state): State<AppState>, Extension(ClientIp(ip)): Extension<ClientIp>, headers: HeaderMap, Json(input): Json<RegisterInput>) -> Result<impl IntoResponse, ApiError> {
+    let name = security::clean_line(&input.name, "Name", 1, 100)?;
+    let email = security::normalize_email(&input.email);
+    if !security::valid_email(&email) { return Err(bad_request("Enter a name and valid email")); }
+    security::check_password(&input.password)?;
+    security::check_register_rate(ip)?;
+    // With FOLIO_ALLOW_SIGNUP=0 only people holding a valid (not yet used) invite may sign up;
+    // an email-bound invite must match. The invite itself is consumed by /invites/{token}/accept.
+    let invite = input.invite.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    if !security::config().allow_signup {
+        let token = invite.ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "Sign-up is invite only".into()))?;
+        let db = reader(&state.db)?;
+        let (_, invite_email, _) = invite_record(&db, token).map_err(|_| ApiError(StatusCode::FORBIDDEN, "This invite link is invalid or expired".into()))?;
+        if invite_email.is_some_and(|e| e != email) { return Err(ApiError(StatusCode::FORBIDDEN, "This invite is for another email".into())); }
+    }
+    let password = input.password;
+    let hash = tokio::task::spawn_blocking(move || password_hash(&password)).await
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Password hashing failed".into()))??;
+    state.clone().write(move |db| {
+        let result = db.execute("INSERT INTO members(name,email,color,role,password_hash) VALUES(?,?,'#9b8fe6','Member',?)", params![name,email,hash]);
+        if let Err(rusqlite::Error::SqliteFailure(_, Some(message))) = &result {
+            if message.contains("UNIQUE") { return Err(ApiError(StatusCode::CONFLICT, "Email already registered".into())); }
+        }
+        result?;
+        let member = get_member(&db, db.last_insert_rowid())?;
+        let token = security::create_session(&db, member.id, None)?;
+        Ok(([(header::SET_COOKIE, security::session_cookie(&token, &headers))], Json(AuthOutput { member: Some(member) })))
+    }).await
+}
+async fn groups(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<GroupsOutput> {
+    let session = session_info(&state, &headers)?;
+    state.read(move |db| {
+        let groups = db.prepare("SELECT g.id,g.name,gm.role FROM groups g JOIN group_members gm ON gm.group_id=g.id WHERE gm.member_id=? ORDER BY g.id")?
+            .query_map([session.member_id], |r| Ok(Group { id: r.get(0)?, name: r.get(1)?, role: r.get(2)? }))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // Only report the active group while the member still belongs to it.
+        let active_group_id = session.group_id.filter(|id| groups.iter().any(|g| g.id == *id));
+        Ok(Json(GroupsOutput { groups, active_group_id }))
+    }).await
+}
+async fn create_group(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<GroupInput>) -> ApiResult<Group> {
+    let member = session_member(&state, &headers)?;
+    let name = security::clean_line(&input.name, "Group name", 1, 100)?;
+    let name = name.as_str().to_owned();
+    state.clone().write(move |db| {
+        let owned: i64 = db.query_row("SELECT COUNT(*) FROM group_members WHERE member_id=? AND role='Admin'", [member.id], |r| r.get(0))?;
+        if owned >= 50 { return Err(bad_request("You administer too many workspaces already")); }
+        db.execute("INSERT INTO groups(name,created_by) VALUES(?,?)", params![name,member.id])?;
+        let id = db.last_insert_rowid();
+        db.execute("INSERT INTO group_members(group_id,member_id,role) VALUES(?,?,'Admin')", params![id,member.id])?;
+        set_active_group(&db, &headers, id)?;
+        Ok(Json(Group { id, name, role: "Admin".into() }))
+    }).await
+}
+async fn activate_group(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> ApiResult<ActiveGroupOutput> {
+    let member = session_member(&state, &headers)?;
+    state.clone().write(move |db| {
+        let exists: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id=? AND member_id=?)", params![id,member.id], |r| r.get(0))?;
+        if !exists { return Err(not_found()); }
+        set_active_group(&db, &headers, id)?;
+        Ok(Json(ActiveGroupOutput { active_group_id: id }))
+    }).await
+}
+async fn update_group(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<GroupInput>) -> ApiResult<Group> {
+    let member = session_member(&state, &headers)?;
+    let name = security::clean_line(&input.name, "Group name", 1, 100)?;
+    let name = name.as_str().to_owned();
+    state.clone().write(move |db| {
+        let role: Option<String> = db.query_row("SELECT role FROM group_members WHERE group_id=? AND member_id=?", params![id,member.id], |r| r.get(0)).optional()?;
+        if role.as_deref() != Some("Admin") { return Err(forbidden()); }
+        if db.execute("UPDATE groups SET name=? WHERE id=?", params![name, id])? == 0 { return Err(not_found()); }
+        state.emit(serde_json::json!({"type":"group_changed","group_id":id,"actor_id":member.id}));
+        Ok(Json(Group { id, name, role: "Admin".into() }))
+    }).await
+}
+fn invite_record(db: &Connection, token: &str) -> Result<(i64, Option<String>, String), ApiError> {
+    let (id, secret) = token.split_once('.').ok_or_else(not_found)?;
+    let id: i64 = id.parse().map_err(|_| not_found())?;
+    if secret.is_empty() || secret.len() > 128 { return Err(not_found()); }
+    let row: Option<(i64, Option<String>, String, String)> = db.query_row(
+        "SELECT group_id,email,expires_at,token_hash FROM group_invites WHERE id=? AND used_at IS NULL AND expires_at>datetime('now')",
+        [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
+    let (group_id, email, expires_at, hash) = row.ok_or_else(not_found)?;
+    // New invites store SHA-256 of a 256-bit secret (cheap to check on this unauthenticated route);
+    // older rows hold an argon2 hash.
+    let ok = if hash.starts_with("$argon2") {
+        PasswordHash::new(&hash).is_ok_and(|parsed| Argon2::default().verify_password(secret.as_bytes(), &parsed).is_ok())
+    } else {
+        security::digest_eq(&security::sha256_hex(secret), &hash)
+    };
+    if !ok { return Err(not_found()); }
+    Ok((group_id,email,expires_at))
+}
+async fn create_invite(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<InviteInput>) -> ApiResult<InviteOutput> {
+    let member = session_member(&state, &headers)?;
+    state.clone().write(move |db| {
+        let role: Option<String> = db.query_row("SELECT role FROM group_members WHERE group_id=? AND member_id=?", params![id,member.id], |r| r.get(0)).optional()?;
+        if role.as_deref() != Some("Admin") { return Err(forbidden()); }
+        let email = input.email.map(|e| security::normalize_email(&e)).filter(|e| !e.is_empty());
+        if email.as_ref().is_some_and(|e| !security::valid_email(e)) { return Err(bad_request("Invalid invite email")); }
+        let pending: i64 = db.query_row("SELECT COUNT(*) FROM group_invites WHERE group_id=? AND used_at IS NULL AND expires_at>datetime('now')", [id], |r| r.get(0))?;
+        if pending >= 200 { return Err(bad_request("Too many open invites for this workspace")); }
+        let secret = security::random_token();
+        let hash = security::sha256_hex(&secret);
+        db.execute("INSERT INTO group_invites(group_id,email,token_hash,created_by,expires_at) VALUES(?,?,?,?,datetime('now','+7 days'))", params![id,email,hash,member.id])?;
+        let invite_id = db.last_insert_rowid();
+        let expires_at: String = db.query_row("SELECT expires_at FROM group_invites WHERE id=?", [invite_id], |r| r.get(0))?;
+        let token = format!("{invite_id}.{secret}");
+        Ok(Json(InviteOutput { invite_url: format!("/invite/{token}"), token, email, expires_at }))
+    }).await
+}
+async fn inspect_invite(State(state): State<AppState>, Extension(ClientIp(ip)): Extension<ClientIp>, Path(token): Path<String>) -> ApiResult<InviteInfo> {
+    security::check_invite_rate(ip)?;
+    state.read(move |db| {
+        let (group_id,email,expires_at) = invite_record(&db,&token)?;
+        let group_name = db.query_row("SELECT name FROM groups WHERE id=?", [group_id], |r| r.get(0))?;
+        Ok(Json(InviteInfo { group_name,email,expires_at }))
+    }).await
+}
+async fn accept_invite(State(state): State<AppState>, headers: HeaderMap, Path(token): Path<String>) -> ApiResult<AcceptOutput> {
+    let member = session_member(&state,&headers)?;
+    state.clone().write(move |db| {
+        let (group_id,email,_) = invite_record(&db,&token)?;
+        if email.as_ref().is_some_and(|e| !e.eq_ignore_ascii_case(&member.email)) {
+            return Err(ApiError(StatusCode::FORBIDDEN,"This invite is for another email".into()));
+        }
+        // Already a member: just switch to the group and leave the invite unused for someone else.
+        let existing: Option<String> = db.query_row("SELECT role FROM group_members WHERE group_id=? AND member_id=?", params![group_id,member.id], |r| r.get(0)).optional()?;
+        if let Some(role) = existing {
+            let name = db.query_row("SELECT name FROM groups WHERE id=?", [group_id], |r| r.get(0))?;
+            set_active_group(&db,&headers,group_id)?;
+            return Ok(Json(AcceptOutput { group: Group { id: group_id,name,role }, active_group_id: group_id }));
+        }
+        let tx = db.transaction()?;
+        let invite_id: i64 = token.split_once('.').and_then(|(id, _)| id.parse().ok()).ok_or_else(not_found)?;
+        if tx.execute("UPDATE group_invites SET used_at=datetime('now') WHERE id=? AND used_at IS NULL AND expires_at>datetime('now')", [invite_id])? == 0 {
+            return Err(not_found());
+        }
+        tx.execute("INSERT OR IGNORE INTO group_members(group_id,member_id,role) VALUES(?,?,'Member')", params![group_id,member.id])?;
+        let name = tx.query_row("SELECT name FROM groups WHERE id=?", [group_id], |r| r.get(0))?;
+        tx.commit()?;
+        set_active_group(&db,&headers,group_id)?;
+        state.emit(serde_json::json!({"type":"member_changed","group_id":group_id,"member_id":member.id,"actor_id":member.id}));
+        Ok(Json(AcceptOutput { group: Group { id: group_id,name,role: "Member".into() }, active_group_id: group_id }))
+    }).await
 }
 
 fn project_row(row: &rusqlite::Row) -> rusqlite::Result<Project> {
-    Ok(Project { id: row.get(0)?, name: row.get(1)?, description: row.get(2)?, color: row.get(3)?, icon: row.get(4)?, created_at: row.get(5)? })
+    Ok(Project { id: row.get(0)?, name: row.get(1)?, description: row.get(2)?, color: row.get(3)?, icon: row.get(4)?, identifier: row.get(5)?, lead_id: row.get(6)?, created_at: row.get(7)? })
 }
 fn member_row(row: &rusqlite::Row) -> rusqlite::Result<Member> {
-    Ok(Member { id: row.get(0)?, name: row.get(1)?, email: row.get(2)?, color: row.get(3)?, role: row.get(4)? })
-}
-fn task_row(row: &rusqlite::Row) -> rusqlite::Result<Task> {
-    Ok(Task { id: row.get(0)?, project_id: row.get(1)?, title: row.get(2)?, description: row.get(3)?, status: row.get(4)?, priority: row.get(5)?, assignee_id: row.get(6)?, due_date: row.get(7)?, position: row.get(8)?, created_at: row.get(9)? })
+    // Status columns (5..=7) are optional so SELECTs that only list the first five still work.
+    Ok(Member {
+        id: row.get(0)?, name: row.get(1)?, email: row.get(2)?, color: row.get(3)?, role: row.get(4)?,
+        status: row.get(5).unwrap_or_else(|_| "active".into()), status_text: row.get(6).unwrap_or_default(), status_until: row.get(7).unwrap_or(None),
+    })
 }
 fn get_project(db: &Connection, id: i64) -> Result<Project, ApiError> {
-    db.query_row("SELECT id,name,description,color,icon,created_at FROM projects WHERE id=?", [id], project_row).optional()?.ok_or_else(not_found)
+    db.query_row("SELECT id,name,description,color,icon,identifier,lead_id,created_at FROM projects WHERE id=?", [id], project_row).optional()?.ok_or_else(not_found)
 }
 fn get_member(db: &Connection, id: i64) -> Result<Member, ApiError> {
-    db.query_row("SELECT id,name,email,color,role FROM members WHERE id=?", [id], member_row).optional()?.ok_or_else(not_found)
-}
-fn get_task(db: &Connection, id: i64) -> Result<Task, ApiError> {
-    db.query_row("SELECT id,project_id,title,description,CASE WHEN board_status='backlog' THEN 'backlog' ELSE status END,priority,assignee_id,due_date,position,created_at FROM tasks WHERE id=?", [id], task_row).optional()?.ok_or_else(not_found)
+    db.query_row("SELECT id,name,email,color,role,status,status_text,status_until FROM members WHERE id=?", [id], member_row).optional()?.ok_or_else(not_found)
 }
 
 async fn workspace(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Workspace> {
-    session_member(&state, &headers)?;
-    let db = lock(&state.db)?;
-    let projects = db.prepare("SELECT id,name,description,color,icon,created_at FROM projects ORDER BY id")?.query_map([], project_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
-    let members = db.prepare("SELECT id,name,email,color,role FROM members ORDER BY id")?.query_map([], member_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
-    let tasks = db.prepare("SELECT id,project_id,title,description,CASE WHEN board_status='backlog' THEN 'backlog' ELSE status END,priority,assignee_id,due_date,position,created_at FROM tasks ORDER BY position,id")?.query_map([], task_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(Json(Workspace { projects, members, tasks }))
+    let session = session_info(&state, &headers)?;
+    let member = session_member(&state, &headers)?;
+    let group_id = match session.group_id { Some(id) => id, None => return Err(ApiError(StatusCode::CONFLICT, "No workspace".into())) };
+    // Snapshot: read-only work on a pooled reader, off the async workers (pool.rs).
+    state.read(move |db| {
+        let role: String = db.query_row("SELECT role FROM group_members WHERE group_id=? AND member_id=?", params![group_id, member.id], |r| r.get(0))
+            .optional()?.ok_or_else(|| ApiError(StatusCode::CONFLICT, "No workspace".into()))?;
+        let group_name: String = db.query_row("SELECT name FROM groups WHERE id=?", [group_id], |r| r.get(0))?;
+        // Project ACL: only projects the caller can access (and their tasks/fields/access lists).
+        let visible = access::accessible_project_ids(&db, member.id, group_id, &role)?;
+        let mut projects = db.prepare("SELECT id,name,description,color,icon,identifier,lead_id,created_at FROM projects WHERE group_id=? ORDER BY id")?.query_map([group_id], project_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        projects.retain(|p| visible.contains(&p.id));
+        let members = db.prepare("SELECT m.id,m.name,m.email,m.color,gm.role,m.status,m.status_text,m.status_until FROM members m JOIN group_members gm ON gm.member_id=m.id WHERE gm.group_id=? ORDER BY m.id")?.query_map([group_id], member_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut tasks = tasks::list_tasks_for_group(&db, group_id)?;
+        tasks.retain(|t| visible.contains(&t.project_id));
+        let labels = db.prepare("SELECT id,name,color FROM labels WHERE group_id=? ORDER BY id")?
+            .query_map([group_id], |r| Ok(Label { id: r.get(0)?, name: r.get(1)?, color: r.get(2)? }))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut fields = db.prepare("SELECT f.id,f.project_id,f.name,f.kind,f.options,f.position FROM fields f JOIN projects p ON p.id=f.project_id WHERE p.group_id=? ORDER BY f.project_id,f.position,f.id")?
+            .query_map([group_id], tasks::field_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        fields.retain(|f| visible.contains(&f.project_id));
+        let project_members = access::list_project_members(&db, group_id, &visible)?;
+        let saved_views = views::visible(&db, member.id, &visible)?;
+        let states = states::list_for_group(&db, group_id, &visible)?;
+        let relations = states::relations_for_group(&db, group_id, &visible)?;
+        Ok(Workspace { group: Group { id: group_id, name: group_name, role }, projects, members, tasks, labels, fields, project_members, saved_views, states, relations })
+    }).await.map(Json)
+}
+
+fn validate_project(input: &ProjectInput) -> Result<(), ApiError> {
+    security::clean_line(&input.name, "Project name", 1, 100)?;
+    security::clean_text(&input.description, "Project description", 5_000)?;
+    security::clean_color(&input.color)?;
+    security::clean_icon(&input.icon)?;
+    Ok(())
+}
+
+fn derive_project_identifier(db: &Connection, group_id: i64, name: &str, requested: Option<&str>, exclude_id: Option<i64>) -> Result<String, ApiError> {
+    let taken: Vec<String> = match exclude_id {
+        Some(id) => db.prepare("SELECT identifier FROM projects WHERE group_id=? AND id<>?")?.query_map(params![group_id, id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?,
+        None => db.prepare("SELECT identifier FROM projects WHERE group_id=?")?.query_map([group_id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?,
+    };
+    if let Some(req) = requested {
+        let up = req.trim().to_uppercase();
+        if up.len() < 2 || up.len() > 5 || !up.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err(bad_request("Identifier must be 2-5 letters or digits"));
+        }
+        if taken.iter().any(|t| t.eq_ignore_ascii_case(&up)) { return Err(ApiError(StatusCode::CONFLICT, "Identifier already used in this workspace".into())); }
+        return Ok(up);
+    }
+    Ok(db::derive_identifier(name, &taken))
 }
 
 async fn create_project(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<ProjectInput>) -> ApiResult<Project> {
-    employee(&state, &headers)?;
-    if input.name.trim().is_empty() { return Err(bad_request("Project name is required")); }
-    let db = lock(&state.db)?;
-    db.execute("INSERT INTO projects(name,description,color,icon) VALUES(?,?,?,?)", params![input.name.trim(), input.description, input.color, input.icon])?;
-    let project = get_project(&db, db.last_insert_rowid())?;
-    state.emit(serde_json::json!({"type":"project_changed","project_id":project.id}));
-    Ok(Json(project))
+    let actor = employee(&state, &headers)?;
+    let (_, group_id, actor_role) = active_group(&state, &headers)?;
+    let name = input.name.trim().to_owned();
+    validate_project(&input)?;
+    state.clone().write_tx(move |db| {
+        if let Some(lead_id) = input.lead_id { member_group(&db, lead_id, group_id)?; }
+        let identifier = derive_project_identifier(&db, group_id, &name, input.identifier.as_deref(), None)?;
+        db.execute("INSERT INTO projects(name,description,color,icon,identifier,lead_id,group_id) VALUES(?,?,?,?,?,?,?)",
+            params![name, input.description, input.color, input.icon, identifier, input.lead_id, group_id])?;
+        let project = get_project(&db, db.last_insert_rowid())?;
+        // Project ACL: the creator (and the lead, if any) become project admins.
+        access::grant(&db, project.id, actor.id, &actor_role, access::ProjectRole::Admin)?;
+        if let Some(lead_id) = input.lead_id { access::grant_lead(&db, group_id, project.id, lead_id)?; }
+        state.emit(serde_json::json!({"type":"project_changed","group_id":group_id,"project_id":project.id,"actor_id":actor.id}));
+        Ok(Json(project))
+    }).await
 }
 
 async fn update_project(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<ProjectInput>) -> ApiResult<Project> {
-    employee(&state, &headers)?;
-    if input.name.trim().is_empty() { return Err(bad_request("Project name is required")); }
-    let db = lock(&state.db)?;
-    if db.execute("UPDATE projects SET name=?,description=?,color=?,icon=? WHERE id=?", params![input.name.trim(), input.description, input.color, input.icon, id])? == 0 { return Err(not_found()); }
-    let project = get_project(&db, id)?;
-    state.emit(serde_json::json!({"type":"project_changed","project_id":id}));
-    Ok(Json(project))
+    let (actor, group_id, actor_role) = active_group(&state, &headers)?;
+    let name = input.name.trim().to_owned();
+    validate_project(&input)?;
+    state.clone().write_tx(move |db| {
+        access::require_project(&db, actor.id, group_id, &actor_role, id, access::ProjectRole::Admin)?;
+        if let Some(lead_id) = input.lead_id { member_group(&db, lead_id, group_id)?; access::grant_lead(&db, group_id, id, lead_id)?; }
+        let identifier = derive_project_identifier(&db, group_id, &name, input.identifier.as_deref(), Some(id))?;
+        if db.execute("UPDATE projects SET name=?,description=?,color=?,icon=?,identifier=?,lead_id=? WHERE id=?",
+            params![name, input.description, input.color, input.icon, identifier, input.lead_id, id])? == 0 { return Err(not_found()); }
+        let project = get_project(&db, id)?;
+        state.emit(serde_json::json!({"type":"project_changed","group_id":group_id,"project_id":id,"actor_id":actor.id}));
+        Ok(Json(project))
+    }).await
 }
 
 async fn delete_project(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
-    employee(&state, &headers)?;
-    let db = lock(&state.db)?;
-    if db.execute("DELETE FROM projects WHERE id=?", [id])? == 0 { return Err(not_found()); }
-    state.emit(serde_json::json!({"type":"project_deleted","project_id":id}));
-    Ok(StatusCode::NO_CONTENT)
+    let (actor, group_id, actor_role) = active_group(&state, &headers)?;
+    state.clone().write(move |db| {
+        access::require_project(&db, actor.id, group_id, &actor_role, id, access::ProjectRole::Admin)?;
+        if db.execute("DELETE FROM projects WHERE id=?", [id])? == 0 { return Err(not_found()); }
+        state.emit(serde_json::json!({"type":"project_deleted","group_id":group_id,"project_id":id,"actor_id":actor.id}));
+        Ok(StatusCode::NO_CONTENT)
+    }).await
 }
 
 async fn create_member(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<MemberInput>) -> ApiResult<Member> {
-    if session_member(&state, &headers)?.role != "Admin" { return Err(forbidden()); }
-    if input.name.trim().is_empty() || input.email.trim().is_empty() { return Err(bad_request("Name and email are required")); }
+    let (actor, group_id, role) = active_group(&state, &headers)?;
+    if role != "Admin" { return Err(forbidden()); }
+    let name = security::clean_line(&input.name, "Name", 1, 100)?;
+    let email = security::normalize_email(&input.email);
+    if !security::valid_email(&email) { return Err(bad_request("Enter a valid email")); }
+    let color = security::clean_color(&input.color)?;
     if !["Admin", "Member", "Client"].contains(&input.role.as_str()) { return Err(bad_request("Invalid role")); }
-    let password = input.password.as_deref().filter(|p| !p.is_empty()).unwrap_or("folio-demo");
-    let hash = password_hash(password)?;
-    let db = lock(&state.db)?;
-    let result = db.execute("INSERT INTO members(name,email,color,role,password_hash) VALUES(?,?,?,?,?)", params![input.name.trim(), input.email.trim(), input.color, input.role, hash]);
-    if let Err(rusqlite::Error::SqliteFailure(_, Some(message))) = &result {
-        if message.contains("UNIQUE") { return Err(bad_request("That email is already in the workspace")); }
-    }
-    result?;
-    let member = get_member(&db, db.last_insert_rowid())?;
-    state.emit(serde_json::json!({"type":"member_changed"}));
-    Ok(Json(member))
+    let password = input.password.clone().ok_or_else(|| bad_request("Password is required"))?;
+    security::check_password(&password)?;
+    let hash = tokio::task::spawn_blocking(move || password_hash(&password)).await
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Password hashing failed".into()))??;
+    state.clone().write_tx(move |db| {
+        let result = db.execute("INSERT INTO members(name,email,color,role,password_hash) VALUES(?,?,?,'Member',?)", params![name, email, color, hash]);
+        if let Err(rusqlite::Error::SqliteFailure(_, Some(message))) = &result {
+            if message.contains("UNIQUE") { return Err(ApiError(StatusCode::CONFLICT, "Email already registered. Send an invite link instead.".into())); }
+        }
+        result?;
+        let id = db.last_insert_rowid();
+        db.execute("INSERT INTO group_members(group_id,member_id,role) VALUES(?,?,?)", params![group_id,id,input.role])?;
+        let member = get_member(&db, id)?;
+        state.emit(serde_json::json!({"type":"member_changed","group_id":group_id,"actor_id":actor.id}));
+        Ok(Json(member))
+    }).await
+}
+
+async fn update_member_role(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<MemberRoleInput>) -> ApiResult<Member> {
+    let (actor, group_id, role) = active_group(&state, &headers)?;
+    if role != "Admin" { return Err(forbidden()); }
+    if !["Admin", "Member", "Client"].contains(&input.role.as_str()) { return Err(bad_request("Invalid role")); }
+    state.clone().write_tx(move |db| {
+        // Never leave a workspace without an Admin (covers self-demotion of the last Admin).
+        if input.role != "Admin" {
+            let current: Option<String> = db.query_row("SELECT role FROM group_members WHERE group_id=? AND member_id=?", params![group_id, id], |r| r.get(0)).optional()?;
+            if current.as_deref() == Some("Admin") {
+                let admins: i64 = db.query_row("SELECT COUNT(*) FROM group_members WHERE group_id=? AND role='Admin'", [group_id], |r| r.get(0))?;
+                if admins <= 1 { return Err(bad_request("A workspace needs at least one Admin")); }
+            }
+        }
+        if db.execute("UPDATE group_members SET role=? WHERE group_id=? AND member_id=?", params![input.role, group_id, id])? == 0 { return Err(not_found()); }
+        if input.role == "Client" { access::clamp_client(&db, group_id, id)?; } // Clients can only ever be project viewers
+        let member = get_member(&db, id)?;
+        let member = Member { role: input.role, ..member };
+        state.emit(serde_json::json!({"type":"member_changed","group_id":group_id,"actor_id":actor.id}));
+        Ok(Json(member))
+    }).await
 }
 
 async fn delete_member(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
-    if session_member(&state, &headers)?.role != "Admin" { return Err(forbidden()); }
-    let db = lock(&state.db)?;
-    if db.execute("DELETE FROM members WHERE id=?", [id])? == 0 { return Err(not_found()); }
-    state.emit(serde_json::json!({"type":"member_changed"}));
-    Ok(StatusCode::NO_CONTENT)
+    let (actor, group_id, role) = active_group(&state, &headers)?;
+    if role != "Admin" { return Err(forbidden()); }
+    if actor.id == id { return Err(bad_request("You cannot remove yourself")); }
+    state.clone().write_tx(move |db| {
+        if db.execute("DELETE FROM group_members WHERE group_id=? AND member_id=?", params![group_id,id])? == 0 { return Err(not_found()); }
+        access::revoke_all(&db, group_id, id)?; // leaving the workspace also drops all project access
+        state.emit(serde_json::json!({"type":"member_changed","group_id":group_id,"actor_id":actor.id}));
+        Ok(StatusCode::NO_CONTENT)
+    }).await
 }
 
-fn validate_task(input: &TaskInput) -> Result<(), ApiError> {
-    if input.title.trim().is_empty() { return Err(bad_request("Task title is required")); }
-    if !["backlog", "todo", "in_progress", "done"].contains(&input.status.as_str()) { return Err(bad_request("Invalid status")); }
-    if !["low", "medium", "high"].contains(&input.priority.as_str()) { return Err(bad_request("Invalid priority")); }
-    Ok(())
-}
+// Websocket (`GET /api/ws`): upgrade, per-socket loop, presence and ephemeral relays live in
+// `realtime.rs` (`realtime::websocket`).
 
-async fn create_task(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<TaskInput>) -> ApiResult<Task> {
-    employee(&state, &headers)?;
-    validate_task(&input)?;
-    let db = lock(&state.db)?;
-    get_project(&db, input.project_id)?;
-    if let Some(id) = input.assignee_id { get_member(&db, id)?; }
-    let (status, board_status) = if input.status == "backlog" { ("todo", "backlog") } else { (input.status.as_str(), "") };
-    db.execute("INSERT INTO tasks(project_id,title,description,status,board_status,priority,assignee_id,due_date,position) VALUES(?,?,?,?,?,?,?,?,?)", params![input.project_id, input.title.trim(), input.description, status, board_status, input.priority, input.assignee_id, input.due_date.filter(|d| !d.is_empty()), input.position])?;
-    let task = get_task(&db, db.last_insert_rowid())?;
-    state.emit(serde_json::json!({"type":"task_changed","task_id":task.id,"project_id":task.project_id}));
-    Ok(Json(task))
-}
-
-async fn update_task(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<TaskInput>) -> ApiResult<Task> {
-    employee(&state, &headers)?;
-    validate_task(&input)?;
-    let db = lock(&state.db)?;
-    get_project(&db, input.project_id)?;
-    if let Some(member_id) = input.assignee_id { get_member(&db, member_id)?; }
-    let (status, board_status) = if input.status == "backlog" { ("todo", "backlog") } else { (input.status.as_str(), "") };
-    if db.execute("UPDATE tasks SET project_id=?,title=?,description=?,status=?,board_status=?,priority=?,assignee_id=?,due_date=?,position=? WHERE id=?", params![input.project_id, input.title.trim(), input.description, status, board_status, input.priority, input.assignee_id, input.due_date.filter(|d| !d.is_empty()), input.position, id])? == 0 { return Err(not_found()); }
-    let task = get_task(&db, id)?;
-    state.emit(serde_json::json!({"type":"task_changed","task_id":id,"project_id":task.project_id}));
-    Ok(Json(task))
-}
-
-async fn delete_task(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
-    employee(&state, &headers)?;
-    let db = lock(&state.db)?;
-    let project_id = get_task(&db, id)?.project_id;
-    if db.execute("DELETE FROM tasks WHERE id=?", [id])? == 0 { return Err(not_found()); }
-    state.emit(serde_json::json!({"type":"task_deleted","task_id":id,"project_id":project_id}));
-    Ok(StatusCode::NO_CONTENT)
-}
-
-fn activity_row(row: &rusqlite::Row) -> rusqlite::Result<ActivityItem> {
-    Ok(ActivityItem { id: row.get(0)?, task_id: row.get(1)?, member_id: row.get(2)?, content: row.get(3)?, created_at: row.get(4)? })
-}
-fn get_activity_item(db: &Connection, table: &str, id: i64) -> Result<ActivityItem, ApiError> {
-    // `table` is only passed as a compile-time constant from the two handlers below.
-    Ok(db.query_row(&format!("SELECT id,task_id,member_id,content,created_at FROM {table} WHERE id=?"), [id], activity_row)?)
-}
-async fn activity(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> ApiResult<Activity> {
-    session_member(&state, &headers)?;
-    let db = lock(&state.db)?;
-    get_task(&db, id)?;
-    let updates = db.prepare("SELECT id,task_id,member_id,content,created_at FROM task_updates WHERE task_id=? ORDER BY id")?.query_map([id], activity_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
-    let comments = db.prepare("SELECT id,task_id,member_id,content,created_at FROM comments WHERE task_id=? ORDER BY id")?.query_map([id], activity_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(Json(Activity { updates, comments }))
-}
-async fn add_update(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<ContentInput>) -> ApiResult<ActivityItem> {
-    let member = employee(&state, &headers)?;
-    if input.content.trim().is_empty() { return Err(bad_request("Status update cannot be empty")); }
-    let db = lock(&state.db)?;
-    let task = get_task(&db, id)?;
-    db.execute("INSERT INTO task_updates(task_id,member_id,content) VALUES(?,?,?)", params![id, member.id, input.content.trim()])?;
-    let update = get_activity_item(&db, "task_updates", db.last_insert_rowid())?;
-    state.emit(serde_json::json!({"type":"task_update","task_id":id,"project_id":task.project_id,"update":update}));
-    Ok(Json(update))
-}
-async fn add_comment(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<ContentInput>) -> ApiResult<ActivityItem> {
-    let member = session_member(&state, &headers)?;
-    if input.content.trim().is_empty() { return Err(bad_request("Comment cannot be empty")); }
-    let db = lock(&state.db)?;
-    let task = get_task(&db, id)?;
-    db.execute("INSERT INTO comments(task_id,member_id,content) VALUES(?,?,?)", params![id, member.id, input.content.trim()])?;
-    let comment = get_activity_item(&db, "comments", db.last_insert_rowid())?;
-    state.emit(serde_json::json!({"type":"comment","task_id":id,"project_id":task.project_id,"comment":comment}));
-    Ok(Json(comment))
-}
-async fn get_private_description(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> ApiResult<ContentOutput> {
-    employee(&state, &headers)?;
-    let db = lock(&state.db)?;
-    get_task(&db, id)?;
-    let content = db.query_row("SELECT content FROM task_private_descriptions WHERE task_id=?", [id], |r| r.get(0)).optional()?.unwrap_or_default();
-    Ok(Json(ContentOutput { content }))
-}
-async fn put_private_description(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<ContentInput>) -> ApiResult<ContentOutput> {
-    employee(&state, &headers)?;
-    if input.content.len() > 262_144 { return Err(bad_request("Private description is too long")); }
-    let db = lock(&state.db)?;
-    let task = get_task(&db, id)?;
-    db.execute("INSERT INTO task_private_descriptions(task_id,content) VALUES(?,?) ON CONFLICT(task_id) DO UPDATE SET content=excluded.content", params![id, input.content])?;
-    state.emit(serde_json::json!({"type":"private_description_changed","task_id":id,"project_id":task.project_id}));
-    Ok(Json(ContentOutput { content: input.content }))
-}
-async fn websocket(State(state): State<AppState>, headers: HeaderMap, ws: WebSocketUpgrade) -> Result<impl IntoResponse, ApiError> {
-    session_member(&state, &headers)?;
-    Ok(ws.on_upgrade(move |socket| websocket_loop(socket, state.events.subscribe())))
-}
-async fn websocket_loop(mut socket: WebSocket, mut receiver: broadcast::Receiver<String>) {
-    loop {
-        tokio::select! {
-            incoming = socket.recv() => {
-                if incoming.is_none() || matches!(incoming, Some(Ok(Message::Close(_)))) { break; }
-            }
-            result = receiver.recv() => match result {
-                Ok(payload) => if socket.send(Message::Text(payload.into())).await.is_err() { break; },
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => break,
-            }
-        }
+/// Opens + migrates the database and builds the shared state. Used by `main` and the tests.
+fn open_state(db_path: &str) -> Result<AppState, Box<dyn std::error::Error>> {
+    let upload_dir = attachments::configure(db_path)?; // FOLIO_UPLOAD_DIR / FOLIO_MAX_UPLOAD_MB
+    let conn = Connection::open(db_path)?;
+    pool::configure(&conn)?; // busy_timeout + foreign_keys (WAL is set in db::init)
+    let demo_password = env::var("FOLIO_DEMO_PASSWORD").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| "folio-demo".into());
+    let demo_hash = password_hash(&demo_password).map_err(|e| e.1)?;
+    db::init(&conn, &demo_hash)?;
+    security::init_schema(&conn)?;
+    inbox::init_schema(&conn)?;
+    profile::init_schema(&conn)?;
+    states::init_schema(&conn)?; // workflow states + task relations (after db::init: needs projects/tasks)
+    comments::init_schema(&conn)?;
+    watchers::init_schema(&conn)?;
+    trash::init_schema(&conn)?;
+    views::init_schema(&conn)?;
+    attachments::startup_sweep(&conn);
+    tracing::info!(dir = %upload_dir.display(), "attachments directory");
+    let _ = dummy_password_hash();
+    if db::seed_demo_enabled() && demo_password == "folio-demo" && security::config().secure_cookie == Some(true) {
+        tracing::warn!("demo accounts use the default password. Set FOLIO_SEED_DEMO=0 (or FOLIO_DEMO_PASSWORD) in production.");
     }
+    let (events, _) = broadcast::channel(1024);
+    let readers = env::var("FOLIO_DB_READERS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(8);
+    let db = pool::Database::new(conn, db_path, readers)?;
+    Ok(AppState { db, events })
 }
 
-fn init(db: &Connection, demo_password_hash: &str) -> rusqlite::Result<()> {
-    db.execute_batch(r#"
-        PRAGMA foreign_keys = ON;
-        PRAGMA journal_mode = WAL;
-        CREATE TABLE IF NOT EXISTS projects (
-          id INTEGER PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
-          color TEXT NOT NULL DEFAULT '#8078e9', icon TEXT NOT NULL DEFAULT 'layers',
-          created_at TEXT NOT NULL DEFAULT (datetime('now'))
-        );
-        CREATE TABLE IF NOT EXISTS members (
-          id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE,
-          color TEXT NOT NULL DEFAULT '#b7a4e8', role TEXT NOT NULL DEFAULT 'Member',
-          password_hash TEXT NOT NULL DEFAULT ''
-        );
-        CREATE TABLE IF NOT EXISTS tasks (
-          id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-          title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
-          status TEXT NOT NULL DEFAULT 'todo' CHECK(status IN ('todo','in_progress','done')),
-          board_status TEXT NOT NULL DEFAULT '',
-          priority TEXT NOT NULL DEFAULT 'medium' CHECK(priority IN ('low','medium','high')),
-          assignee_id INTEGER REFERENCES members(id) ON DELETE SET NULL,
-          due_date TEXT, position INTEGER NOT NULL DEFAULT 0,
-          created_at TEXT NOT NULL DEFAULT (datetime('now'))
-        );
-        CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project_id,status,position);
-        CREATE TABLE IF NOT EXISTS task_private_descriptions (
-          task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
-          content TEXT NOT NULL DEFAULT ''
-        );
-        CREATE TABLE IF NOT EXISTS task_updates (
-          id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-          member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
-          content TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now'))
-        );
-        CREATE TABLE IF NOT EXISTS comments (
-          id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-          member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
-          content TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now'))
-        );
-        CREATE INDEX IF NOT EXISTS idx_task_updates_task ON task_updates(task_id,id);
-        CREATE INDEX IF NOT EXISTS idx_comments_task ON comments(task_id,id);
-    "#)?;
-    let has_password_hash = db.prepare("PRAGMA table_info(members)")?.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<Vec<_>>>()?.iter().any(|name| name == "password_hash");
-    if !has_password_hash { db.execute("ALTER TABLE members ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''", [])?; }
-    let has_board_status = db.prepare("PRAGMA table_info(tasks)")?.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<Vec<_>>>()?.iter().any(|name| name == "board_status");
-    if !has_board_status {
-        db.execute("ALTER TABLE tasks ADD COLUMN board_status TEXT NOT NULL DEFAULT ''", [])?;
-        db.execute("UPDATE tasks SET board_status='backlog' WHERE status='todo' AND title IN ('Explore visual directions','Map onboarding flow')", [])?;
-    }
-    let count: i64 = db.query_row("SELECT COUNT(*) FROM projects", [], |r| r.get(0))?;
-    if count == 0 {
-        db.execute_batch(r#"
-            INSERT INTO members(name,email,color,role) VALUES
-              ('Olivia Rhye','olivia@folio.team','#9b8fe6','Admin'),
-              ('Phoenix Baker','phoenix@folio.team','#e3a589','Member'),
-              ('Lana Steiner','lana@folio.team','#83b8b1','Member'),
-              ('Demi Wilkinson','demi@folio.team','#c29cb8','Member'),
-              ('Client Preview','client@folio.team','#98a8bc','Client');
-            INSERT INTO projects(name,description,color,icon) VALUES
-              ('Website refresh','A fresh look and feel for our digital home.','#8c7be8','sparkles'),
-              ('Mobile app','Building a more seamless experience on the go.','#e3a278','smartphone'),
-              ('Brand guidelines','Making every touchpoint feel unmistakably us.','#79b4aa','palette'),
-              ('Product launch','Everything we need for a great release.','#8aa6dc','rocket');
-            INSERT INTO tasks(project_id,title,description,status,priority,assignee_id,due_date,position) VALUES
-              (1,'Audit current website','Review the existing pages and identify opportunities for improvement.','todo','medium',1,date('now','+2 days'),0),
-              (1,'Explore visual directions','Collect references and establish a moodboard for the new site.','todo','high',2,date('now','+4 days'),1),
-              (1,'Write homepage copy','Craft clear and welcoming copy for the refreshed homepage.','todo','low',3,date('now','+7 days'),2),
-              (1,'Design new homepage','Create the primary layouts and responsive variants.','in_progress','high',1,date('now','+3 days'),0),
-              (1,'Update component library','Bring shared components in line with the new visual system.','in_progress','medium',4,date('now','+6 days'),1),
-              (1,'Kickoff & project brief','Align the team on goals, scope, and timeline.','done','medium',2,date('now','-3 days'),0),
-              (1,'Gather stakeholder feedback','Collect input from the broader team.','done','low',3,date('now','-1 day'),1),
-              (2,'Map onboarding flow','','todo','high',2,date('now','+5 days'),0),
-              (2,'Prototype dashboard','','in_progress','medium',1,date('now','+8 days'),0),
-              (3,'Define brand voice','','todo','medium',3,date('now','+9 days'),0),
-              (4,'Plan launch timeline','','todo','high',4,date('now','+12 days'),0);
-            UPDATE tasks SET board_status='backlog' WHERE status='todo' AND title IN ('Explore visual directions','Map onboarding flow');
-        "#)?;
-    }
-    db.execute("INSERT OR IGNORE INTO members(name,email,color,role,password_hash) VALUES('Client Preview','client@folio.team','#98a8bc','Client',?)", [demo_password_hash])?;
-    db.execute("UPDATE members SET password_hash=? WHERE password_hash=''", [demo_password_hash])?;
-    Ok(())
+/// Periodic jobs. Not started by the tests.
+fn spawn_background(state: &AppState) {
+    security::spawn_housekeeping(state.db.clone());
+    profile::spawn_status_expiry(state.clone());
+    attachments::spawn_sweeper(state.db.clone());
+    trash::spawn_purge(state.db.clone());
+    backup::spawn_scheduler(state.db.clone());
+}
+
+/// The whole HTTP app (`/api` + the SPA). Used by `main` and the integration tests.
+fn build_app(state: AppState) -> Router {
+    let api = Router::new()
+        .route("/auth/config", get(auth_config))
+        .route("/auth/register", post(register))
+        .route("/auth/login", post(login))
+        .route("/auth/me", get(me))
+        .route("/auth/logout", post(logout))
+        .route("/groups", get(groups).post(create_group))
+        .route("/groups/{id}", axum::routing::put(update_group))
+        .route("/groups/{id}/activate", post(activate_group))
+        .route("/groups/{id}/invites", post(create_invite))
+        .route("/invites/{token}", get(inspect_invite))
+        .route("/invites/{token}/accept", post(accept_invite))
+        .route("/ws", get(realtime::websocket))
+        .route("/workspace", get(workspace))
+        .route("/projects", post(create_project))
+        .route("/projects/{id}", axum::routing::put(update_project).delete(delete_project))
+        .route("/projects/{id}/members", post(access::add_project_member))
+        .route("/projects/{id}/members/{member_id}", axum::routing::put(access::update_project_member).delete(access::remove_project_member))
+        .route("/projects/{id}/fields", post(tasks::create_field))
+        .route("/fields/{id}", axum::routing::put(tasks::update_field).delete(tasks::delete_field))
+        .route("/projects/{id}/states", post(states::create_state))
+        .route("/states/{id}", axum::routing::put(states::update_state).delete(states::delete_state))
+        .route("/tasks/{id}/relations", post(states::create_relation))
+        .route("/relations/{id}", axum::routing::delete(states::delete_relation))
+        .route("/labels", post(tasks::create_label))
+        .route("/labels/{id}", axum::routing::put(tasks::update_label).delete(tasks::delete_label))
+        .route("/members", post(create_member))
+        .route("/members/{id}", axum::routing::put(update_member_role).delete(delete_member))
+        .route("/tasks", post(tasks::create_task))
+        .route("/tasks/{id}", axum::routing::patch(tasks::patch_task).delete(trash::soft_delete))
+        .route("/tasks/{id}/restore", post(trash::restore))
+        .route("/tasks/{id}/permanent", axum::routing::delete(trash::purge))
+        .route("/projects/{id}/trash", get(trash::list))
+        .route("/tasks/{id}/watchers", get(watchers::list))
+        .route("/tasks/{id}/watchers/{member_id}", axum::routing::put(watchers::watch).delete(watchers::unwatch))
+        .route("/projects/{id}/views", post(views::create))
+        .route("/views/{id}", axum::routing::put(views::update).delete(views::delete))
+        .route("/tasks/{id}/private-description", get(tasks::get_private_description).put(tasks::put_private_description))
+        .route("/tasks/{id}/activity", get(tasks::activity))
+        .route("/tasks/{id}/updates", post(tasks::add_update))
+        .route("/tasks/{id}/comments", post(comments::create))
+        .route("/comments/{id}", axum::routing::patch(comments::edit).delete(comments::delete))
+        .route("/comments/{id}/reactions", post(comments::toggle_reaction))
+        .route("/tasks/{id}/attachments", get(attachments::list)
+            .post(attachments::upload).layer(DefaultBodyLimit::max(attachments::body_limit())))
+        .route("/attachments/{id}", get(attachments::download).delete(attachments::delete))
+        // Inbox (inbox.rs) + profile (profile.rs)
+        .route("/inbox", get(inbox::list))
+        .route("/inbox/count", get(inbox::count))
+        .route("/inbox/read", post(inbox::mark_read))
+        .route("/inbox/archive", post(inbox::archive))
+        .route("/inbox/unarchive", post(inbox::unarchive))
+        .route("/me", get(profile::get_me).put(profile::update_me))
+        .route("/me/password", axum::routing::put(profile::change_password))
+        .route("/health", get(|| async { "ok" }))
+        .route("/ready", get(ops::ready))
+        .route("/admin/backup", post(backup::trigger))
+        .with_state(state)
+        // 1 MB JSON bodies; routes that need more (uploads) set their own DefaultBodyLimit.
+        .layer(DefaultBodyLimit::max(1024 * 1024))
+        .layer(axum::middleware::from_fn(security::api_guard));
+    let static_dir = env::var("STATIC_DIR").unwrap_or_else(|_| "../dist".into());
+    let app = Router::new()
+        .nest("/api", api)
+        .fallback_service(ServeDir::new(static_dir.clone()).fallback(ServeFile::new(format!("{static_dir}/index.html")))) // SPA deep links (e.g. /invite/…) get index.html with 200
+        .layer(axum::middleware::from_fn(security::security_headers))
+        .layer(CatchPanicLayer::custom(|_: Box<dyn std::any::Any + Send + 'static>| {
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Internal error" }))).into_response()
+        }));
+    ops::http_layers(app) // request ids + access log (outermost)
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    ops::init_logging(); // RUST_LOG, FOLIO_LOG_JSON=1
     let db_path = env::var("DATABASE_URL").unwrap_or_else(|_| "folio.db".into());
-    let db = Connection::open(db_path)?;
-    let demo_password = env::var("FOLIO_DEMO_PASSWORD").unwrap_or_else(|_| "folio-demo".into());
-    let demo_hash = password_hash(&demo_password).map_err(|e| e.1)?;
-    init(&db, &demo_hash)?;
-    let (events, _) = broadcast::channel(512);
-    let state = AppState { db: Arc::new(Mutex::new(db)), sessions: Arc::new(Mutex::new(HashMap::new())), events };
-    let api = Router::new()
-        .route("/auth/login", post(login))
-        .route("/auth/me", get(me))
-        .route("/auth/logout", post(logout))
-        .route("/ws", get(websocket))
-        .route("/workspace", get(workspace))
-        .route("/projects", post(create_project))
-        .route("/projects/{id}", axum::routing::put(update_project).delete(delete_project))
-        .route("/members", post(create_member))
-        .route("/members/{id}", axum::routing::delete(delete_member))
-        .route("/tasks", post(create_task))
-        .route("/tasks/{id}", axum::routing::put(update_task).delete(delete_task))
-        .route("/tasks/{id}/private-description", get(get_private_description).put(put_private_description))
-        .route("/tasks/{id}/activity", get(activity))
-        .route("/tasks/{id}/updates", post(add_update))
-        .route("/tasks/{id}/comments", post(add_comment))
-        .with_state(state);
-    let app = Router::new()
-        .nest("/api", api)
-        .fallback_service(ServeDir::new("../dist").not_found_service(ServeFile::new("../dist/index.html")));
+    let state = open_state(&db_path).inspect_err(|e| tracing::error!(error = %e, "startup failed"))?;
+    spawn_background(&state);
+    let app = build_app(state.clone());
     let port = env::var("PORT").unwrap_or_else(|_| "3001".into()).parse::<u16>()?;
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
-    println!("Folio running at http://localhost:{port}");
-    axum::serve(tokio::net::TcpListener::bind(addr).await?, app).await?;
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    tracing::info!(port, "Folio running at http://localhost:{port}");
+    // Graceful shutdown (SIGTERM / Ctrl+C): stop accepting, finish in-flight requests, close
+    // websockets with 1001, checkpoint the WAL.
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+        .with_graceful_shutdown(ops::shutdown_signal()).await?;
+    ops::finish_shutdown(&state).await;
     Ok(())
 }
+
+#[cfg(test)]
+mod integration_tests;

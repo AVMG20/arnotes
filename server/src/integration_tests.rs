@@ -1,0 +1,389 @@
+// In-process integration tests: the real router (`build_app`) on a temp SQLite file, driven with
+// `tower::ServiceExt::oneshot`. Run with `cargo test`. Each test uses its own DB and its own fake
+// client IP (rate limits are global in-memory buckets keyed by IP/email).
+use super::*;
+use axum::{body::Body, extract::ConnectInfo, http::Request};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use std::sync::Once;
+use tower::ServiceExt;
+
+static INIT: Once = Once::new();
+
+fn init_env() {
+    INIT.call_once(|| {
+        let base = std::env::temp_dir().join(format!("folio-tests-{}", std::process::id()));
+        let statics = base.join("dist");
+        std::fs::create_dir_all(&statics).unwrap();
+        std::fs::write(statics.join("index.html"), "<!doctype html><title>Folio</title><div id=app></div>").unwrap();
+        // Set once, before anything reads them (config/attachments cache these in OnceLocks).
+        std::env::set_var("FOLIO_UPLOAD_DIR", base.join("uploads"));
+        std::env::set_var("FOLIO_MAX_UPLOAD_MB", "1");
+        std::env::set_var("FOLIO_SEED_DEMO", "0");
+        std::env::set_var("FOLIO_BACKUP_DIR", base.join("backups"));
+        std::env::set_var("STATIC_DIR", &statics);
+    });
+}
+
+struct TestApp { app: Router, state: AppState, dir: tempfile::TempDir, ip: [u8; 4] }
+
+struct Res { status: StatusCode, headers: HeaderMap, body: Value }
+
+impl TestApp {
+    fn new(ip: u8) -> Self {
+        init_env();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("folio.db");
+        let state = open_state(path.to_str().unwrap()).unwrap();
+        TestApp { app: build_app(state.clone()), state, dir, ip: [10, 1, 0, ip] }
+    }
+    /// A second server process on the same database file ("restart").
+    fn restart(&self) -> Router {
+        let path = self.dir.path().join("folio.db");
+        build_app(open_state(path.to_str().unwrap()).unwrap())
+    }
+
+    fn exec<T>(&self, f: impl FnOnce(&Connection) -> T) -> T { f(&self.state.db.writer()) }
+
+    fn member(&self, name: &str, email: &str, password: Option<&str>) -> i64 {
+        let hash = password.map(|p| password_hash(p).unwrap()).unwrap_or_default();
+        self.exec(|db| {
+            db.execute("INSERT INTO members(name,email,color,role,password_hash) VALUES(?,?,'#9b8fe6','Member',?)", params![name, email, hash]).unwrap();
+            db.last_insert_rowid()
+        })
+    }
+    fn group(&self, name: &str) -> i64 {
+        self.exec(|db| { db.execute("INSERT INTO groups(name) VALUES(?)", [name]).unwrap(); db.last_insert_rowid() })
+    }
+    fn join(&self, group_id: i64, member_id: i64, role: &str) {
+        self.exec(|db| db.execute("INSERT INTO group_members(group_id,member_id,role) VALUES(?,?,?)", params![group_id, member_id, role]).unwrap());
+    }
+    fn grant(&self, project_id: i64, member_id: i64, role: &str) {
+        self.exec(|db| db.execute("INSERT INTO project_members(project_id,member_id,role) VALUES(?,?,?)", params![project_id, member_id, role]).unwrap());
+    }
+    /// Session cookie for a member with an active group.
+    fn session(&self, member_id: i64, group_id: Option<i64>) -> String {
+        let token = self.exec(|db| security::create_session(db, member_id, group_id).unwrap());
+        format!("folio_session={token}")
+    }
+
+    async fn send(&self, app: &Router, req: Request<Body>) -> Res {
+        let mut req = req;
+        req.extensions_mut().insert(ConnectInfo(SocketAddr::from((self.ip, 40000))));
+        let res = app.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let headers = res.headers().clone();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let body = serde_json::from_slice(&bytes).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+        Res { status, headers, body }
+    }
+    async fn call(&self, method: &str, uri: &str, cookie: Option<&str>, body: Option<Value>) -> Res {
+        let mut b = Request::builder().method(method).uri(uri).header("host", "localhost:3001");
+        if let Some(c) = cookie { b = b.header("cookie", c); }
+        if method != "GET" { b = b.header("content-type", "application/json"); }
+        let body = body.map(|v| Body::from(v.to_string())).unwrap_or_else(Body::empty);
+        self.send(&self.app, b.body(body).unwrap()).await
+    }
+
+    /// Workspace with an Admin; returns (group, admin id, admin cookie, project id).
+    async fn workspace(&self, tag: &str) -> (i64, i64, String, i64) {
+        let group = self.group(&format!("Group {tag}"));
+        let admin = self.member("Admin", &format!("admin-{tag}@example.com"), None);
+        self.join(group, admin, "Admin");
+        let cookie = self.session(admin, Some(group));
+        let res = self.call("POST", "/api/projects", Some(&cookie), Some(json!({"name":"Website","description":"","color":"#ff6600","icon":"globe"}))).await;
+        assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+        (group, admin, cookie, res.body["id"].as_i64().unwrap())
+    }
+    async fn task(&self, cookie: &str, project_id: i64, title: &str) -> Value {
+        let res = self.call("POST", "/api/tasks", Some(cookie), Some(json!({"project_id":project_id,"title":title}))).await;
+        assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+        res.body
+    }
+}
+
+fn cookie_from(res: &Res) -> String {
+    let set = res.headers.get("set-cookie").expect("set-cookie").to_str().unwrap();
+    set.split(';').next().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn health_ready_and_spa() {
+    let t = &TestApp::new(1);
+    let res = t.call("GET", "/api/health", None, None).await;
+    assert_eq!(res.status, StatusCode::OK);
+    let res = t.call("GET", "/api/ready", None, None).await;
+    assert_eq!((res.status, res.body.as_str()), (StatusCode::OK, Some("ready")));
+    assert!(res.headers.contains_key("x-request-id"), "request id is generated and echoed");
+    let res = t.call("GET", "/login", None, None).await; // SPA fallback
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(res.body.as_str().unwrap_or_default().contains("<div id=app>"));
+    let req = Request::builder().uri("/api/health").header("x-request-id", "abc-123").body(Body::empty()).unwrap();
+    let res = t.send(&t.app, req).await;
+    assert_eq!(res.headers.get("x-request-id").unwrap(), "abc-123", "incoming request id is propagated");
+}
+
+#[tokio::test]
+async fn auth_login_logout_and_session_persistence() {
+    let t = &TestApp::new(2);
+    let id = t.member("Ann", "ann@example.com", Some("correct horse"));
+    let res = t.call("POST", "/api/auth/login", None, Some(json!({"email":"ANN@example.com ","password":"wrong password"}))).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    let res = t.call("POST", "/api/auth/login", None, Some(json!({"email":"nobody@example.com","password":"whatever1"}))).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    let res = t.call("POST", "/api/auth/login", None, Some(json!({"email":"ann@example.com","password":"correct horse"}))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    let set = res.headers.get("set-cookie").unwrap().to_str().unwrap().to_string();
+    assert!(set.contains("HttpOnly") && set.contains("SameSite=Lax"), "{set}");
+    let cookie = cookie_from(&res);
+
+    let me = t.call("GET", "/api/auth/me", Some(&cookie), None).await;
+    assert_eq!(me.body["member"]["id"].as_i64(), Some(id));
+    // Sessions live in SQLite: a restarted server still knows the cookie.
+    let restarted = t.restart();
+    let req = Request::builder().uri("/api/auth/me").header("cookie", &cookie).body(Body::empty()).unwrap();
+    assert_eq!(t.send(&restarted, req).await.body["member"]["id"].as_i64(), Some(id));
+
+    let res = t.call("POST", "/api/auth/logout", Some(&cookie), None).await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+    let me = t.call("GET", "/api/auth/me", Some(&cookie), None).await;
+    assert!(me.body["member"].is_null(), "session is gone after logout");
+    assert_eq!(t.call("GET", "/api/workspace", Some(&cookie), None).await.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn login_is_rate_limited_per_email() {
+    let t = &TestApp::new(3);
+    t.member("Rate", "rate@example.com", Some("correct horse"));
+    let mut statuses = Vec::new();
+    for _ in 0..11 {
+        statuses.push(t.call("POST", "/api/auth/login", None, Some(json!({"email":"rate@example.com","password":"bad password"}))).await.status);
+    }
+    assert!(statuses[..10].iter().all(|s| *s == StatusCode::UNAUTHORIZED), "{statuses:?}");
+    assert_eq!(statuses[10], StatusCode::TOO_MANY_REQUESTS);
+    // Even the right password is refused while limited.
+    let res = t.call("POST", "/api/auth/login", None, Some(json!({"email":"rate@example.com","password":"correct horse"}))).await;
+    assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn csrf_origin_and_content_type_are_enforced() {
+    let t = &TestApp::new(4);
+    let (_, _, cookie, _) = t.workspace("csrf").await;
+    let project = json!({"name":"X","description":"","color":"#ff6600","icon":"globe"}).to_string();
+    let req = |origin: Option<&str>, content_type: &str| {
+        let mut b = Request::builder().method("POST").uri("/api/projects").header("host", "localhost:3001")
+            .header("cookie", &cookie).header("content-type", content_type);
+        if let Some(o) = origin { b = b.header("origin", o); }
+        b.body(Body::from(project.clone())).unwrap()
+    };
+    assert_eq!(t.send(&t.app, req(Some("https://evil.example"), "application/json")).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(t.send(&t.app, req(Some("null"), "application/json")).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(t.send(&t.app, req(Some("http://localhost:3001"), "text/plain")).await.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(t.send(&t.app, req(Some("http://localhost:3001"), "application/json")).await.status, StatusCode::OK);
+    // Cross-site fetch without Origin header.
+    let r = Request::builder().method("POST").uri("/api/projects").header("host", "localhost:3001").header("cookie", &cookie)
+        .header("content-type", "application/json").header("sec-fetch-site", "cross-site").body(Body::from(project.clone())).unwrap();
+    assert_eq!(t.send(&t.app, r).await.status, StatusCode::FORBIDDEN);
+    // Cross-site websocket hijacking.
+    let ws = Request::builder().uri("/api/ws").header("host", "localhost:3001").header("cookie", &cookie)
+        .header("origin", "https://evil.example").header("connection", "upgrade").header("upgrade", "websocket")
+        .header("sec-websocket-version", "13").header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==").body(Body::empty()).unwrap();
+    assert_eq!(t.send(&t.app, ws).await.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn groups_are_isolated() {
+    let t = &TestApp::new(5);
+    let (_, _, cookie_a, project_a) = t.workspace("a").await;
+    let (_, _, cookie_b, project_b) = t.workspace("b").await;
+    let task_b = t.task(&cookie_b, project_b, "Secret").await;
+    let task_b = task_b["id"].as_i64().unwrap();
+
+    let ws = t.call("GET", "/api/workspace", Some(&cookie_a), None).await;
+    assert_eq!(ws.status, StatusCode::OK);
+    let ids: Vec<i64> = ws.body["projects"].as_array().unwrap().iter().map(|p| p["id"].as_i64().unwrap()).collect();
+    assert_eq!(ids, vec![project_a]);
+    assert!(ws.body["tasks"].as_array().unwrap().iter().all(|t| t["project_id"].as_i64() == Some(project_a)));
+
+    assert_eq!(t.call("PATCH", &format!("/api/tasks/{task_b}"), Some(&cookie_a), Some(json!({"title":"pwned"}))).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(t.call("GET", &format!("/api/tasks/{task_b}/activity"), Some(&cookie_a), None).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(t.call("POST", "/api/tasks", Some(&cookie_a), Some(json!({"project_id":project_b,"title":"x"}))).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(t.call("PUT", &format!("/api/projects/{project_b}"), Some(&cookie_a), Some(json!({"name":"x","description":"","color":"#ff6600","icon":"globe"}))).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn project_roles_viewer_editor_admin_client() {
+    let t = &TestApp::new(6);
+    let (group, _, admin_cookie, project) = t.workspace("roles").await;
+    let task = t.task(&admin_cookie, project, "Task").await["id"].as_i64().unwrap();
+    let mk = |name: &str, role: &str| { let id = t.member(name, &format!("{name}@roles.example"), None); t.join(group, id, role); (id, t.session(id, Some(group))) };
+    let (viewer, viewer_cookie) = mk("viewer", "Member");
+    let (editor, editor_cookie) = mk("editor", "Member");
+    let (_, outsider_cookie) = mk("outsider", "Member");
+    let (client, client_cookie) = mk("client", "Client");
+    t.grant(project, viewer, "viewer");
+    t.grant(project, editor, "editor");
+    // Granting a Client more than viewer is refused by the API…
+    let res = t.call("POST", &format!("/api/projects/{project}/members"), Some(&admin_cookie), Some(json!({"member_id":client,"role":"editor"}))).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST, "{:?}", res.body);
+    // …and even a stored editor row is clamped to viewer.
+    t.grant(project, client, "editor");
+
+    let patch = |cookie: String| async move { t.call("PATCH", &format!("/api/tasks/{task}"), Some(&cookie), Some(json!({"priority":"high"}))).await.status };
+    assert_eq!(patch(admin_cookie.clone()).await, StatusCode::OK, "workspace Admin = implicit project admin");
+    assert_eq!(patch(editor_cookie.clone()).await, StatusCode::OK);
+    assert_eq!(patch(viewer_cookie.clone()).await, StatusCode::FORBIDDEN);
+    assert_eq!(patch(client_cookie.clone()).await, StatusCode::FORBIDDEN);
+    assert_eq!(patch(outsider_cookie.clone()).await, StatusCode::NOT_FOUND, "no access = 404, existence not leaked");
+
+    // Viewers and clients may comment.
+    for cookie in [&viewer_cookie, &client_cookie] {
+        let res = t.call("POST", &format!("/api/tasks/{task}/comments"), Some(cookie), Some(json!({"content":"hello"}))).await;
+        assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    }
+    // Project settings are admin-only; private descriptions never for Clients.
+    let field = json!({"name":"Estimate","kind":"number"});
+    assert_eq!(t.call("POST", &format!("/api/projects/{project}/fields"), Some(&editor_cookie), Some(field.clone())).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(t.call("GET", &format!("/api/tasks/{task}/private-description"), Some(&client_cookie), None).await.status, StatusCode::FORBIDDEN);
+    // The outsider does not see the project in the snapshot.
+    let ws = t.call("GET", "/api/workspace", Some(&outsider_cookie), None).await;
+    assert!(ws.body["projects"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn task_patch_null_vs_missing() {
+    let t = &TestApp::new(7);
+    let (_, admin, cookie, project) = t.workspace("patch").await;
+    let task = t.task(&cookie, project, "Semantics").await["id"].as_i64().unwrap();
+    let url = format!("/api/tasks/{task}");
+    let res = t.call("PATCH", &url, Some(&cookie), Some(json!({"due_date":"2026-10-01","assignee_id":admin,"start_date":"2026-09-30"}))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    // Missing keys are untouched.
+    let res = t.call("PATCH", &url, Some(&cookie), Some(json!({"title":"Renamed"}))).await;
+    assert_eq!(res.body["title"], "Renamed");
+    assert_eq!(res.body["due_date"], "2026-10-01");
+    assert_eq!(res.body["assignee_id"].as_i64(), Some(admin));
+    // Explicit null clears only that key.
+    let res = t.call("PATCH", &url, Some(&cookie), Some(json!({"due_date":null}))).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(res.body["due_date"].is_null());
+    assert_eq!(res.body["start_date"], "2026-09-30");
+    assert_eq!(res.body["assignee_id"].as_i64(), Some(admin));
+    // Invalid values are rejected without partial writes.
+    let res = t.call("PATCH", &url, Some(&cookie), Some(json!({"title":"Should not stick","due_date":"2026-13-45"}))).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+    let ws = t.call("GET", "/api/workspace", Some(&cookie), None).await;
+    let stored = ws.body["tasks"].as_array().unwrap().iter().find(|x| x["id"].as_i64() == Some(task)).unwrap().clone();
+    assert_eq!(stored["title"], "Renamed");
+    assert_eq!(t.call("PATCH", &url, Some(&cookie), Some(json!({"title":""}))).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(t.call("PATCH", &url, Some(&cookie), Some(json!({"parent_id":task}))).await.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn custom_field_values_are_validated() {
+    let t = &TestApp::new(8);
+    let (_, _, cookie, project) = t.workspace("fields").await;
+    let task = t.task(&cookie, project, "Fields").await["id"].as_i64().unwrap();
+    let mk = |body: Value| { let c = cookie.clone(); async move { t.call("POST", &format!("/api/projects/{project}/fields"), Some(&c), Some(body)).await } };
+    let select = mk(json!({"name":"Size","kind":"select","options":[{"id":"s","label":"Small","color":"#00ff00"},{"id":"l","label":"Large"}]})).await;
+    assert_eq!(select.status, StatusCode::OK, "{:?}", select.body);
+    let select = select.body["id"].as_i64().unwrap();
+    let number = mk(json!({"name":"Points","kind":"number"})).await.body["id"].as_i64().unwrap();
+    let link = mk(json!({"name":"Link","kind":"url"})).await.body["id"].as_i64().unwrap();
+    assert_eq!(mk(json!({"name":"Bad","kind":"formula"})).await.status, StatusCode::BAD_REQUEST);
+
+    let patch = |fields: Value| { let c = cookie.clone(); async move { t.call("PATCH", &format!("/api/tasks/{task}"), Some(&c), Some(json!({"fields": fields}))).await } };
+    assert_eq!(patch(json!({select.to_string(): "xl"})).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(patch(json!({number.to_string(): "abc"})).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(patch(json!({link.to_string(): "javascript:alert(1)"})).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(patch(json!({"999999": 1})).await.status, StatusCode::NOT_FOUND);
+    let ok = patch(json!({select.to_string(): "l", number.to_string(): 3, link.to_string(): "https://example.com"})).await;
+    assert_eq!(ok.status, StatusCode::OK, "{:?}", ok.body);
+    assert_eq!(ok.body["fields"][select.to_string()], "l");
+    let cleared = patch(json!({number.to_string(): null})).await;
+    assert!(cleared.body["fields"].get(number.to_string()).is_none());
+    assert_eq!(cleared.body["fields"][select.to_string()], "l");
+}
+
+#[tokio::test]
+async fn attachment_size_limit() {
+    let t = &TestApp::new(9);
+    let (_, _, cookie, project) = t.workspace("files").await;
+    let task = t.task(&cookie, project, "Files").await["id"].as_i64().unwrap();
+    let upload = |bytes: usize| {
+        let boundary = "folioboundary";
+        let mut body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\n").into_bytes();
+        body.extend(std::iter::repeat_n(b'x', bytes));
+        body.extend(format!("\r\n--{boundary}--\r\n").into_bytes());
+        Request::builder().method("POST").uri(format!("/api/tasks/{task}/attachments")).header("host", "localhost:3001")
+            .header("cookie", &cookie).header("content-type", format!("multipart/form-data; boundary={boundary}"))
+            .body(Body::from(body)).unwrap()
+    };
+    let ok = t.send(&t.app, upload(10_000)).await;
+    assert_eq!(ok.status, StatusCode::OK, "{:?}", ok.body);
+    assert_eq!(ok.body[0]["size"].as_i64(), Some(10_000));
+    let too_big = t.send(&t.app, upload(1024 * 1024 + 10)).await; // FOLIO_MAX_UPLOAD_MB=1 in tests
+    assert_eq!(too_big.status, StatusCode::PAYLOAD_TOO_LARGE, "{:?}", too_big.body);
+    let list = t.call("GET", &format!("/api/tasks/{task}/attachments"), Some(&cookie), None).await;
+    assert_eq!(list.body.as_array().unwrap().len(), 1, "the oversized file was not stored");
+}
+
+#[tokio::test]
+async fn mentions_notify_the_inbox() {
+    let t = &TestApp::new(10);
+    let (group, _, admin_cookie, project) = t.workspace("inbox").await;
+    let bob = t.member("Bob", "bob@inbox.example", None);
+    t.join(group, bob, "Member");
+    t.grant(project, bob, "editor");
+    let carol = t.member("Carol", "carol@inbox.example", None); // no project access
+    t.join(group, carol, "Member");
+    let bob_cookie = t.session(bob, Some(group));
+    let carol_cookie = t.session(carol, Some(group));
+    let task = t.task(&admin_cookie, project, "Mention me").await["id"].as_i64().unwrap();
+    let mention = |id: i64, label: &str| json!({"type":"mention","attrs":{"id":id.to_string(),"label":label}});
+    let doc = json!({"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"ping "}, mention(bob, "Bob"), mention(carol, "Carol")]}]});
+    let res = t.call("POST", &format!("/api/tasks/{task}/comments"), Some(&admin_cookie), Some(json!({"content": doc.to_string()}))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+
+    let inbox = t.call("GET", "/api/inbox", Some(&bob_cookie), None).await;
+    assert_eq!(inbox.status, StatusCode::OK, "{:?}", inbox.body);
+    let items = inbox.body["notifications"].as_array().unwrap();
+    assert!(items.iter().any(|n| n["kind"] == "mentioned" && n["task_id"].as_i64() == Some(task)), "{items:?}");
+    assert!(items.iter().all(|n| n["snippet"].as_str().unwrap_or_default().contains("@Bob")));
+    assert_eq!(t.call("GET", "/api/inbox/count", Some(&bob_cookie), None).await.body["unread"].as_i64(), Some(1));
+    // No project access → no notification; the actor never notifies themselves.
+    assert_eq!(t.call("GET", "/api/inbox/count", Some(&carol_cookie), None).await.body["unread"].as_i64(), Some(0));
+    assert_eq!(t.call("GET", "/api/inbox/count", Some(&admin_cookie), None).await.body["unread"].as_i64(), Some(0));
+}
+
+#[tokio::test]
+async fn admin_backup_writes_a_snapshot() {
+    let t = &TestApp::new(11);
+    let first = t.member("Owner", "owner@backup.example", None); // lowest id = instance admin
+    let other = t.member("Other", "other@backup.example", None);
+    let res = t.call("POST", "/api/admin/backup", Some(&t.session(other, None)), None).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = t.call("POST", "/api/admin/backup", Some(&t.session(first, None)), None).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    let file = res.body["file"].as_str().unwrap();
+    assert!(file.starts_with("folio-") && file.ends_with(".db"), "{file}");
+    let path = backup::backup_dir(t.state.db.path()).join(file);
+    let copy = Connection::open(&path).unwrap();
+    let n: i64 = copy.query_row("SELECT COUNT(*) FROM members", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 2);
+}
+
+#[tokio::test]
+async fn readers_cannot_write() {
+    let t = &TestApp::new(12);
+    let err = t.state.read(|db| Ok(db.execute("INSERT INTO groups(name) VALUES('x')", [])?)).await;
+    assert!(err.is_err(), "reader connections are query_only");
+    let n = t.state.write_tx(|db| {
+        db.execute("INSERT INTO groups(name) VALUES('a')", [])?;
+        Err::<(), _>(bad_request("rollback"))
+    }).await;
+    assert!(n.is_err());
+    let count = t.state.read(|db| Ok(db.query_row("SELECT COUNT(*) FROM groups WHERE name='a'", [], |r| r.get::<_, i64>(0))?)).await.unwrap();
+    assert_eq!(count, 0, "write_tx rolls back on Err");
+}

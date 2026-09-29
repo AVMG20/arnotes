@@ -1,0 +1,76 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { toast } from 'vue-sonner'
+import { CornerDownRight, ExternalLink, Hash, Link2, Trash2 } from '@lucide/vue'
+import {
+  ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator,
+  ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger,
+} from '@/components/ui/context-menu'
+import StatusIcon from '@/components/props/StatusIcon.vue'
+import PriorityIcon from '@/components/props/PriorityIcon.vue'
+import MemberAvatar from '@/components/props/MemberAvatar.vue'
+import type { Task } from '@/lib/types'
+import { PRIORITIES, taskKey } from '@/lib/meta'
+import { statesFor } from '@/stores/states'
+import { canEditTask, data, deleteTask, member, memberHasAccess, newTask, peekTaskId, project, taskUrl, updateTask } from '@/stores/workspace'
+
+const props = defineProps<{ task: Task }>()
+// Tasks can come from any project (My tasks): gate on the task's own project role.
+const canEdit = computed(() => canEditTask(props.task))
+
+const assignees = computed(() => [
+  { id: null as number | null, name: 'No assignee' },
+  ...data.value.members.filter(m => m.role !== 'Client' && memberHasAccess(m.id, props.task.project_id)).map(m => ({ id: m.id as number | null, name: m.name })),
+])
+
+function copyLink() {
+  navigator.clipboard.writeText(taskUrl(props.task)).then(() => toast('Link copied'))
+}
+function copyId() {
+  navigator.clipboard.writeText(taskKey(props.task, project(props.task.project_id))).then(() => toast('ID copied'))
+}
+</script>
+
+<template>
+  <ContextMenu>
+    <ContextMenuTrigger as-child><slot /></ContextMenuTrigger>
+    <ContextMenuContent class="w-52">
+      <ContextMenuItem @select="peekTaskId = task.id"><ExternalLink class="size-3.5" /> Open</ContextMenuItem>
+      <ContextMenuItem @select="copyLink"><Link2 class="size-3.5" /> Copy link</ContextMenuItem>
+      <ContextMenuItem @select="copyId"><Hash class="size-3.5" /> Copy ID</ContextMenuItem>
+      <ContextMenuSeparator />
+      <ContextMenuSub>
+        <ContextMenuSubTrigger :disabled="!canEdit"><StatusIcon :status="task.status" :state-id="task.state_id" /> Status</ContextMenuSubTrigger>
+        <ContextMenuSubContent>
+          <ContextMenuItem v-for="s in statesFor(task.project_id)" :key="s.id" @select="updateTask(task.id, { state_id: s.id })">
+            <StatusIcon :state-id="s.id" /> {{ s.name }}
+          </ContextMenuItem>
+        </ContextMenuSubContent>
+      </ContextMenuSub>
+      <ContextMenuSub>
+        <ContextMenuSubTrigger :disabled="!canEdit"><PriorityIcon :priority="task.priority" /> Priority</ContextMenuSubTrigger>
+        <ContextMenuSubContent>
+          <ContextMenuItem v-for="p in PRIORITIES" :key="p.id" @select="updateTask(task.id, { priority: p.id })">
+            <PriorityIcon :priority="p.id" /> {{ p.label }}
+          </ContextMenuItem>
+        </ContextMenuSubContent>
+      </ContextMenuSub>
+      <ContextMenuSub>
+        <ContextMenuSubTrigger :disabled="!canEdit"><MemberAvatar :member="member(task.assignee_id)" :size="14" /> Assignee</ContextMenuSubTrigger>
+        <ContextMenuSubContent>
+          <ContextMenuItem v-for="a in assignees" :key="a.id ?? 'none'" @select="updateTask(task.id, { assignee_id: a.id })">
+            <MemberAvatar :member="a.id ? member(a.id) : null" :size="14" /> {{ a.name }}
+          </ContextMenuItem>
+        </ContextMenuSubContent>
+      </ContextMenuSub>
+      <ContextMenuSeparator />
+      <ContextMenuItem :disabled="!canEdit" @select="newTask({ project_id: task.project_id, parent_id: task.id, status: 'todo' })">
+        <CornerDownRight class="size-3.5" /> Add subtask
+      </ContextMenuItem>
+      <ContextMenuSeparator />
+      <ContextMenuItem variant="destructive" :disabled="!canEdit" @select="deleteTask(task.id)">
+        <Trash2 class="size-3.5" /> Delete
+      </ContextMenuItem>
+    </ContextMenuContent>
+  </ContextMenu>
+</template>

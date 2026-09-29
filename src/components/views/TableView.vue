@@ -1,0 +1,242 @@
+<script setup lang="ts">
+import { computed, nextTick, onUnmounted, reactive, ref } from 'vue'
+import { ChevronDown, ChevronUp, Columns3, Table2 } from '@lucide/vue'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Checkbox } from '@/components/ui/checkbox'
+import StatusPicker from '@/components/props/StatusPicker.vue'
+import PriorityPicker from '@/components/props/PriorityPicker.vue'
+import AssigneePicker from '@/components/props/AssigneePicker.vue'
+import LabelPicker from '@/components/props/LabelPicker.vue'
+import DatePicker from '@/components/props/DatePicker.vue'
+import FieldValueEditor from '@/components/props/FieldValueEditor.vue'
+import { isClosed, isOverdue, taskKey } from '@/lib/meta'
+import type { Field, FieldValue } from '@/lib/types'
+import { activeProject, canAdminProject, canEdit, createTask, data, fieldsFor, newTask, peekTaskId, updateTask, viewTasks } from '@/stores/workspace'
+import AddFieldPopover from './AddFieldPopover.vue'
+import FieldHeaderMenu from './FieldHeaderMenu.vue'
+import BulkActionBar from './BulkActionBar.vue'
+import { handleSelectClick, isSelected, selectAllVisible, selectedIds, useSelectAllShortcut } from './selection'
+import {
+  BUILTIN_COLUMNS, FIELD_DEFAULT_WIDTH, FIELD_MIN_WIDTH, TITLE_COLUMN,
+  fieldKey, loadColumnPrefs, saveColumnPrefs, sortTasks, type SortState,
+} from './tableColumns'
+
+const fields = computed(() => (activeProject.value ? fieldsFor(activeProject.value.id) : []))
+
+// ---------- column visibility + widths (persisted per project) ----------
+const hidden = ref(new Set<string>())
+const widths = reactive<Record<string, number>>({})
+if (activeProject.value) {
+  const prefs = loadColumnPrefs(activeProject.value.id)
+  hidden.value = new Set(prefs.hidden)
+  Object.assign(widths, prefs.widths)
+}
+function persistPrefs() {
+  if (!activeProject.value) return
+  saveColumnPrefs(activeProject.value.id, { hidden: [...hidden.value], widths: { ...widths } })
+}
+function toggleColumnVisible(key: string) {
+  const next = new Set(hidden.value)
+  next.has(key) ? next.delete(key) : next.add(key)
+  hidden.value = next
+  persistPrefs()
+}
+const visibleBuiltins = computed(() => BUILTIN_COLUMNS.filter(c => !hidden.value.has(c.key)))
+const visibleFields = computed(() => fields.value.filter(f => !hidden.value.has(fieldKey(f))))
+
+function minWidthOf(key: string) {
+  return key === 'title' ? TITLE_COLUMN.minWidth : (BUILTIN_COLUMNS.find(c => c.key === key)?.minWidth ?? FIELD_MIN_WIDTH)
+}
+function widthOf(key: string) {
+  if (widths[key] != null) return widths[key]
+  if (key === 'title') return TITLE_COLUMN.defaultWidth
+  return BUILTIN_COLUMNS.find(c => c.key === key)?.defaultWidth ?? FIELD_DEFAULT_WIDTH
+}
+let resizing: { key: string; startX: number; startWidth: number } | null = null
+function startResize(e: MouseEvent, key: string) {
+  e.preventDefault()
+  resizing = { key, startX: e.clientX, startWidth: widthOf(key) }
+  window.addEventListener('mousemove', onResizeMove)
+  window.addEventListener('mouseup', onResizeUp)
+}
+function onResizeMove(e: MouseEvent) {
+  if (!resizing) return
+  widths[resizing.key] = Math.max(minWidthOf(resizing.key), resizing.startWidth + (e.clientX - resizing.startX))
+}
+function onResizeUp() {
+  window.removeEventListener('mousemove', onResizeMove)
+  window.removeEventListener('mouseup', onResizeUp)
+  resizing = null
+  persistPrefs()
+}
+onUnmounted(() => { window.removeEventListener('mousemove', onResizeMove); window.removeEventListener('mouseup', onResizeUp) })
+
+// ---------- sort ----------
+const sort = reactive<SortState>({ key: null, dir: 'asc' })
+function toggleSort(key: string) {
+  if (sort.key !== key) { sort.key = key; sort.dir = 'asc' }
+  else if (sort.dir === 'asc') sort.dir = 'desc'
+  else sort.key = null
+}
+const sortedTasks = computed(() => sortTasks(viewTasks.value, sort, data.value.members, fields.value))
+
+// ---------- selection ----------
+const visibleIds = computed(() => sortedTasks.value.map(t => t.id))
+const allSelected = computed(() => visibleIds.value.length > 0 && visibleIds.value.every(id => isSelected(id)))
+const someSelected = computed(() => visibleIds.value.some(id => isSelected(id)))
+const headerCheckState = computed(() => (allSelected.value ? true : someSelected.value ? 'indeterminate' : false))
+function toggleSelectAll() {
+  allSelected.value ? (selectedIds.value = new Set()) : selectAllVisible(visibleIds.value)
+}
+useSelectAllShortcut(() => visibleIds.value)
+
+function setField(taskId: number, fieldId: number, value: FieldValue) { updateTask(taskId, { fields: { [String(fieldId)]: value } }) }
+function fieldSortLabel(f: Field) { return `Sort by ${f.name}` }
+
+const adding = ref(false)
+const addValue = ref('')
+const addInputEl = ref<HTMLInputElement>()
+function startAdd() {
+  if (!canEdit.value) return
+  adding.value = true
+  nextTick(() => addInputEl.value?.focus())
+}
+function submitAdd() {
+  const title = addValue.value.trim()
+  if (!title || !activeProject.value) return
+  createTask({ project_id: activeProject.value.id, title })
+  addValue.value = ''
+  nextTick(() => addInputEl.value?.focus())
+}
+</script>
+
+<template>
+  <div v-if="!viewTasks.length" class="flex h-full flex-col items-center justify-center gap-2 text-center">
+    <Table2 class="size-6 text-faint" />
+    <p class="text-[13px] text-muted-foreground">No tasks yet</p>
+    <button v-if="canEdit" type="button" class="chip" @click="newTask()">Create task</button>
+  </div>
+
+  <div v-else class="relative flex h-full min-h-0 flex-col">
+    <div class="h-full overflow-auto">
+      <table class="border-collapse text-[13px]" style="table-layout: fixed;">
+        <colgroup>
+          <col v-if="canEdit" style="width: 32px" />
+          <col :style="{ width: widthOf('title') + 'px' }" />
+          <col v-for="c in visibleBuiltins" :key="c.key" :style="{ width: widthOf(c.key) + 'px' }" />
+          <col v-for="f in visibleFields" :key="f.id" :style="{ width: widthOf(fieldKey(f)) + 'px' }" />
+          <col style="width: 40px" />
+          <col style="width: 40px" />
+        </colgroup>
+        <thead>
+          <tr class="h-9">
+            <th v-if="canEdit" class="sticky top-0 left-0 z-30 border-b border-r bg-background p-0">
+              <div class="flex h-full items-center justify-center">
+                <Checkbox :model-value="headerCheckState" aria-label="Select all" @update:model-value="toggleSelectAll" />
+              </div>
+            </th>
+            <th class="sticky top-0 z-30 border-b border-r bg-background p-0" :class="canEdit ? 'left-8' : 'left-0'">
+              <button type="button" class="flex h-full w-full items-center gap-1 px-3 text-left text-xs font-medium text-muted-foreground hover:text-foreground" @click="toggleSort('title')">
+                <span class="flex-1 truncate">Task</span>
+                <ChevronUp v-if="sort.key === 'title' && sort.dir === 'asc'" class="size-3 shrink-0" />
+                <ChevronDown v-else-if="sort.key === 'title' && sort.dir === 'desc'" class="size-3 shrink-0" />
+              </button>
+              <div class="absolute inset-y-0 right-0 w-1.5 cursor-col-resize hover:bg-primary/40 active:bg-primary/60" @mousedown="startResize($event, 'title')" />
+            </th>
+            <th v-for="c in visibleBuiltins" :key="c.key" class="sticky top-0 z-20 border-b border-r bg-background p-0">
+              <button type="button" class="flex h-full w-full items-center gap-1 px-3 text-left text-xs font-medium text-muted-foreground hover:text-foreground" @click="toggleSort(c.key)">
+                <span class="flex-1 truncate">{{ c.label }}</span>
+                <ChevronUp v-if="sort.key === c.key && sort.dir === 'asc'" class="size-3 shrink-0" />
+                <ChevronDown v-else-if="sort.key === c.key && sort.dir === 'desc'" class="size-3 shrink-0" />
+              </button>
+              <div class="absolute inset-y-0 right-0 w-1.5 cursor-col-resize hover:bg-primary/40 active:bg-primary/60" @mousedown="startResize($event, c.key)" />
+            </th>
+            <th v-for="f in visibleFields" :key="f.id" class="sticky top-0 z-20 border-b border-r bg-background p-0">
+              <div class="flex h-full items-center">
+                <div class="min-w-0 flex-1"><FieldHeaderMenu :field="f" /></div>
+                <button type="button" class="grid h-full w-6 shrink-0 place-items-center text-faint hover:text-foreground" :title="fieldSortLabel(f)" @click.stop="toggleSort(fieldKey(f))">
+                  <ChevronUp v-if="sort.key === fieldKey(f) && sort.dir === 'asc'" class="size-3" />
+                  <ChevronDown v-else-if="sort.key === fieldKey(f) && sort.dir === 'desc'" class="size-3" />
+                </button>
+              </div>
+              <div class="absolute inset-y-0 right-0 w-1.5 cursor-col-resize hover:bg-primary/40 active:bg-primary/60" @mousedown="startResize($event, fieldKey(f))" />
+            </th>
+            <th class="sticky top-0 z-20 border-b bg-background p-0">
+              <AddFieldPopover v-if="activeProject && canAdminProject(activeProject.id)" :project-id="activeProject.id" />
+            </th>
+            <th class="sticky top-0 z-20 border-b bg-background p-0">
+              <Popover>
+                <PopoverTrigger as-child>
+                  <button type="button" class="grid h-full w-full place-items-center text-faint hover:bg-accent hover:text-foreground" title="Columns">
+                    <Columns3 class="size-4" />
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent align="end" class="w-56 p-1.5 shadow-pop">
+                  <p class="section-label px-1.5 pb-1 pt-0.5">Show columns</p>
+                  <label v-for="c in BUILTIN_COLUMNS" :key="c.key" class="menu-item cursor-pointer justify-between">
+                    <span class="truncate">{{ c.label }}</span>
+                    <Checkbox :model-value="!hidden.has(c.key)" @update:model-value="toggleColumnVisible(c.key)" />
+                  </label>
+                  <template v-if="fields.length">
+                    <div class="my-1 border-t" />
+                    <label v-for="f in fields" :key="f.id" class="menu-item cursor-pointer justify-between">
+                      <span class="truncate">{{ f.name }}</span>
+                      <Checkbox :model-value="!hidden.has(fieldKey(f))" @update:model-value="toggleColumnVisible(fieldKey(f))" />
+                    </label>
+                  </template>
+                </PopoverContent>
+              </Popover>
+            </th>
+          </tr>
+        </thead>
+        <tbody class="props-quiet">
+          <tr v-for="t in sortedTasks" :key="t.id" class="group h-9" :class="peekTaskId !== t.id && 'hover:bg-hover'">
+            <td v-if="canEdit" class="sticky left-0 z-10 border-b border-r p-0" :class="peekTaskId === t.id ? 'bg-selected' : 'bg-background group-hover:bg-hover'">
+              <button type="button" class="flex h-full w-full items-center justify-center" @click.stop="handleSelectClick($event, t.id, visibleIds)">
+                <Checkbox :model-value="isSelected(t.id)" class="pointer-events-none" :class="isSelected(t.id) ? '' : 'opacity-0 group-hover:opacity-100'" />
+              </button>
+            </td>
+            <td
+              class="sticky z-10 cursor-pointer overflow-hidden border-b border-r px-3"
+              :class="[peekTaskId === t.id ? 'bg-selected' : 'bg-background group-hover:bg-hover', canEdit ? 'left-8' : 'left-0']"
+              @click="peekTaskId = t.id"
+            >
+              <div class="flex items-center gap-2 overflow-hidden">
+                <span class="task-key shrink-0">{{ taskKey(t, activeProject ?? undefined) }}</span>
+                <span class="truncate" :class="isClosed(t.status) && 'text-muted-foreground line-through decoration-faint'">{{ t.title }}</span>
+              </div>
+            </td>
+            <td v-for="c in visibleBuiltins" :key="c.key" class="border-b border-r p-0">
+              <div class="flex h-9 items-center gap-1 overflow-hidden px-2">
+                <StatusPicker v-if="c.key === 'status'" :model-value="t.state_id" :project-id="t.project_id" :status="t.status" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { state_id: v })" />
+                <PriorityPicker v-else-if="c.key === 'priority'" :model-value="t.priority" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { priority: v })" />
+                <AssigneePicker v-else-if="c.key === 'assignee'" :model-value="t.assignee_id" :project-id="t.project_id" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { assignee_id: v })" />
+                <LabelPicker v-else-if="c.key === 'labels'" :model-value="t.label_ids" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { label_ids: v })" />
+                <DatePicker v-else-if="c.key === 'start_date'" :model-value="t.start_date" placeholder="Start date" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { start_date: v })" />
+                <DatePicker v-else-if="c.key === 'due_date'" :model-value="t.due_date" placeholder="Due date" compact :overdue="isOverdue(t)" :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { due_date: v })" />
+              </div>
+            </td>
+            <td v-for="f in visibleFields" :key="f.id" class="border-b border-r p-0">
+              <FieldValueEditor :field="f" :model-value="t.fields[String(f.id)]" variant="cell" :disabled="!canEdit" @update:model-value="v => setField(t.id, f.id, v)" />
+            </td>
+            <td class="border-b" />
+            <td class="border-b" />
+          </tr>
+          <tr class="h-9">
+            <td v-if="canEdit" class="sticky left-0 z-10 border-r bg-background" />
+            <td class="sticky z-10 border-r bg-background px-3" :class="canEdit ? 'left-8' : 'left-0'">
+              <form v-if="adding" @submit.prevent="submitAdd">
+                <input ref="addInputEl" v-model="addValue" class="h-9 w-full bg-transparent text-[13px] outline-none placeholder:text-faint" placeholder="Task title, press Enter" @keydown.esc="adding = false" />
+              </form>
+              <button v-else-if="canEdit" type="button" class="flex h-9 w-full items-center gap-1.5 text-left text-[13px] text-faint hover:text-muted-foreground" @click="startAdd">
+                + New task
+              </button>
+            </td>
+            <td :colspan="visibleBuiltins.length + visibleFields.length + 2" />
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <BulkActionBar />
+  </div>
+</template>
