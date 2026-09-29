@@ -78,7 +78,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 - [ ] i18n-ready strings, date locale
 
 ## 6. Production & operations (L)
-- [~] Verify Docker image builds & runs; multi-arch (amd64/arm64) — CI job builds + smoke-tests the image (and an optional amd64+arm64 buildx job); not yet run locally (Docker daemon was down), native release build + smoke test pass
+- [~] Verify Docker image builds & runs; multi-arch (amd64/arm64) — CI job builds + smoke-tests the image (and an optional amd64+arm64 buildx job); not yet run locally (Docker daemon was down), native release build + smoke test pass. Dockerfile slimmed for Coolify (slim rust image, single Rust stage, no job cap, 4 GB Node heap) — awaiting first successful Coolify deploy
 - [x] Automated backups of SQLite (periodic `VACUUM INTO` to /data/backups, retention) + `POST /api/admin/backup` + restore doc
 - [x] Structured logging (tracing), request ids, graceful shutdown
 - [ ] DB migrations as versioned steps with tests
