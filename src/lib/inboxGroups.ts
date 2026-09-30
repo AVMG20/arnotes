@@ -37,14 +37,16 @@ export function groupByTask<T extends Note>(list: T[]): TaskGroup<T>[] {
 export const NEEDS_YOU_KINDS: NotificationKind[] = ['mentioned', 'assigned', 'due_soon']
 
 /**
- * Home "Needs you": unread, unarchived mentions / assignments / due reminders, newest first, one per task,
- * at most `limit`. `others` = the remaining unread notifications (any kind) on tasks not shown.
+ * Home "Needs you": the latest unarchived mentions / assignments / due reminders, read or not (opening
+ * one must not make it vanish; the unread dot shows what's new), newest first, one per task, at most
+ * `limit`. `others` = the remaining unread notifications (any kind) on tasks not shown.
  */
 export function needsYou<T extends Note & Pick<InboxNotification, 'archived_at'>>(list: T[], limit = 5): { items: T[]; others: number } {
-  const unread = list.filter(n => !n.read_at && !n.archived_at)
+  const live = list.filter(n => !n.archived_at)
+  const unread = live.filter(n => !n.read_at)
   const seen = new Set<number>()
   const items: T[] = []
-  for (const n of [...unread].sort(newestFirst)) {
+  for (const n of [...live].sort(newestFirst)) {
     if (items.length >= limit) break
     if (!NEEDS_YOU_KINDS.includes(n.kind) || seen.has(n.task_id)) continue
     seen.add(n.task_id)

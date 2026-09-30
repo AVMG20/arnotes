@@ -13,7 +13,7 @@ import { BUCKETS, bucketOf, compareByDue, type Bucket } from '@/lib/taskBuckets'
 import { groupByTask, needsYou, type TaskGroup } from '@/lib/inboxGroups'
 import { emptyHomeFilters, HOME_FILTERS_KEY, matchesHomeFilters, readHomeFilters, writeHomeFilters, type HomeFilters } from '@/lib/homeFilters'
 import { data, me, peekTaskId, project } from '@/stores/workspace'
-import { inboxFilter, loadInbox, markRead, notifications, openInbox, showArchived } from '@/stores/inbox'
+import { inboxFilter, liveTask, loadInbox, markRead, notifications, openInbox, showArchived } from '@/stores/inbox'
 import { recentTasks } from '@/stores/recentTasks'
 
 /*
@@ -27,7 +27,7 @@ const LABELS: Partial<Record<Bucket, string>> = { today: 'Today & tomorrow' }
 
 // ---------- notifications: Home reads the shared list as "unread, not archived" ----------
 onMounted(() => {
-  inboxFilter.value = 'unread'
+  inboxFilter.value = 'all'   // Needs you keeps read items too (they must not vanish once opened)
   showArchived.value = false
   void loadInbox()
 })
@@ -53,7 +53,8 @@ const sections = computed(() => {
 const { options: projectOptions, projectId: addProjectId, title: addTitle, add: addTask } = useQuickAdd()
 
 // ---------- needs you ----------
-const needs = computed(() => needsYou(notifications.value, 5))
+// Tasks that are done / cancelled need nothing any more.
+const needs = computed(() => needsYou(notifications.value.filter(n => !isClosed(liveTask(n).status)), 5))
 const needsGroups = computed(() => groupByTask(needs.value.items))
 function openNeed(g: TaskGroup<InboxNotification>) {
   peekTaskId.value = g.taskId

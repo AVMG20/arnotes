@@ -64,7 +64,7 @@ const togglePriority = (p: Priority) => set({ priorities: toggle(f.value.priorit
         <span v-if="count" class="grid size-4 place-items-center rounded-full bg-primary text-[10px] font-semibold text-primary-foreground">{{ count }}</span>
       </button>
     </PopoverTrigger>
-    <PopoverContent align="end" class="w-72 p-0 shadow-pop">
+    <PopoverContent align="start" class="w-72 p-0 shadow-pop">
       <div class="flex items-center gap-1.5 border-b px-2.5">
         <Search class="size-3.5 shrink-0 text-faint" />
         <input v-model="query" placeholder="Filter by…" class="h-9 w-full bg-transparent text-[13px] outline-none placeholder:text-faint" />
