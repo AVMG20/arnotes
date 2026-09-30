@@ -5,8 +5,7 @@ import { peekTaskId, taskById } from '@/stores/workspace'
 
 /*
  * Recently opened tasks (Home "Jump back in"): updated whenever a task opens in the task panel
- * (`peekTaskId`) or inline in the Inbox (`rememberTask`). Browser-local, ids only; tasks I can no
- * longer see simply drop out of `recentTasks`.
+ * (`peekTaskId`). Browser-local, ids only; tasks I can no longer see simply drop out of `recentTasks`.
  */
 function read() { try { return parseRecent(localStorage.getItem(RECENT_KEY)) } catch { return [] } }
 const recentIds = ref<number[]>(read())

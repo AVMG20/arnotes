@@ -18,7 +18,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 - [x] Description inline, formatting via floating selection toolbar (bubble menu) + "/" block menu (U)
 - [x] `@` mention autocomplete in comments and descriptions, limited to people with access to the project (U)
 - [x] Inbox as the personal hub replacing My tasks: notification cards (who mentioned/assigned you + message excerpt), Assigned / Mentioned / Created task tabs, manage tasks of any project from there (U)
-- [x] Inbox split view (one row per task, the task inline beside the list) + My tasks back as its own page; Home = my work first (filters, Needs you, In review, personal scratchpad, Jump back in) (U)
+- [x] Inbox as a centered list, one row per task, opening the task sheet + My tasks back as its own page; Home = my work first (filters, Needs you, In review, personal scratchpad, Jump back in) (U)
 - [x] Profile settings: change name, avatar colour, password, away/busy status (U)
 - [x] Project permissions: access must be granted per project (viewer/editor/admin); clients and employees only see granted projects (U)
 - [x] Attachments: upload, drag & drop, paste, previews (U)
