@@ -31,7 +31,7 @@ function locate(clientX: number, clientY: number) {
   const { view } = props.editor
   if (!props.editor.isEditable || !props.root || view.isDestroyed) { target.value = null; return }
   const content = view.dom.getBoundingClientRect()
-  const x = Math.min(Math.max(clientX, content.left + 48), content.right - 8)
+  const x = Math.min(Math.max(clientX, content.left + 8), content.right - 8)
   if (clientY < content.top || clientY > content.bottom) return
   const pos = topLevelBlockAt(view, x, clientY)
   if (pos == null) return

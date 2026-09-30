@@ -335,12 +335,12 @@ const hasBody = computed(() => !!plainText(content.value).trim())
 
     <!-- Body -->
     <div class="min-h-0 flex-1 overflow-y-auto">
-      <div v-if="loading" class="mx-auto max-w-[760px] space-y-3 px-5 py-8 sm:px-8">
+      <div v-if="loading" class="mx-auto max-w-[820px] space-y-3 px-5 py-8 sm:px-14">
         <div class="h-7 w-2/3 animate-pulse rounded bg-muted" />
         <div class="h-4 w-1/3 animate-pulse rounded bg-muted/70" />
         <div class="h-24 animate-pulse rounded bg-muted/50" />
       </div>
-      <div v-else-if="note" class="mx-auto max-w-[760px] px-5 pt-6 pb-24 sm:px-8">
+      <div v-else-if="note" class="mx-auto max-w-[820px] px-5 pt-6 pb-24 sm:px-14">
         <textarea ref="titleEl" v-model="title" rows="1" placeholder="Untitled" aria-label="Note title" maxlength="300" :readonly="!canEdit"
           class="block w-full resize-none overflow-hidden bg-transparent text-[22px] leading-tight font-semibold tracking-tight outline-none placeholder:text-faint"
           @input="autosize" @keydown="onTitleKey" @focus="onFocus" @blur="onBlur" />

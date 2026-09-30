@@ -193,8 +193,8 @@
 .rich-document .rich-toolbar--simple { margin-top: 6px; padding-top: 4px; border-top: 1px solid var(--border); }
 .rich-compact .rich-toolbar--simple { padding: 1px 4px 2px; border-top: 1px solid var(--border); }
 .rich-toolbar--full { position: sticky; top: 0; z-index: 20; padding: 6px 8px; background: var(--background); border-bottom: 1px solid var(--border); }
-.rich-full .rich-editor .ProseMirror { min-height: 240px; padding: 16px 24px 96px 52px; }
-.rich-full.is-readonly .rich-editor .ProseMirror { padding-left: 24px; }
+.rich-full .rich-editor .ProseMirror { min-height: 240px; padding: 16px 0 96px; }
+/* Content is flush with the toolbar; the block handle sits in the page gutter to its left (NoteEditor pads for it). */
 .rich-bubble { display: flex; align-items: center; padding: 3px; border: 1px solid var(--border); border-radius: 10px; background: var(--popover); color: var(--popover-foreground); box-shadow: var(--shadow-pop); }
 .hl-swatch { width: 20px; height: 20px; border-radius: 999px; border: 1px solid color-mix(in oklab, var(--foreground) 12%, transparent); background: var(--hl-yellow); }
 .hl-swatch[data-color="green"] { background: var(--hl-green); } .hl-swatch[data-color="blue"] { background: var(--hl-blue); }
