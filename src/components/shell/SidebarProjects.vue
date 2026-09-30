@@ -34,6 +34,8 @@ const dragId = ref<number | null>(null)
 const hint = ref<{ list: SidebarList; beforeId: number | null } | null>(null)
 
 let starting: number | null = null
+/** The row being dragged, also in the moment before `dragId` is set (a quick drag can dragover/drop then). */
+const dragged = () => dragId.value ?? starting
 function onDragStart(e: DragEvent, id: number) {
   if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(id)) }
   // Not in this event: changing the layout (the Favorites drop zone appears) while the browser is still
@@ -42,7 +44,7 @@ function onDragStart(e: DragEvent, id: number) {
   setTimeout(() => { if (starting === id) dragId.value = id }, 0)
 }
 function onRowDragOver(e: DragEvent, list: SidebarList, id: number) {
-  if (dragId.value == null) return
+  if (dragged() == null) return
   e.preventDefault()
   e.stopPropagation()
   const rows = sidebarProjects.value[list]
@@ -51,12 +53,12 @@ function onRowDragOver(e: DragEvent, list: SidebarList, id: number) {
 }
 /** Over a list's gaps / its empty drop zone: the end of that list. */
 function onListDragOver(e: DragEvent, list: SidebarList) {
-  if (dragId.value == null) return
+  if (dragged() == null) return
   e.preventDefault()
   hint.value = { list, beforeId: null }
 }
 function onDrop() {
-  const id = dragId.value
+  const id = dragged()
   const target = hint.value
   end()
   if (id == null || !target) return
@@ -77,7 +79,7 @@ const lineBelow = (list: SidebarList, id: number) => hint.value?.list === list &
           @dragstart="onDragStart($event, p.id)" @dragend="end" @dragover="onRowDragOver($event, 'favorites', p.id)">
           <div v-if="lineAbove('favorites', p.id)" class="pointer-events-none absolute inset-x-1 -top-px z-10 h-0.5 rounded bg-primary" />
           <div v-if="lineBelow('favorites', p.id)" class="pointer-events-none absolute inset-x-1 -bottom-px z-10 h-0.5 rounded bg-primary" />
-          <button :class="cn(navItem, canEdit ? 'pr-14' : 'pr-8', isProject(p.id) && navActive)" @click="openProject(p.id)">
+          <button :class="cn(navItem, canEdit ? 'group-hover/p:pr-14 group-focus-within/p:pr-14' : 'group-hover/p:pr-8 group-focus-within/p:pr-8', isProject(p.id) && navActive)" @click="openProject(p.id)">
             <ProjectIcon :project="p" :size="18" />
             <span class="truncate">{{ p.name }}</span>
             <Lock v-if="projectRestricted(p.id)" class="size-3 shrink-0 text-faint" title="Only people with access can see this project" />
@@ -104,7 +106,7 @@ const lineBelow = (list: SidebarList, id: number) => hint.value?.list === list &
           @dragstart="onDragStart($event, p.id)" @dragend="end" @dragover="onRowDragOver($event, 'others', p.id)">
           <div v-if="lineAbove('others', p.id)" class="pointer-events-none absolute inset-x-1 -top-px z-10 h-0.5 rounded bg-primary" />
           <div v-if="lineBelow('others', p.id)" class="pointer-events-none absolute inset-x-1 -bottom-px z-10 h-0.5 rounded bg-primary" />
-          <button :class="cn(navItem, canEdit ? 'pr-14' : 'pr-8', isProject(p.id) && navActive)" @click="openProject(p.id)">
+          <button :class="cn(navItem, canEdit ? 'group-hover/p:pr-14 group-focus-within/p:pr-14' : 'group-hover/p:pr-8 group-focus-within/p:pr-8', isProject(p.id) && navActive)" @click="openProject(p.id)">
             <ProjectIcon :project="p" :size="18" />
             <span class="truncate">{{ p.name }}</span>
             <Lock v-if="projectRestricted(p.id)" class="size-3 shrink-0 text-faint" title="Only people with access can see this project" />
