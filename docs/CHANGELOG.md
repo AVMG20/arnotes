@@ -42,6 +42,7 @@ Format: `- [area] what changed — why (file refs)`.
 - [ux] Favicon unread badge is a small blue dot (`#3b82f6`, the complement of the orange tile; an orange dot vanished on it) cut out of the icon with a transparent ring, instead of a white-ringed digit (unreadable at 16px). The count stays in the tab title. — `lib/unreadBadge.ts` (+ test)
 
 ### 2026-09-30 — Audit fixes for today's features; list checkbox, task title
+- [ux] Task right-click menu: Status / Priority / Assignee had their icon glued to the label (the context-menu sub-trigger had no gap, unlike normal items); `gap-2` like the rest. — `ui/context-menu/ContextMenuSubTrigger.vue`
 - [bug] List view: clicking a row's checkbox opened the task instead of selecting it. The select button sat in a 0px-high wrapper (flex item with only absolutely positioned children), and the checkbox itself is `pointer-events-none`, so the click fell through to the row. The wrapper is now full row height. Rows also get a pointer cursor. — `ListView.vue`
 - [bug] Task panel: on short viewports the title disappeared. The title textarea is an `overflow-hidden` flex item (min-height 0), so the column shrank it to nothing once the content overflowed; it is `shrink-0` now. The gap between title and description toolbar is 4px smaller. — `TaskPeek.vue`
 - [bug] Deleting a workspace returned 500 on databases migrated from the pre-groups schema: that migration added `projects.group_id` without `ON DELETE CASCADE`, so the group delete hit the foreign key. Projects are now deleted explicitly first. — `workspace_admin.rs`
