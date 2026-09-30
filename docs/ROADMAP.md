@@ -35,6 +35,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 - [x] Saved views / custom filters per user (name, filters, grouping, layout), shareable — follow-ups: sidebar list of shared views, reorder
 - [x] Global search endpoint — `GET /api/search` (in-memory engine in `server/src/search/`: tasks incl. descriptions, comments, notes, projects; typo tolerant, prefix, highlights, access-filtered) + Ctrl/Cmd K palette with scope / project / `#tag` filters; follow-ups: attachment names and custom field values, saved searches, a "search in this project" entry point from the TopBar
 - [x] Archive projects & tasks (instead of delete), trash with restore — tasks: soft delete, Project settings → Trash, 30-day purge; projects: Project settings → Archive project, Workspace settings → Archived projects (Restore / Delete permanently)
+- [x] Favourite projects + per-user drag-and-drop project order in the sidebar (Favorites group, star toggle, server-side `member_project_prefs`) — follow-up: keyboard reordering
 - [~] Task templates and project templates — task templates done (per project: save from a task or Project settings → Templates, "New task from template" from the + Task arrow, sub-tasks, due-in-N-days); project templates todo
 - [~] Drag task between projects; move/duplicate task actions — move/duplicate done (context menu, task panel, bulk "Move to project…", API `POST /tasks/{id}/duplicate`); drag & drop between projects todo
 - [ ] Workload view (per member, per week) and a Portfolio/overview across projects

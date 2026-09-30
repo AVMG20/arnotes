@@ -139,6 +139,7 @@ pub fn clamp_client(db: &Connection, group_id: i64, member_id: i64) -> rusqlite:
 /// Member left the workspace: drop their access to its projects.
 pub fn revoke_all(db: &Connection, group_id: i64, member_id: i64) -> rusqlite::Result<()> {
     db.execute("DELETE FROM project_members WHERE member_id=? AND project_id IN (SELECT id FROM projects WHERE group_id=?)", params![member_id, group_id])?;
+    crate::project_prefs::forget(db, group_id, member_id)?; // their sidebar layout in this workspace goes too
     Ok(())
 }
 

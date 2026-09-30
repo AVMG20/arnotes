@@ -155,6 +155,7 @@ interface ProjectMember { project_id: number; member_id: number; role: ProjectRo
 (`cycles` = cycles of accessible projects by project, start date; `estimate_scales` = each accessible project's scale.)
 (`states` = workflow states of accessible projects, ordered by project, position; `relations` = task relations whose two tasks are both visible.)
 (`saved_views` = my own views + shared ones, in accessible projects; see "Saved views".)
+(`project_prefs` = my favourites and sidebar order, `{project_id, favorite: bool, position: number | null}[]`, only for accessible projects; see "Favourite projects". Projects without a row are not favourites and have no saved place.)
 Returns 409 `{error:"No workspace"}` when the user has no active group (frontend shows onboarding).
 `projects`, `tasks`, `fields` and `project_members` only cover projects the caller can access;
 `members` is the whole workspace (pickers, mentions). `project_members` lists explicit rows only —
@@ -202,6 +203,19 @@ Per-project display order of the task properties, used by the task panel and as 
   `{project_id, property_order}`; emits `project_changed`. `null` or `[]` restores the default. Validation (`400`): known
   keys only (custom fields must belong to this project, canonical `field:<id>`), no duplicates, at most 200 entries.
 - `field:<id>` keys of fields deleted later are dropped on read (never returned).
+
+### Favourite projects + sidebar order (`server/src/project_prefs.rs`) — any signed-in member
+Personal, per user and workspace: which projects are starred and in what order the sidebar lists them (Favorites above Projects).
+- Table `member_project_prefs(member_id, project_id, favorite, position)`, both FKs `ON DELETE CASCADE` (deleting a project or an
+  account removes the rows; removing a member from a workspace drops their rows for that workspace's projects). Keyed on the
+  account, and since a project belongs to one workspace the same account keeps a separate layout per workspace. `position` is the
+  index inside the list the project is in (favourites or the rest).
+- Read: `project_prefs` in `GET /workspace` (see above), only accessible projects (revoked access hides a row; re-granting brings it back).
+- `PUT /projects/prefs {favorites: number[], others: number[]}` → the stored layout `[{project_id, favorite, position}]`. Replaces
+  the caller's whole layout in the active workspace in one transaction; no event is emitted (personal). Ids the caller cannot
+  access (other workspace, no access, archived, unknown) are **ignored**, a repeated id keeps its first place, an id in both lists
+  is a favourite, accessible projects that are not named lose their saved place. `400` for more than 2000 ids per list.
+- Clients order: saved places first (by `position`), then projects without one in creation order; `favorites` list = `favorite` rows.
 
 ## Labels (Admin/Member)
 - `POST /labels {name,color}` → Label; `PUT /labels/{id} {name,color}` → Label; `DELETE /labels/{id}` → 204
