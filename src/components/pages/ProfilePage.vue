@@ -11,6 +11,9 @@ import type { Member, MemberStatus } from '@/lib/types'
 import { PALETTE } from '@/lib/meta'
 import { cn } from '@/lib/utils'
 import { data, instanceAdmin, me, navigate, queueRefresh, signOut, themeMode } from '@/stores/workspace'
+import { desktopEnabled, desktopPermission, refreshDesktopPermission, setDesktopNotifications } from '@/stores/inboxAlerts'
+import { desktopNotificationsSupported } from '@/lib/desktopNotify'
+import { Switch } from '@/components/ui/switch'
 import type { ThemeMode } from '@/lib/theme'
 
 const THEMES: { id: ThemeMode; label: string; icon: typeof Sun }[] = [
@@ -121,6 +124,16 @@ async function changePassword() {
     pw.value = { current: '', next: '', confirm: '' }
     toast.success('Password changed — other sessions were signed out')
   } catch (e) { toast.error(e instanceof Error ? e.message : String(e)) } finally { pwSaving.value = false }
+}
+
+// ---------- desktop notifications ----------
+const notifySupported = desktopNotificationsSupported()
+const notifyBlocked = computed(() => desktopPermission.value === 'denied')
+const notifyOn = computed(() => desktopEnabled.value && desktopPermission.value === 'granted')
+refreshDesktopPermission()
+async function toggleDesktop(on: boolean) {
+  const result = await setDesktopNotifications(on)
+  if (result === 'on') toast.success('Desktop notifications on')
 }
 
 // ---------- shortcuts ----------
@@ -243,6 +256,18 @@ const input = 'h-8 w-full rounded-md border bg-transparent px-2.5 text-[13px] ou
 
       <!-- MCP tokens (Claude Code) -->
       <McpTokens />
+
+      <!-- Notifications -->
+      <section v-if="notifySupported">
+        <h2 class="mb-3 text-[13px] font-semibold">Notifications</h2>
+        <label class="flex min-h-12 items-center justify-between gap-3 rounded-lg border px-3 py-2" :class="notifyBlocked ? 'cursor-not-allowed' : 'cursor-pointer'">
+          <span class="min-w-0 text-[13px]">Desktop notifications
+            <span class="text-muted-foreground">— mentions, assignments and comments while this tab is in the background</span>
+            <span v-if="notifyBlocked" class="mt-0.5 block text-xs text-destructive">Blocked in your browser settings — allow notifications for this site, then turn this on.</span>
+          </span>
+          <Switch :model-value="notifyOn" :disabled="notifyBlocked" @update:model-value="toggleDesktop(!!$event)" />
+        </label>
+      </section>
 
       <!-- Appearance -->
       <section>

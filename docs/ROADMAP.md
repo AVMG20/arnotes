@@ -47,7 +47,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 
 ## 3. Collaboration & notifications (L)
 - [ ] Email notifications (SMTP env config) with digest & per-user preferences
-- [ ] Browser push / desktop notifications (opt-in)
+- [x] Browser push / desktop notifications (opt-in) — Profile → Notifications; live inbox events while the tab is hidden, no service worker (so no push when the browser is closed)
 - [ ] Presence everywhere: online dots in sidebar members, cursors/avatars on board cards being viewed
 - [ ] Activity log per project (who changed what), filterable
 - [~] Webhooks + public REST API tokens (personal access tokens) for integrations/agents — personal MCP tokens + MCP server for agents (Claude Code) done (`server/src/mcp/`, docs/MCP.md); webhooks and a token-authenticated REST API todo
