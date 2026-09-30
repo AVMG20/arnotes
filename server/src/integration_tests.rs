@@ -1008,3 +1008,5 @@ mod note_comments_tests;
 
 // Workspace AI settings + per-workspace AI resolution (ai_settings.rs, ai.rs).
 mod ai_settings_tests;
+// Per-project property order (property_order.rs).
+mod property_order_tests;

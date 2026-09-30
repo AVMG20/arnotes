@@ -16,11 +16,13 @@ import CyclePicker from '@/components/props/CyclePicker.vue'
 import { estimateScale } from '@/stores/cycles'
 import type { FieldKind, FieldValue, Task, TaskPatch } from '@/lib/types'
 import { FIELD_KINDS, PALETTE, dateLabel, isOverdue, timeAgo } from '@/lib/meta'
-import { canAdminProject, canEditTask, createField, cyclesEnabled, fieldsFor, member, navigate, updateTask } from '@/stores/workspace'
+import { canAdminProject, canEditTask, createField, cyclesEnabled, member, navigate, propertiesFor, updateTask } from '@/stores/workspace'
 
 const props = defineProps<{ task: Task }>()
 // Project ACL: editor+ edits values; only project admins add properties.
 const canEdit = computed(() => canEditTask(props.task))
+// Saved per-project order (Project settings → Properties); features that are off are skipped by the v-ifs below.
+const properties = computed(() => propertiesFor(props.task.project_id))
 const canAddProperty = computed(() => canAdminProject(props.task.project_id))
 
 const patch = (changes: TaskPatch) => updateTask(props.task.id, changes)
@@ -45,42 +47,44 @@ const creator = () => member(props.task.created_by)
     <div>
       <p class="section-label mb-2">Properties</p>
       <div class="space-y-0.5">
-        <div class="flex h-8 items-center gap-2">
+        <template v-for="entry in properties" :key="entry.key">
+        <div v-if="entry.key === 'status'" class="flex h-8 items-center gap-2">
           <span class="w-[86px] shrink-0 text-xs text-muted-foreground">Status</span>
           <StatusPicker :model-value="task.state_id" :project-id="task.project_id" :status="task.status" :disabled="!canEdit" @update:model-value="patch({ state_id: $event })" />
         </div>
-        <div class="flex h-8 items-center gap-2">
+        <div v-else-if="entry.key === 'priority'" class="flex h-8 items-center gap-2">
           <span class="w-[86px] shrink-0 text-xs text-muted-foreground">Priority</span>
           <PriorityPicker :model-value="task.priority" :disabled="!canEdit" @update:model-value="patch({ priority: $event })" />
         </div>
-        <div class="flex h-8 items-center gap-2">
+        <div v-else-if="entry.key === 'assignee'" class="flex h-8 items-center gap-2">
           <span class="w-[86px] shrink-0 text-xs text-muted-foreground">Assignee</span>
           <AssigneePicker :model-value="task.assignee_id" :project-id="task.project_id" :disabled="!canEdit" @update:model-value="patch({ assignee_id: $event })" />
         </div>
-        <div class="flex min-h-8 items-center gap-2">
+        <div v-else-if="entry.key === 'labels'" class="flex min-h-8 items-center gap-2">
           <span class="w-[86px] shrink-0 text-xs text-muted-foreground">Labels</span>
           <LabelPicker :model-value="task.label_ids" :disabled="!canEdit" @update:model-value="patch({ label_ids: $event })" />
         </div>
-        <div class="flex h-8 items-center gap-2">
+        <div v-else-if="entry.key === 'start_date'" class="flex h-8 items-center gap-2">
           <span class="w-[86px] shrink-0 text-xs text-muted-foreground">Start date</span>
           <DatePicker :model-value="task.start_date" placeholder="Start date" :disabled="!canEdit" @update:model-value="patch({ start_date: $event })" />
         </div>
-        <div class="flex h-8 items-center gap-2">
+        <div v-else-if="entry.key === 'due_date'" class="flex h-8 items-center gap-2">
           <span class="w-[86px] shrink-0 text-xs text-muted-foreground">Due date</span>
           <DatePicker :model-value="task.due_date" placeholder="Due date" :overdue="isOverdue(task)" :disabled="!canEdit" @update:model-value="patch({ due_date: $event })" />
         </div>
-        <div v-if="estimateScale(task.project_id) !== 'off'" class="flex h-8 items-center gap-2">
+        <div v-else-if="entry.key === 'estimate' && estimateScale(task.project_id) !== 'off'" class="flex h-8 items-center gap-2">
           <span class="w-[86px] shrink-0 text-xs text-muted-foreground">Estimate</span>
           <EstimatePicker :model-value="task.estimate" :project-id="task.project_id" :disabled="!canEdit" @update:model-value="patch({ estimate: $event })" />
         </div>
-        <div v-if="cyclesEnabled" class="flex h-8 items-center gap-2">
+        <div v-else-if="entry.key === 'cycle' && cyclesEnabled" class="flex h-8 items-center gap-2">
           <span class="w-[86px] shrink-0 text-xs text-muted-foreground">Cycle</span>
           <CyclePicker :model-value="task.cycle_id" :project-id="task.project_id" :disabled="!canEdit" @update:model-value="patch({ cycle_id: $event })" />
         </div>
-        <div v-for="field in fieldsFor(task.project_id)" :key="field.id" class="flex min-h-8 items-center gap-2">
-          <span class="w-[86px] shrink-0 truncate text-xs text-muted-foreground" :title="field.name">{{ field.name }}</span>
-          <FieldValueEditor :field="field" :model-value="task.fields[String(field.id)]" :disabled="!canEdit" @update:model-value="setField(field.id, $event)" />
+        <div v-else-if="entry.kind === 'field'" class="flex min-h-8 items-center gap-2">
+          <span class="w-[86px] shrink-0 truncate text-xs text-muted-foreground" :title="entry.field.name">{{ entry.field.name }}</span>
+          <FieldValueEditor :field="entry.field" :model-value="task.fields[String(entry.field.id)]" :disabled="!canEdit" @update:model-value="setField(entry.field.id, $event)" />
         </div>
+        </template>
       </div>
 
       <template v-if="canAddProperty">

@@ -20,6 +20,8 @@ export interface Group { id: number; name: string; role: Role; cycles_enabled?: 
 export interface Project {
   id: number; name: string; description: string; color: string; icon: string
   identifier: string; lead_id: number | null; created_at: string
+  /** Saved task-property order (built-in keys and `field:<id>`); null = default order. */
+  property_order?: string[] | null
 }
 export interface ArchivedProject {
   id: number; name: string; description: string; color: string; icon: string; identifier: string

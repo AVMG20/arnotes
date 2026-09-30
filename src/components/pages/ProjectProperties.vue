@@ -1,0 +1,160 @@
+<script setup lang="ts">
+import { confirmDialog } from '@/lib/confirm'
+import { computed, nextTick, reactive } from 'vue'
+import {
+  CalendarClock, CalendarDays, CircleDot, ChevronDown, ChevronUp, Flag, GripVertical, Hash, IterationCw, Link2 as LinkIcon, ListChecks, Lock, Plus, SquareCheck, Tag, Trash2, Triangle, Type, UserRound,
+} from '@lucide/vue'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import WorkspaceSelect from '@/components/WorkspaceSelect.vue'
+import { useKeyReorder } from '@/components/views/dragReorder'
+import { moveKey } from '@/lib/propertyOrder'
+import type { Field, FieldKind } from '@/lib/types'
+import { FIELD_KINDS, PALETTE } from '@/lib/meta'
+import { createField, cyclesEnabled, deleteField, propertiesFor, setPropertyOrder, updateField } from '@/stores/workspace'
+
+/**
+ * Project settings → Properties: the built-in task properties and the project's custom fields in one
+ * list. Drag the grip (or Alt+↑/↓ on it, or the arrow buttons) to change the order used by the task
+ * panel and the Table view. Saves immediately; only project admins can reorder.
+ */
+const props = defineProps<{ projectId: number; disabled?: boolean }>()
+
+const KIND_ICON: Record<FieldKind, typeof Type> = {
+  text: Type, number: Hash, select: CircleDot, multi_select: ListChecks, date: CalendarDays, checkbox: SquareCheck, url: LinkIcon, person: UserRound,
+}
+const BUILTIN_ICON: Record<string, typeof Type> = {
+  status: CircleDot, priority: Flag, assignee: UserRound, labels: Tag, start_date: CalendarDays, due_date: CalendarClock, estimate: Triangle, cycle: IterationCw,
+}
+
+const entries = computed(() => propertiesFor(props.projectId).filter(e => e.key !== 'cycle' || cyclesEnabled.value))
+const keys = computed(() => entries.value.map(e => e.key))
+
+// ---------- ordering ----------
+const save = (order: string[]) => setPropertyOrder(props.projectId, order)
+const { dragKey, onDragStart, onDragOver, onDrop, end, dropAbove, dropBelow } = useKeyReorder(() => keys.value, save, () => !props.disabled)
+/** Keyboard / button move; focus follows the row (re-ordering re-inserts its DOM node). */
+async function move(key: string, dir: -1 | 1, focus: 'grip' | 'up' | 'down') {
+  const next = moveKey(keys.value, key, dir)
+  if (next === keys.value) return
+  void save(next)
+  await nextTick()
+  document.querySelector<HTMLElement>(`[data-prop="${CSS.escape(key)}"] [data-focus="${focus}"]`)?.focus()
+}
+function onGripKey(e: KeyboardEvent, key: string) {
+  if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return
+  e.preventDefault()
+  void move(key, e.key === 'ArrowUp' ? -1 : 1, 'grip')
+}
+
+// ---------- add / edit custom properties ----------
+const draft = reactive({ name: '', kind: 'text' as FieldKind })
+async function addProperty() {
+  if (!draft.name.trim()) return
+  const options = draft.kind === 'select' || draft.kind === 'multi_select'
+    ? [{ id: crypto.randomUUID(), label: 'Option 1', color: PALETTE[0] }, { id: crypto.randomUUID(), label: 'Option 2', color: PALETTE[1] }]
+    : undefined
+  const created = await createField(props.projectId, { name: draft.name.trim(), kind: draft.kind, options })
+  if (created) { draft.name = ''; draft.kind = 'text' }
+}
+
+function renameField(field: Field, value: string) {
+  const name = value.trim()
+  if (name && name !== field.name) updateField(field.id, { name })
+}
+function removeField(field: Field) {
+  void confirmDialog({ title: `Delete property "${field.name}"?`, description: 'This removes its value from every task. This cannot be undone.', confirmLabel: 'Delete property' }).then(ok => { if (ok) void deleteField(field.id) })
+}
+
+function addOption(field: Field) {
+  const options = [...field.options, { id: crypto.randomUUID(), label: `Option ${field.options.length + 1}`, color: PALETTE[field.options.length % PALETTE.length] }]
+  updateField(field.id, { name: field.name, options })
+}
+function renameOption(field: Field, id: string, value: string) {
+  const label = value.trim()
+  if (!label) return
+  updateField(field.id, { name: field.name, options: field.options.map(o => (o.id === id ? { ...o, label } : o)) })
+}
+function recolorOption(field: Field, id: string, color: string) {
+  updateField(field.id, { name: field.name, options: field.options.map(o => (o.id === id ? { ...o, color } : o)) })
+}
+function removeOption(field: Field, id: string) {
+  updateField(field.id, { name: field.name, options: field.options.filter(o => o.id !== id) })
+}
+</script>
+
+<template>
+  <fieldset :disabled="disabled" class="min-w-0 space-y-4">
+    <div class="divide-y rounded-lg border">
+      <div v-for="(entry, i) in entries" :key="entry.key" :data-prop="entry.key" data-reorder-row
+        class="flex min-h-11 items-center gap-2 px-3 py-2" :class="[dragKey === entry.key && 'opacity-40', dropAbove(entry.key) && '!border-t-2 !border-t-primary', dropBelow(entry.key) && '!border-b-2 !border-b-primary']"
+        @dragover="onDragOver($event, entry.key)" @drop.prevent="onDrop">
+        <button type="button" data-focus="grip" class="-ml-1.5 grid size-6 shrink-0 place-items-center rounded text-faint hover:bg-accent hover:text-foreground disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent"
+          :class="!disabled && 'cursor-grab active:cursor-grabbing'" :draggable="!disabled" :disabled="disabled"
+          :title="disabled ? undefined : 'Drag to reorder (or Alt+↑ / Alt+↓)'" :aria-label="`Reorder ${entry.label}`"
+          @dragstart="onDragStart($event, entry.key)" @dragend="end" @keydown="onGripKey($event, entry.key)">
+          <GripVertical class="size-3.5" />
+        </button>
+
+        <template v-if="entry.kind === 'field'">
+          <component :is="KIND_ICON[entry.field.kind]" class="size-3.5 shrink-0 text-faint" />
+          <input :value="entry.field.name" class="h-7 min-w-0 flex-1 rounded bg-transparent px-1 text-[13px] outline-none focus:bg-accent"
+            @keydown.enter.prevent="($event.target as HTMLInputElement).blur()" @blur="renameField(entry.field, ($event.target as HTMLInputElement).value)" />
+          <span class="shrink-0 text-[11px] text-faint">{{ FIELD_KINDS.find(k => k.id === entry.field.kind)?.label }}</span>
+
+          <Popover v-if="entry.field.kind === 'select' || entry.field.kind === 'multi_select'">
+            <PopoverTrigger as-child>
+              <button type="button" class="chip chip-ghost h-6 shrink-0 text-xs">Options</button>
+            </PopoverTrigger>
+            <PopoverContent align="end" class="w-64 space-y-1.5 p-2 shadow-pop">
+              <div v-for="opt in entry.field.options" :key="opt.id" class="flex items-center gap-1.5">
+                <Popover>
+                  <PopoverTrigger as-child><button type="button" class="size-3 shrink-0 rounded-full" :style="{ background: opt.color }" /></PopoverTrigger>
+                  <PopoverContent align="start" class="w-40 p-1.5 shadow-pop">
+                    <div class="grid grid-cols-6 gap-1">
+                      <button v-for="c in PALETTE" :key="c" type="button" class="size-4 rounded-full" :style="{ background: c }" @click="recolorOption(entry.field, opt.id, c)" />
+                    </div>
+                  </PopoverContent>
+                </Popover>
+                <input :value="opt.label" class="h-6 min-w-0 flex-1 rounded bg-transparent px-1 text-xs outline-none focus:bg-accent"
+                  @keydown.enter.prevent="($event.target as HTMLInputElement).blur()" @blur="renameOption(entry.field, opt.id, ($event.target as HTMLInputElement).value)" />
+                <button type="button" class="grid size-5 shrink-0 place-items-center rounded text-faint hover:text-destructive" @click="removeOption(entry.field, opt.id)">
+                  <Trash2 class="size-3" />
+                </button>
+              </div>
+              <button type="button" class="menu-item h-7 text-xs text-muted-foreground" @click="addOption(entry.field)"><Plus class="size-3.5" /> Add option</button>
+            </PopoverContent>
+          </Popover>
+        </template>
+        <template v-else>
+          <component :is="BUILTIN_ICON[entry.key]" class="size-3.5 shrink-0 text-faint" />
+          <span class="min-w-0 flex-1 truncate px-1 text-[13px]">{{ entry.label }}</span>
+          <span class="inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-px text-[10px] font-medium text-muted-foreground" title="Built-in properties can be reordered but not renamed or deleted">
+            <Lock class="size-2.5" /> Built-in
+          </span>
+        </template>
+
+        <div class="flex shrink-0 items-center">
+          <button type="button" data-focus="up" class="grid size-6 place-items-center rounded text-faint hover:bg-accent hover:text-foreground disabled:opacity-30" :disabled="i === 0" :aria-label="`Move ${entry.label} up`" @click="move(entry.key, -1, 'up')"><ChevronUp class="size-3.5" /></button>
+          <button type="button" data-focus="down" class="grid size-6 place-items-center rounded text-faint hover:bg-accent hover:text-foreground disabled:opacity-30" :disabled="i === entries.length - 1" :aria-label="`Move ${entry.label} down`" @click="move(entry.key, 1, 'down')"><ChevronDown class="size-3.5" /></button>
+        </div>
+        <button v-if="entry.kind === 'field'" type="button" class="grid size-6 shrink-0 place-items-center rounded text-faint hover:bg-accent hover:text-destructive" title="Delete property" @click="removeField(entry.field)"><Trash2 class="size-3.5" /></button>
+        <span v-else class="size-6 shrink-0" />
+      </div>
+    </div>
+
+    <div v-if="!disabled" class="flex items-end gap-2 rounded-lg border border-dashed p-2.5">
+      <div class="flex-1 space-y-1.5">
+        <Label class="text-xs text-muted-foreground">Property name</Label>
+        <Input v-model="draft.name" maxlength="40" placeholder="e.g. Sprint, Effort, Client" @keydown.enter.prevent="addProperty" />
+      </div>
+      <div class="w-40 space-y-1.5">
+        <Label class="text-xs text-muted-foreground">Type</Label>
+        <WorkspaceSelect v-model="draft.kind" label="Type" :options="FIELD_KINDS.map(k => ({ value: k.id, label: k.label }))" />
+      </div>
+      <Button size="sm" :disabled="!draft.name.trim()" @click="addProperty">Add property</Button>
+    </div>
+  </fieldset>
+</template>

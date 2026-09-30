@@ -15,14 +15,14 @@ import CyclePicker from '@/components/props/CyclePicker.vue'
 import { estimateScale } from '@/stores/cycles'
 import { isClosed, isOverdue, taskKey } from '@/lib/meta'
 import type { Field, FieldValue } from '@/lib/types'
-import { activeProject, canAdminProject, canEdit, createTask, cyclesEnabled, data, fieldsFor, newTask, peekTaskId, updateTask, viewTasks } from '@/stores/workspace'
+import { activeProject, canAdminProject, canEdit, createTask, cyclesEnabled, data, fieldsFor, newTask, peekTaskId, propertiesFor, updateTask, viewTasks } from '@/stores/workspace'
 import AddFieldPopover from './AddFieldPopover.vue'
 import FieldHeaderMenu from './FieldHeaderMenu.vue'
 import BulkActionBar from './BulkActionBar.vue'
 import { handleSelectClick, isSelected, selectAllVisible, selectedIds, useSelectAllShortcut } from './selection'
 import {
   BUILTIN_COLUMNS, FIELD_DEFAULT_WIDTH, FIELD_MIN_WIDTH, TITLE_COLUMN,
-  fieldKey, loadColumnPrefs, saveColumnPrefs, sortTasks, type SortState,
+  loadColumnPrefs, saveColumnPrefs, sortTasks, type SortState,
 } from './tableColumns'
 
 const fields = computed(() => (activeProject.value ? fieldsFor(activeProject.value.id) : []))
@@ -45,10 +45,10 @@ function toggleColumnVisible(key: string) {
   hidden.value = next
   persistPrefs()
 }
+// Column order = the project's property order (Project settings → Properties); the title column stays first.
 // Estimate column only while the project uses estimates (stores/cycles.ts).
-const builtinColumns = computed(() => BUILTIN_COLUMNS.filter(c => c.key !== 'cycle' || cyclesEnabled.value))
-const visibleBuiltins = computed(() => builtinColumns.value.filter(c => !hidden.value.has(c.key) && (c.key !== 'estimate' || estimateScale(activeProject.value?.id) !== 'off')))
-const visibleFields = computed(() => fields.value.filter(f => !hidden.value.has(fieldKey(f))))
+const propertyEntries = computed(() => propertiesFor(activeProject.value?.id).filter(e => e.key !== 'cycle' || cyclesEnabled.value))
+const visibleColumns = computed(() => propertyEntries.value.filter(e => !hidden.value.has(e.key) && (e.key !== 'estimate' || estimateScale(activeProject.value?.id) !== 'off')))
 
 function minWidthOf(key: string) {
   return key === 'title' ? TITLE_COLUMN.minWidth : (BUILTIN_COLUMNS.find(c => c.key === key)?.minWidth ?? FIELD_MIN_WIDTH)
@@ -131,8 +131,7 @@ function submitAdd() {
         <colgroup>
           <col v-if="canEdit" style="width: 32px" />
           <col :style="{ width: widthOf('title') + 'px' }" />
-          <col v-for="c in visibleBuiltins" :key="c.key" :style="{ width: widthOf(c.key) + 'px' }" />
-          <col v-for="f in visibleFields" :key="f.id" :style="{ width: widthOf(fieldKey(f)) + 'px' }" />
+          <col v-for="c in visibleColumns" :key="c.key" :style="{ width: widthOf(c.key) + 'px' }" />
           <col style="width: 40px" />
           <col style="width: 40px" />
         </colgroup>
@@ -151,23 +150,20 @@ function submitAdd() {
               </button>
               <div class="absolute inset-y-0 right-0 w-1.5 cursor-col-resize hover:bg-primary/40 active:bg-primary/60" @mousedown="startResize($event, 'title')" />
             </th>
-            <th v-for="c in visibleBuiltins" :key="c.key" class="sticky top-0 z-20 border-b border-r bg-background p-0">
-              <button type="button" class="flex h-full w-full items-center gap-1 px-3 text-left text-xs font-medium text-muted-foreground hover:text-foreground" @click="toggleSort(c.key)">
+            <th v-for="c in visibleColumns" :key="c.key" class="sticky top-0 z-20 border-b border-r bg-background p-0">
+              <div v-if="c.kind === 'field'" class="flex h-full items-center">
+                <div class="min-w-0 flex-1"><FieldHeaderMenu :field="c.field" /></div>
+                <button type="button" class="grid h-full w-6 shrink-0 place-items-center text-faint hover:text-foreground" :title="fieldSortLabel(c.field)" @click.stop="toggleSort(c.key)">
+                  <ChevronUp v-if="sort.key === c.key && sort.dir === 'asc'" class="size-3" />
+                  <ChevronDown v-else-if="sort.key === c.key && sort.dir === 'desc'" class="size-3" />
+                </button>
+              </div>
+              <button v-else type="button" class="flex h-full w-full items-center gap-1 px-3 text-left text-xs font-medium text-muted-foreground hover:text-foreground" @click="toggleSort(c.key)">
                 <span class="flex-1 truncate">{{ c.label }}</span>
                 <ChevronUp v-if="sort.key === c.key && sort.dir === 'asc'" class="size-3 shrink-0" />
                 <ChevronDown v-else-if="sort.key === c.key && sort.dir === 'desc'" class="size-3 shrink-0" />
               </button>
               <div class="absolute inset-y-0 right-0 w-1.5 cursor-col-resize hover:bg-primary/40 active:bg-primary/60" @mousedown="startResize($event, c.key)" />
-            </th>
-            <th v-for="f in visibleFields" :key="f.id" class="sticky top-0 z-20 border-b border-r bg-background p-0">
-              <div class="flex h-full items-center">
-                <div class="min-w-0 flex-1"><FieldHeaderMenu :field="f" /></div>
-                <button type="button" class="grid h-full w-6 shrink-0 place-items-center text-faint hover:text-foreground" :title="fieldSortLabel(f)" @click.stop="toggleSort(fieldKey(f))">
-                  <ChevronUp v-if="sort.key === fieldKey(f) && sort.dir === 'asc'" class="size-3" />
-                  <ChevronDown v-else-if="sort.key === fieldKey(f) && sort.dir === 'desc'" class="size-3" />
-                </button>
-              </div>
-              <div class="absolute inset-y-0 right-0 w-1.5 cursor-col-resize hover:bg-primary/40 active:bg-primary/60" @mousedown="startResize($event, fieldKey(f))" />
             </th>
             <th class="sticky top-0 z-20 border-b bg-background p-0">
               <AddFieldPopover v-if="activeProject && canAdminProject(activeProject.id)" :project-id="activeProject.id" />
@@ -181,17 +177,10 @@ function submitAdd() {
                 </PopoverTrigger>
                 <PopoverContent align="end" class="w-56 p-1.5 shadow-pop">
                   <p class="section-label px-1.5 pb-1 pt-0.5">Show columns</p>
-                  <label v-for="c in builtinColumns" :key="c.key" class="menu-item cursor-pointer justify-between">
+                  <label v-for="c in propertyEntries" :key="c.key" class="menu-item cursor-pointer justify-between">
                     <span class="truncate">{{ c.label }}</span>
                     <Checkbox :model-value="!hidden.has(c.key)" @update:model-value="toggleColumnVisible(c.key)" />
                   </label>
-                  <template v-if="fields.length">
-                    <div class="my-1 border-t" />
-                    <label v-for="f in fields" :key="f.id" class="menu-item cursor-pointer justify-between">
-                      <span class="truncate">{{ f.name }}</span>
-                      <Checkbox :model-value="!hidden.has(fieldKey(f))" @update:model-value="toggleColumnVisible(fieldKey(f))" />
-                    </label>
-                  </template>
                 </PopoverContent>
               </Popover>
             </th>
@@ -214,8 +203,9 @@ function submitAdd() {
                 <span class="truncate" :class="isClosed(t.status) && 'text-muted-foreground line-through decoration-faint'">{{ t.title }}</span>
               </div>
             </td>
-            <td v-for="c in visibleBuiltins" :key="c.key" class="border-b border-r p-0">
-              <div class="flex h-9 items-center gap-1 overflow-hidden px-2">
+            <td v-for="c in visibleColumns" :key="c.key" class="border-b border-r p-0">
+              <FieldValueEditor v-if="c.kind === 'field'" :field="c.field" :model-value="t.fields[String(c.field.id)]" variant="cell" :disabled="!canEdit" @update:model-value="v => setField(t.id, c.field.id, v)" />
+              <div v-else class="flex h-9 items-center gap-1 overflow-hidden px-2">
                 <StatusPicker v-if="c.key === 'status'" :model-value="t.state_id" :project-id="t.project_id" :status="t.status" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { state_id: v })" />
                 <PriorityPicker v-else-if="c.key === 'priority'" :model-value="t.priority" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { priority: v })" />
                 <AssigneePicker v-else-if="c.key === 'assignee'" :model-value="t.assignee_id" :project-id="t.project_id" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { assignee_id: v })" />
@@ -225,9 +215,6 @@ function submitAdd() {
                 <EstimatePicker v-else-if="c.key === 'estimate'" :model-value="t.estimate" :project-id="t.project_id" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { estimate: v })" />
                 <CyclePicker v-else-if="c.key === 'cycle'" :model-value="t.cycle_id" :project-id="t.project_id" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { cycle_id: v })" />
               </div>
-            </td>
-            <td v-for="f in visibleFields" :key="f.id" class="border-b border-r p-0">
-              <FieldValueEditor :field="f" :model-value="t.fields[String(f.id)]" variant="cell" :disabled="!canEdit" @update:model-value="v => setField(t.id, f.id, v)" />
             </td>
             <td class="border-b" />
             <td class="border-b" />
@@ -242,7 +229,7 @@ function submitAdd() {
                 + New task
               </button>
             </td>
-            <td :colspan="visibleBuiltins.length + visibleFields.length + 2" />
+            <td :colspan="visibleColumns.length + 2" />
           </tr>
         </tbody>
       </table>

@@ -2,6 +2,7 @@ import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { ApiError, del, get, patch, post, put } from '@/lib/api'
 import { isClosed, statusOfCategory } from '@/lib/meta'
+import { orderedProperties } from '@/lib/propertyOrder'
 import { connectRealtime, disconnectRealtime } from '@/stores/realtime'
 import type {
   ArchivedProject, Field, FieldKind, FieldOption, Filters, GroupBy, Group, Label, Member, Project, ProjectMember, ProjectRole, Route,
@@ -457,6 +458,17 @@ export async function updateField(id: number, input: { name: string; options?: F
 }
 export async function deleteField(id: number) {
   try { await del(`/fields/${id}`); await refresh() } catch (e) { fail(e) }
+}
+
+// ---------- property order (server property_order.rs) ----------
+/** Built-in + custom properties of a project in its saved display order (lib/propertyOrder.ts). */
+export const propertiesFor = (projectId: number | null | undefined) => orderedProperties(projectById.value.get(projectId ?? -1), fieldsFor(projectId))
+/** Saves the full order (project admin): optimistic, rolled back with a toast on failure. */
+export async function setPropertyOrder(projectId: number, order: string[]) {
+  const before = projectById.value.get(projectId)?.property_order ?? null
+  const apply = (property_order: string[] | null) => { data.value = { ...data.value, projects: data.value.projects.map(p => (p.id === projectId ? { ...p, property_order } : p)) } }
+  apply(order)
+  try { await put(`/projects/${projectId}/property-order`, { order }) } catch (e) { apply(before); fail(e) }
 }
 
 // ---------- labels ----------
