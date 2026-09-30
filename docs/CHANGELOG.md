@@ -27,6 +27,7 @@ Format: `- [area] what changed — why (file refs)`.
 - [security] Upstream AI provider error text (may name the account, credits, billing) is no longer forwarded to members; it stays in the server log. — `ai.rs`
 - [ops] Startup warning when `ARNOTES_ADMIN_EMAILS` is unset, sign-up is open and no account exists yet (the first registrant becomes instance admin with database download/restore). — `system.rs::warn_if_admin_unclaimed`, `DEPLOY.md`
 - [test] `integration_tests/security_audit_tests.rs` covers each item above.
+- [perf] Four per-request queries scanned instance-wide tables (verified with `EXPLAIN QUERY PLAN`): the snapshot's `fields` and `labels` reads, the member's group list (`group_members` by member) and login by `lower(email)`. Indexes `idx_fields_project(project_id,position)`, `idx_labels_group`, `idx_group_members_member` and the expression index `idx_members_email_lower` make them index seeks; every other hot query (tasks, labels/field values/attachments per group, states, cycles, members, sessions, inbox, activity) was already indexed. — `db.rs`
 - [decision] Kept as is (reviewed, intentional): Clients may comment/react (viewer+) and read task status notes (`POST /tasks/{id}/updates`); public sign-up stays on by default (DEPLOY.md's checklist says when to turn it off); `project_archived/restored/access_changed/deleted` are group-wide events carrying ids only.
 
 ### 2026-09-30 — Due reminders arrive live; legacy delete test
