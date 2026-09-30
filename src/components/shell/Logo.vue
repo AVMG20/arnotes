@@ -3,10 +3,11 @@ withDefaults(defineProps<{ size?: number }>(), { size: 22 })
 </script>
 
 <template>
-  <!-- Arnotes mark: orange (accent) tile, white "peak" (an A without its bar) with a dot. Same drawing as the favicon in index.html. -->
+  <!-- Arnotes mark: orange (accent) hexagon, white A + slash (an A and a V side by side, slightly apart;
+       reads as the N of notes too). Same drawing as the favicon in index.html. -->
   <svg :width="size" :height="size" viewBox="0 0 24 24" aria-hidden="true" class="shrink-0">
-    <rect width="24" height="24" rx="6" fill="var(--primary)" />
-    <path d="M6.5 17.5 12 6.5l5.5 11" fill="none" stroke="#fff" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
-    <circle cx="12" cy="15" r="1.7" fill="#fff" />
+    <path d="M12 1.8 20.8 6.9v10.2L12 22.2 3.2 17.1V6.9z" fill="var(--primary)" stroke="var(--primary)" stroke-width="1.4" stroke-linejoin="round" />
+    <path d="M5.9 15.8 8.4 8.2l4.2 7.6" fill="none" stroke="#fff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M15.6 15.8l2.5-7.6" fill="none" stroke="#fff" stroke-width="2.1" stroke-linecap="round" />
   </svg>
 </template>

@@ -29,7 +29,7 @@ Format: `- [area] what changed — why (file refs)`.
 - [test] Vitest: `lib/inboxGroups.test.ts`, `lib/homeFilters.test.ts`, `lib/recentTasks.test.ts`, `lib/taskBuckets.test.ts` (soonDays).
 
 ### 2026-09-30 — New Arnotes mark and favicon
-- [brand] The Folio "F." glyph is replaced by the Arnotes mark: the orange accent tile with a white "peak" (an A without its bar) and a dot. Same drawing in `Logo.vue` (sign-in, onboarding, landing; tile = `--primary`) and the inline SVG favicon in `index.html` (`#ff5a1f`). A green variant and other shapes (fold, ring, arc) are sketched in the design canvas. — `Logo.vue`, `index.html`
+- [brand] The Folio "F." glyph is replaced by the Arnotes mark: an orange hexagon with a white A and a slash beside it, slightly apart (an A and a V, after the owner's personal A+V hexagon icon; it also reads as the N of notes). Same drawing in `Logo.vue` (sign-in, onboarding, landing; fill = `--primary`) and the inline SVG favicon in `index.html` (`#ff5a1f`). Other options that were considered (peak, fold, ring, arc, hex outline) are in the design canvas. — `Logo.vue`, `index.html`
 - [ux] Favicon unread badge is a small blue dot (`#3b82f6`, the complement of the orange tile; an orange dot vanished on it) cut out of the icon with a transparent ring, instead of a white-ringed digit (unreadable at 16px). The count stays in the tab title. — `lib/unreadBadge.ts` (+ test)
 
 ### 2026-09-30 — Audit fixes for today's features; list checkbox, task title
