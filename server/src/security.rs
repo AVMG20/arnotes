@@ -11,7 +11,7 @@
 //   FOLIO_ALLOW_SIGNUP  = 1 | 0     public registration (default 1). With 0, registering needs a
 //                                   valid invite token.
 use axum::{
-    extract::{ConnectInfo, Request},
+    extract::{ConnectInfo, Request, State},
     http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -289,6 +289,41 @@ pub fn check_register_rate(ip: IpAddr) -> Result<(), ApiError> {
     limiter().hit(&format!("register-ip:{ip}"), 5.0, 1.0 / 300.0).map_err(too_many)
 }
 
+/// Writes (every non-GET `/api` request of a signed-in member): 120 burst, refilled at 2/s
+/// (= 120 per minute sustained) per member and database. Generous for humans and the UI's
+/// optimistic edits/bulk actions, still a hard ceiling for scripts and stolen sessions.
+const WRITE_BURST: f64 = 120.0;
+const WRITE_PER_SEC: f64 = 2.0;
+/// Password changes: 5 burst, then 1 per minute per member (guessing the current password).
+const PASSWORD_BURST: f64 = 5.0;
+const PASSWORD_PER_SEC: f64 = 1.0 / 60.0;
+
+pub fn too_many_requests(retry_after: u64) -> Response {
+    let mut res = ApiError(StatusCode::TOO_MANY_REQUESTS, format!("Too many requests. Try again in {retry_after} seconds.")).into_response();
+    if let Ok(v) = HeaderValue::from_str(&retry_after.to_string()) { res.headers_mut().insert(header::RETRY_AFTER, v); }
+    res
+}
+
+/// `/api` middleware (after `api_guard`): per-member write rate limit → 429 `{error}` with
+/// `Retry-After`. Reads, websocket upgrades and unauthenticated requests (login/register have
+/// their own limits; everything else is a 401) are not counted. The key includes the database
+/// path so several instances in one process (tests) never share buckets.
+pub async fn write_rate_limit(State(state): State<crate::AppState>, req: Request, next: Next) -> Response {
+    if !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+        if let Ok(session) = crate::session_info(&state, req.headers()) {
+            let key = format!("write:{}:{}", state.db.path().display(), session.member_id);
+            if let Err(retry) = limiter().hit(&key, WRITE_BURST, WRITE_PER_SEC) { return too_many_requests(retry); }
+        }
+    }
+    next.run(req).await
+}
+
+/// `PUT /me/password`, on top of the generic write limit.
+pub fn check_password_change_rate(db: &crate::Db, member_id: i64) -> Result<(), ApiError> {
+    limiter().hit(&format!("password:{}:{member_id}", db.path().display()), PASSWORD_BURST, PASSWORD_PER_SEC)
+        .map_err(|s| ApiError(StatusCode::TOO_MANY_REQUESTS, format!("Too many password attempts. Try again in {s} seconds.")))
+}
+
 /// Unauthenticated invite lookups: 30 burst / 1 per 2 s per IP.
 pub fn check_invite_rate(ip: IpAddr) -> Result<(), ApiError> {
     limiter().hit(&format!("invite-ip:{ip}"), 30.0, 0.5).map_err(too_many)
@@ -300,9 +335,10 @@ pub fn spawn_housekeeping(db: crate::Db) {
         let mut tick = tokio::time::interval(Duration::from_secs(3600));
         loop {
             tick.tick().await;
-            if let Ok(conn) = crate::lock(&db) {
-                if let Err(e) = purge_expired_sessions(&conn) { tracing::error!(error = %e, "session purge failed"); }
-            }
+            let db = db.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Err(e) = purge_expired_sessions(&db.writer()) { tracing::error!(error = %e, "session purge failed"); }
+            }).await;
             limiter().purge();
         }
     });

@@ -9,7 +9,7 @@ use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::collections::HashSet;
 
-use crate::{access::{self, ProjectRole}, active_group, lock, tasks::Task, ApiResult, AppState};
+use crate::{access::{self, ProjectRole}, active_group, tasks::Task, ApiResult, AppState};
 
 pub fn init_schema(db: &Connection) -> rusqlite::Result<()> {
     let existed: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_watchers')", [], |r| r.get(0))?;
@@ -79,28 +79,31 @@ pub struct WatchersOutput { member_ids: Vec<i64> }
 /// `GET /tasks/{id}/watchers` → `{member_ids}` (project viewer+)
 pub async fn list(State(state): State<AppState>, headers: HeaderMap, Path(task_id): Path<i64>) -> ApiResult<WatchersOutput> {
     let (member, group_id, role) = active_group(&state, &headers)?;
-    let db = lock(&state.db)?;
-    access::require_task(&db, member.id, group_id, &role, task_id, ProjectRole::Viewer)?;
-    Ok(Json(WatchersOutput { member_ids: watcher_ids(&db, task_id)? }))
+    state.read(move |db| {
+        access::require_task(db, member.id, group_id, &role, task_id, ProjectRole::Viewer)?;
+        Ok(Json(WatchersOutput { member_ids: watcher_ids(db, task_id)? }))
+    }).await
 }
 
 /// Yourself: project viewer+. Someone else: project editor+, and they need project access.
-fn change(state: &AppState, headers: &HeaderMap, task_id: i64, target: i64, subscribed: bool) -> ApiResult<WatchersOutput> {
+async fn change(state: &AppState, headers: &HeaderMap, task_id: i64, target: i64, subscribed: bool) -> ApiResult<WatchersOutput> {
     let (member, group_id, role) = active_group(state, headers)?;
-    let db = lock(&state.db)?;
-    let min = if target == member.id { ProjectRole::Viewer } else { ProjectRole::Editor };
-    let (task, _) = access::require_task(&db, member.id, group_id, &role, task_id, min)?;
-    if target != member.id && subscribed { access::require_member_access(&db, target, group_id, task.project_id)?; }
-    if set(&db, task_id, target, subscribed)? { emit(state, &db, group_id, &task, member.id); }
-    Ok(Json(WatchersOutput { member_ids: watcher_ids(&db, task_id)? }))
+    let state = state.clone();
+    state.clone().write_tx(move |db| {
+        let min = if target == member.id { ProjectRole::Viewer } else { ProjectRole::Editor };
+        let (task, _) = access::require_task(db, member.id, group_id, &role, task_id, min)?;
+        if target != member.id && subscribed { access::require_member_access(db, target, group_id, task.project_id)?; }
+        if set(db, task_id, target, subscribed)? { emit(&state, db, group_id, &task, member.id); }
+        Ok(Json(WatchersOutput { member_ids: watcher_ids(db, task_id)? }))
+    }).await
 }
 
 /// `PUT /tasks/{id}/watchers/{member_id}` — subscribe.
 pub async fn watch(State(state): State<AppState>, headers: HeaderMap, Path((task_id, member_id)): Path<(i64, i64)>) -> ApiResult<WatchersOutput> {
-    change(&state, &headers, task_id, member_id, true)
+    change(&state, &headers, task_id, member_id, true).await
 }
 /// `DELETE /tasks/{id}/watchers/{member_id}` — unsubscribe (remembered: no auto re-subscribe
 /// until a new involvement).
 pub async fn unwatch(State(state): State<AppState>, headers: HeaderMap, Path((task_id, member_id)): Path<(i64, i64)>) -> ApiResult<WatchersOutput> {
-    change(&state, &headers, task_id, member_id, false)
+    change(&state, &headers, task_id, member_id, false).await
 }

@@ -21,6 +21,10 @@ export interface Project {
   id: number; name: string; description: string; color: string; icon: string
   identifier: string; lead_id: number | null; created_at: string
 }
+export interface ArchivedProject {
+  id: number; name: string; description: string; color: string; icon: string; identifier: string
+  archived_at: string; archived_by: number | null; task_count: number
+}
 export interface Label { id: number; name: string; color: string }
 export interface FieldOption { id: string; label: string; color: string }
 export interface Field { id: number; project_id: number; name: string; kind: FieldKind; options: FieldOption[]; position: number }

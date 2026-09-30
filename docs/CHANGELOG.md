@@ -15,6 +15,39 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-09-30 — Backend hardening + project archive
+- [perf] **No handler uses `lock(&state.db)` any more.** Converted to `state.read/write/write_tx`: `trash.rs`
+  (soft_delete/restore/purge in one transaction each, list on a reader; events are emitted *after* the commit),
+  `views.rs`, `watchers.rs` (list on a reader, watch/unwatch in a transaction), `profile.rs`, `inbox::bulk`,
+  attachment upload (rename + INSERTs run on the writer; the `Staged` file guard moves into the closure and is
+  disarmed right after the commit, so a client disconnect can no longer delete committed files) and delete,
+  logout, and the background jobs (status expiry, trash purge, attachment sweeper, session housekeeping → run in
+  `spawn_blocking`). `PUT /me` is now atomic (`write_tx`; before, a validation error could leave earlier fields
+  saved). `PUT /me/password` runs argon2 verify + hash on a blocking thread and no longer holds the DB writer
+  while hashing. `main::lock` stays (`#[allow(dead_code)]`, deprecated) so parallel branches still compile.
+- [security] **Write rate limit** (`security::write_rate_limit`, layered after `api_guard`): all non-GET `/api`
+  requests of a signed-in member share one bucket — 120 burst, 2/s refill — keyed by member id + database path
+  (tests run many instances in one process). `429 {"error":"Too many requests. Try again in N seconds."}` +
+  `Retry-After`. Reads, websocket upgrades and unauthenticated requests are not counted. `PUT /me/password`:
+  5 attempts burst, then 1/min per member (`security::check_password_change_rate`). Roadmap backlog item done.
+- [feature] **Archive projects** (`server/src/archive.rs`, roadmap §2): `projects.archived_at/archived_by`;
+  `POST /projects/{id}/archive`, `POST /projects/{id}/restore`, `GET /projects/archived` (project admins;
+  workspace Admins see all), `DELETE /projects/{id}` also deletes archived projects. Archived = invisible:
+  `access::project_role` / `accessible_project_ids` skip them (snapshot, inbox, websocket filter, all project and
+  task endpoints → 404; due-soon generation skips them); `access::project_role_any` / `require_project_any` are the
+  only archive-aware lookups. Realtime: group-wide `project_archived` / `project_restored` (ids only, sockets
+  re-authorize) → clients refetch. Identifiers stay reserved while archived.
+- [frontend] Project settings → General: "Archive project" next to "Delete project" (confirm dialog, then an
+  Undo toast). Workspace settings → "Archived projects" (workspace Admin): icon, name, task count, archived
+  time, Restore and Delete permanently (confirm). Store: `archivedProjects`, `loadArchivedProjects`,
+  `archiveProject`, `restoreProject`, `refreshArchivedIfLoaded` (workspace.ts); `stores/realtime.ts` handles
+  `project_archived|restored|deleted` (leaves the project's route with a toast when someone else removed it,
+  refetches the snapshot and the archived list).
+- [test] `integration_tests.rs`: write limit 429 (+ `Retry-After`, reads and other members unaffected), password
+  limit, password change still keeps the current session, archive/restore visibility for admin and members,
+  archive permission matrix (viewer/editor/Client 403, outsider 404, project admin allowed), permanent delete
+  of an archived project, realtime events, group isolation.
+
 ### 2026-09-29 — Demo instance: single `FOLIO_DEMO` flag, wipe-and-reseed on every start
 - [feature] Replaced the old `FOLIO_SEED_DEMO`/`FOLIO_DEMO_RESET`/`FOLIO_DEMO_PASSWORD` combo (and
   the half-built `POST /auth/demo` + demo-account edit protections) with one flag: `FOLIO_DEMO=1`.
@@ -34,7 +67,7 @@ Format: `- [area] what changed — why (file refs)`.
   `security.rs`, `AuthScreen.vue`, `Dockerfile`, `docker-compose*.yml`, `DEPLOY.md`, `API.md`
 
 ### 2026-09-29 — Production & operations: DB pool, logging, graceful shutdown, backups, tests, CI
-- [perf] **DB access model** (`server/src/pool.rs`): `state.db` = one **writer** connection (mutex) + an r2d2 pool of **read-only** connections (`PRAGMA query_only`; WAL readers never wait for the writer). `AppState::read(|db| ..)`, `write(|db| ..)` and `write_tx(|db| ..)` (one `BEGIN IMMEDIATE` transaction, rollback on Err) run the closure on tokio's blocking pool. **Use these in all new handler code**; `lock(&state.db)` is legacy (sync writer guard). Pattern: `state.clone().write(move |db| { ...; state.emit(..); Ok(Json(x)) }).await` (no `.await` inside; move owned inputs in). Auth helpers (`session_info`, `session_member`, `active_group`) read through the pool; the 10-min sliding session touch is written in the background (`security::peek_session` + `touch_session`). Converted: workspace snapshot (read), all task/label/field handlers (`create_task`/`patch_task` in `write_tx` → a failing PATCH no longer leaves partial writes), comments create/edit/delete/reactions, inbox list/count, project-access endpoints, all group/invite/project/member handlers in main.rs, attachment list/download reads, websocket auth + ACL checks (`realtime.rs` → reader pool). **Todo (still `lock`)**: `trash.rs`, `views.rs`, `watchers.rs`, `profile.rs`, `inbox::bulk`, attachment upload/delete, background jobs — mechanical, convert when those files are quiet. — `pool.rs`, `main.rs`, `tasks.rs`, `comments.rs`, `access.rs`, `inbox.rs`, `realtime.rs`, `attachments.rs`
+- [perf] **DB access model** (`server/src/pool.rs`): `state.db` = one **writer** connection (mutex) + an r2d2 pool of **read-only** connections (`PRAGMA query_only`; WAL readers never wait for the writer). `AppState::read(|db| ..)`, `write(|db| ..)` and `write_tx(|db| ..)` (one `BEGIN IMMEDIATE` transaction, rollback on Err) run the closure on tokio's blocking pool. **Use these in all new handler code**; `lock(&state.db)` is legacy (sync writer guard). Pattern: `state.clone().write(move |db| { ...; state.emit(..); Ok(Json(x)) }).await` (no `.await` inside; move owned inputs in). Auth helpers (`session_info`, `session_member`, `active_group`) read through the pool; the 10-min sliding session touch is written in the background (`security::peek_session` + `touch_session`). Converted: workspace snapshot (read), all task/label/field handlers (`create_task`/`patch_task` in `write_tx` → a failing PATCH no longer leaves partial writes), comments create/edit/delete/reactions, inbox list/count, project-access endpoints, all group/invite/project/member handlers in main.rs, attachment list/download reads, websocket auth + ACL checks (`realtime.rs` → reader pool). **Todo (still `lock`; all done 2026-09-30, see above)**: `trash.rs`, `views.rs`, `watchers.rs`, `profile.rs`, `inbox::bulk`, attachment upload/delete, background jobs — mechanical, convert when those files are quiet. — `pool.rs`, `main.rs`, `tasks.rs`, `comments.rs`, `access.rs`, `inbox.rs`, `realtime.rs`, `attachments.rs`
 - [ops] Structured logging with `tracing` (`RUST_LOG`, `FOLIO_LOG_JSON=1` for JSON lines; no ANSI when not a tty). One access-log event per request (method, path with invite tokens redacted, status, latency, `request_id`); `x-request-id` kept from the proxy or generated, echoed on the response. No headers/cookies/query strings logged; probes not logged. All `println!/eprintln!` replaced by `tracing::{info,warn,error}!`. — `ops.rs`
 - [ops] Graceful shutdown on SIGTERM/Ctrl+C: stop accepting, drain requests, websockets close with `1001` (new upgrades 503), wait ≤5 s, `PRAGMA wal_checkpoint(TRUNCATE)`. — `ops.rs`, `realtime.rs` (`begin_shutdown`, `shutting_down`, `wait_closed`)
 - [ops] Backups: `VACUUM INTO /data/backups/folio-YYYYMMDD-HHMM.db` every `FOLIO_BACKUP_INTERVAL_HOURS` (24; 0 = off; schedule survives restarts), keep `FOLIO_BACKUP_KEEP` newest (7; 0 = keep all). `POST /api/admin/backup` for **instance** admins (`FOLIO_ADMIN_EMAILS`, default = first account) — deliberately not workspace Admins (anyone can create a workspace and could rotate real backups out). Restore procedure in DEPLOY.md. — `backup.rs`

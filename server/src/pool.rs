@@ -12,8 +12,8 @@
 // Reader connections are `PRAGMA query_only`, so an accidental write through `read` fails loudly
 // ("attempt to write a readonly database") instead of racing the writer. Inside the closure use
 // the handler's own clone of `AppState` for `emit` (e.g. `state.clone().write(move |db| { ...
-// state.emit(..) })`). The legacy `lock(&state.db)` still returns the writer guard synchronously;
-// prefer the async helpers for new code.
+// state.emit(..) })`). The deprecated, now unused `lock(&state.db)` returned the writer guard synchronously;
+// always use the async helpers.
 use r2d2::{Pool, PooledConnection};
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::Connection;

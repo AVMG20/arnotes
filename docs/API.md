@@ -12,6 +12,13 @@ resource is scoped to the session's **active group** (workspace). Errors: `{ "er
   rejected with `403 {"error":"Cross-origin request blocked"}`. Clients without Origin (curl) pass.
 - JSON bodies are capped at 1 MB (`413`); attachments have their own limit.
 - Rate limits answer `429 {"error":"Too many attempts. Try again in N seconds."}`.
+- **Write limit:** every non-GET `/api` request of a signed-in member (uploads included) draws from one
+  bucket per member: 120 burst, refilled at 2/s (120/min sustained). Beyond it: `429
+  {"error":"Too many requests. Try again in N seconds."}` with a `Retry-After: N` header. Reads,
+  websocket upgrades and unauthenticated requests (login/register/invites have their own limits) are
+  not counted. `PUT /me/password` additionally allows 5 attempts burst, then 1 per minute per member
+  (`429 "Too many password attempts. Try again in N seconds."`). Buckets live in memory
+  (`security::write_rate_limit`).
 - Validation (`400`): names 1–100 chars, task title ≤ 500, description ≤ 200k chars, comments/notes
   ≤ 64 KB, label names ≤ 50, colors must be `#rrggbb`, project icons are slugs `[a-z0-9-]{1,40}`,
   dates must be real `YYYY-MM-DD`, positions finite, ≤ 100 options per select field,
@@ -145,7 +152,20 @@ workspace Admins without a row still have access.
 ## Projects
 - `POST /projects {name, description, color, icon, identifier?, lead_id?}` (Admin/Member) → Project (identifier auto-derived from name if omitted; caller becomes project admin)
 - `PUT /projects/{id} {name, description, color, icon, identifier?, lead_id?}` (project admin) → Project
-- `DELETE /projects/{id}` (project admin) → 204
+- `DELETE /projects/{id}` (project admin) → 204. Also works on archived projects ("delete permanently").
+
+### Archive (`server/src/archive.rs`) — project admin (workspace Admins are admin everywhere)
+`projects.archived_at/archived_by` soft-archive a project with all its data. An archived project is
+invisible like a deleted one: not in `GET /workspace` (projects, tasks, fields, states, views,
+members, relations), not in the inbox, no due-soon notifications, no realtime events, and every
+project/task endpoint answers `404` (`access::project_role`). Its identifier stays reserved.
+- `POST /projects/{id}/archive` → ArchivedProject. `403` below project admin, `404` for outsiders or when already archived.
+- `POST /projects/{id}/restore` → Project. `400 "Project is not archived"` for a live project; `403` below admin.
+- `GET /projects/archived` → `ArchivedProject[]` `{id, name, description, color, icon, identifier, archived_at, archived_by, task_count}`
+  — archived projects of the active workspace the caller administers, newest first (empty for everyone else).
+- `DELETE /projects/{id}` deletes an archived project permanently (cascades like a normal delete).
+- Events (group-wide, ids only, sockets re-authorize): `project_archived`, `project_restored`
+  `{type, group_id, project_id, actor_id}`; permanent deletion emits `project_deleted`. Clients refetch the snapshot.
 
 ## Project access (project admin or workspace Admin)
 - `POST /projects/{id}/members {member_id, role}` → ProjectMember (upsert; member must be in the workspace)
@@ -206,7 +226,7 @@ Delete: the uploader, project editor/admin, or workspace Admin.
 - `PUT /me {name?, color?, status?, status_text?, status_until?}` → Member. Partial; `status_until: null`
   = never clears, otherwise any ISO-8601 datetime (e.g. `new Date().toISOString()`), stored as UTC.
   Emits `member_changed` to every workspace of the member.
-- `PUT /me/password {current, new}` → 204. `400 "Current password is incorrect"`; new ≥ 8 chars. Signs
+- `PUT /me/password {current, new}` → 204. `400 "Current password is incorrect"`; `429` after 5 attempts (then 1 per minute); new ≥ 8 chars. Signs
   the member out of every other session (current one stays).
 
 ## Inbox (notifications, `server/src/inbox.rs`)
@@ -236,7 +256,7 @@ Personal events carry `target_member_id` and are only delivered to that member's
 (`read_sync:true` = read/archive state changed in another tab; just refetch). Every mutation emits
 `{type, group_id, ...}` with type in: `task_changed, task_deleted, project_changed, project_deleted,
 member_changed, field_changed, label_changed, group_changed, comment, task_update, private_description_changed,
-attachments_changed, project_access_changed, watchers_changed, trash_changed, view_changed, state_changed, relation_changed` (`attachments_changed` carries `task_id`, `project_id`;
+attachments_changed, project_access_changed, project_archived, project_restored, watchers_changed, trash_changed, view_changed, state_changed, relation_changed` (`attachments_changed` carries `task_id`, `project_id`;
 `project_access_changed` carries `project_id`, `member_id`).
 Each event carries `actor_id` (member id who caused it).
 Project ACL on the socket: events with a `project_id` are only delivered to members who can access that

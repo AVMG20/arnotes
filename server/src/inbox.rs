@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 
-use crate::{access, active_group, bad_request, lock, tasks::Task, ApiError, ApiResult, AppState};
+use crate::{access, active_group, bad_request, tasks::Task, ApiError, ApiResult, AppState};
 
 pub fn init_schema(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
@@ -253,7 +253,7 @@ fn generate_due_soon(db: &Connection, member_id: i64, group_id: i64) -> rusqlite
         "INSERT INTO notifications(member_id,group_id,task_id,project_id,actor_id,kind,snippet)
          SELECT ?1, p.group_id, t.id, t.project_id, NULL, 'due_soon', t.due_date
          FROM tasks t JOIN projects p ON p.id=t.project_id
-         WHERE p.group_id=?2 AND t.assignee_id=?1 AND t.deleted_at IS NULL AND t.status NOT IN ('done','cancelled')
+         WHERE p.group_id=?2 AND p.archived_at IS NULL AND t.assignee_id=?1 AND t.deleted_at IS NULL AND t.status NOT IN ('done','cancelled')
            AND t.due_date IS NOT NULL AND t.due_date>=date('now') AND t.due_date<=date('now','+1 day')
            AND NOT EXISTS(SELECT 1 FROM notifications n WHERE n.member_id=?1 AND n.task_id=t.id AND n.kind='due_soon' AND n.snippet=t.due_date)",
         params![member_id, group_id],
@@ -344,42 +344,44 @@ pub async fn count(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
 pub struct IdsInput { #[serde(default)] ids: Option<Vec<i64>>, #[serde(default)] all: Option<bool>, #[serde(default)] unread: Option<bool> }
 
 /// Applies `set` to the caller's notifications in the active group: `ids` (max 500) or `all`.
-fn bulk(state: &AppState, headers: &HeaderMap, input: &IdsInput, set: &str, all_allowed: bool) -> ApiResult<CountOutput> {
+async fn bulk(state: &AppState, headers: &HeaderMap, input: IdsInput, set: &'static str, all_allowed: bool) -> ApiResult<CountOutput> {
     let (member, group_id, role) = active_group(state, headers)?;
-    let db = lock(&state.db)?;
-    let base = format!("UPDATE notifications SET {set} WHERE member_id=? AND group_id=?");
-    if input.all == Some(true) {
-        if !all_allowed { return Err(bad_request("ids required")); }
-        db.execute(&base, params![member.id, group_id])?;
-    } else {
-        let ids = input.ids.as_deref().unwrap_or_default();
-        if ids.len() > 500 { return Err(bad_request("Too many ids")); }
-        if !ids.is_empty() {
-            let placeholders = vec!["?"; ids.len()].join(",");
-            let mut values: Vec<i64> = vec![member.id, group_id];
-            values.extend_from_slice(ids);
-            db.execute(&format!("{base} AND id IN ({placeholders})"), params_from_iter(values))?;
+    let st = state.clone();
+    state.clone().write_tx(move |db| {
+        let base = format!("UPDATE notifications SET {set} WHERE member_id=? AND group_id=?");
+        if input.all == Some(true) {
+            if !all_allowed { return Err(bad_request("ids required")); }
+            db.execute(&base, params![member.id, group_id])?;
+        } else {
+            let ids = input.ids.as_deref().unwrap_or_default();
+            if ids.len() > 500 { return Err(bad_request("Too many ids")); }
+            if !ids.is_empty() {
+                let placeholders = vec!["?"; ids.len()].join(",");
+                let mut values: Vec<i64> = vec![member.id, group_id];
+                values.extend_from_slice(ids);
+                db.execute(&format!("{base} AND id IN ({placeholders})"), params_from_iter(values))?;
+            }
         }
-    }
-    let visible = access::accessible_project_ids(&db, member.id, group_id, &role)?;
-    let unread = unread_count(&db, member.id, group_id, &visible)?;
-    // Other tabs / devices of the same member refresh their inbox + badge.
-    state.emit(serde_json::json!({"type":"notification","group_id":group_id,"target_member_id":member.id,"member_id":member.id,"actor_id":member.id,"read_sync":true}));
-    Ok(Json(CountOutput { unread }))
+        let visible = access::accessible_project_ids(db, member.id, group_id, &role)?;
+        let unread = unread_count(db, member.id, group_id, &visible)?;
+        // Other tabs / devices of the same member refresh their inbox + badge.
+        st.emit(serde_json::json!({"type":"notification","group_id":group_id,"target_member_id":member.id,"member_id":member.id,"actor_id":member.id,"read_sync":true}));
+        Ok(Json(CountOutput { unread }))
+    }).await
 }
 
 /// `POST /inbox/read {ids?: number[], all?: bool, unread?: bool}` — `unread:true` marks as unread.
 pub async fn mark_read(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<IdsInput>) -> ApiResult<CountOutput> {
-    let set = if input.unread == Some(true) { "read_at=NULL" } else { "read_at=COALESCE(read_at,datetime('now'))" };
-    bulk(&state, &headers, &input, set, true)
+    let set: &'static str = if input.unread == Some(true) { "read_at=NULL" } else { "read_at=COALESCE(read_at,datetime('now'))" };
+    bulk(&state, &headers, input, set, true).await
 }
 /// `POST /inbox/archive {ids}` (archiving also marks read)
 pub async fn archive(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<IdsInput>) -> ApiResult<CountOutput> {
-    bulk(&state, &headers, &input, "archived_at=COALESCE(archived_at,datetime('now')),read_at=COALESCE(read_at,datetime('now'))", false)
+    bulk(&state, &headers, input, "archived_at=COALESCE(archived_at,datetime('now')),read_at=COALESCE(read_at,datetime('now'))", false).await
 }
 /// `POST /inbox/unarchive {ids}`
 pub async fn unarchive(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<IdsInput>) -> ApiResult<CountOutput> {
-    bulk(&state, &headers, &input, "archived_at=NULL", false)
+    bulk(&state, &headers, input, "archived_at=NULL", false).await
 }
 
 #[cfg(test)]

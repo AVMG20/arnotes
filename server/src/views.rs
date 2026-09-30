@@ -8,7 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-use crate::{access::{self, ProjectRole}, active_group, bad_request, lock, not_found, ApiError, ApiResult, AppState};
+use crate::{access::{self, ProjectRole}, active_group, bad_request, not_found, ApiError, ApiResult, AppState};
 
 const MAX_CONFIG: usize = 16 * 1024;
 const MAX_VIEWS_PER_OWNER: i64 = 100;
@@ -82,16 +82,18 @@ pub async fn create(State(state): State<AppState>, headers: HeaderMap, Path(proj
     let (member, group_id, role) = active_group(&state, &headers)?;
     let name = crate::security::clean_line(&input.name, "View name", 1, 100)?;
     let config = clean_config(&input.config.unwrap_or_else(|| serde_json::json!({})))?;
-    let db = lock(&state.db)?;
-    access::require_project(&db, member.id, group_id, &role, project_id, if input.shared { ProjectRole::Editor } else { ProjectRole::Viewer })?;
-    let count: i64 = db.query_row("SELECT COUNT(*) FROM saved_views WHERE project_id=? AND owner_id=?", params![project_id, member.id], |r| r.get(0))?;
-    if count >= MAX_VIEWS_PER_OWNER { return Err(bad_request("Too many saved views in this project")); }
-    let position: f64 = db.query_row("SELECT COALESCE(MAX(position),0)+1024 FROM saved_views WHERE project_id=?", [project_id], |r| r.get(0))?;
-    db.execute("INSERT INTO saved_views(project_id,owner_id,name,config,shared,position) VALUES(?,?,?,?,?,?)",
-        params![project_id, member.id, name, config, input.shared, position])?;
-    let view = get(&db, db.last_insert_rowid())?;
-    emit(&state, group_id, member.id, &view, false, false);
-    Ok(Json(view))
+    let shared = input.shared;
+    state.clone().write_tx(move |db| {
+        access::require_project(db, member.id, group_id, &role, project_id, if shared { ProjectRole::Editor } else { ProjectRole::Viewer })?;
+        let count: i64 = db.query_row("SELECT COUNT(*) FROM saved_views WHERE project_id=? AND owner_id=?", params![project_id, member.id], |r| r.get(0))?;
+        if count >= MAX_VIEWS_PER_OWNER { return Err(bad_request("Too many saved views in this project")); }
+        let position: f64 = db.query_row("SELECT COALESCE(MAX(position),0)+1024 FROM saved_views WHERE project_id=?", [project_id], |r| r.get(0))?;
+        db.execute("INSERT INTO saved_views(project_id,owner_id,name,config,shared,position) VALUES(?,?,?,?,?,?)",
+            params![project_id, member.id, name, config, shared, position])?;
+        let view = get(db, db.last_insert_rowid())?;
+        emit(&state, group_id, member.id, &view, false, false);
+        Ok(Json(view))
+    }).await
 }
 
 /// Loads a view the caller may modify: owner (with project access) or, for shared views, a
@@ -117,26 +119,28 @@ pub struct UpdateInput {
 /// `PUT /views/{id} {name?, config?, shared?, position?}` → SavedView
 pub async fn update(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<UpdateInput>) -> ApiResult<SavedView> {
     let (member, group_id, role) = active_group(&state, &headers)?;
-    let db = lock(&state.db)?;
-    let old = editable(&db, member.id, group_id, &role, id)?;
-    let name = match &input.name { Some(n) => crate::security::clean_line(n, "View name", 1, 100)?, None => old.name.clone() };
-    let config = match &input.config { Some(c) => clean_config(c)?, None => old.config.to_string() };
-    let shared = input.shared.unwrap_or(old.shared);
-    if shared && !old.shared { access::require_project(&db, member.id, group_id, &role, old.project_id, ProjectRole::Editor)?; }
-    let position = input.position.unwrap_or(old.position);
-    if !position.is_finite() { return Err(bad_request("Invalid position")); }
-    db.execute("UPDATE saved_views SET name=?,config=?,shared=?,position=?,updated_at=datetime('now') WHERE id=?", params![name, config, shared, position, id])?;
-    let view = get(&db, id)?;
-    emit(&state, group_id, member.id, &view, old.shared, false);
-    Ok(Json(view))
+    state.clone().write_tx(move |db| {
+        let old = editable(db, member.id, group_id, &role, id)?;
+        let name = match &input.name { Some(n) => crate::security::clean_line(n, "View name", 1, 100)?, None => old.name.clone() };
+        let config = match &input.config { Some(c) => clean_config(c)?, None => old.config.to_string() };
+        let shared = input.shared.unwrap_or(old.shared);
+        if shared && !old.shared { access::require_project(db, member.id, group_id, &role, old.project_id, ProjectRole::Editor)?; }
+        let position = input.position.unwrap_or(old.position);
+        if !position.is_finite() { return Err(bad_request("Invalid position")); }
+        db.execute("UPDATE saved_views SET name=?,config=?,shared=?,position=?,updated_at=datetime('now') WHERE id=?", params![name, config, shared, position, id])?;
+        let view = get(db, id)?;
+        emit(&state, group_id, member.id, &view, old.shared, false);
+        Ok(Json(view))
+    }).await
 }
 
 /// `DELETE /views/{id}` → 204
 pub async fn delete(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
     let (member, group_id, role) = active_group(&state, &headers)?;
-    let db = lock(&state.db)?;
-    let view = editable(&db, member.id, group_id, &role, id)?;
-    db.execute("DELETE FROM saved_views WHERE id=?", [id])?;
-    emit(&state, group_id, member.id, &view, view.shared, true);
-    Ok(StatusCode::NO_CONTENT)
+    state.clone().write_tx(move |db| {
+        let view = editable(db, member.id, group_id, &role, id)?;
+        db.execute("DELETE FROM saved_views WHERE id=?", [id])?;
+        emit(&state, group_id, member.id, &view, view.shared, true);
+        Ok(StatusCode::NO_CONTENT)
+    }).await
 }

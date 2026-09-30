@@ -36,7 +36,7 @@ use tokio_util::io::ReaderStream;
 
 use crate::{
     access::{self, ProjectRole},
-    active_group, bad_request, lock, not_found, ApiError, ApiResult, AppState, Db,
+    active_group, bad_request, not_found, ApiError, ApiResult, AppState, Db,
 };
 
 const DEFAULT_MAX_MB: u64 = 25;
@@ -232,8 +232,8 @@ fn io_error(e: std::io::Error) -> ApiError {
 pub async fn upload(State(state): State<AppState>, headers: HeaderMap, Path(task_id): Path<i64>, mut multipart: Multipart) -> ApiResult<Vec<Attachment>> {
     let (member, group_id, role) = active_group(&state, &headers)?;
     {
-        let db = lock(&state.db)?;
-        access::require_task(&db, member.id, group_id, &role, task_id, ProjectRole::Viewer)?;
+        let role = role.clone();
+        state.read(move |db| { access::require_task(db, member.id, group_id, &role, task_id, ProjectRole::Viewer)?; Ok(()) }).await?;
     }
     let cfg = config();
     let mut staged = Staged { paths: Vec::new(), armed: true };
@@ -266,29 +266,33 @@ pub async fn upload(State(state): State<AppState>, headers: HeaderMap, Path(task
     }
     if files.is_empty() { return Err(bad_request("No files in upload")); }
 
-    // Commit: move files into place and insert rows in one transaction.
-    let mut db = lock(&state.db)?;
-    // Re-check: the task may have been deleted or access revoked while we were streaming.
-    let (task, _) = access::require_task(&db, member.id, group_id, &role, task_id, ProjectRole::Viewer)?;
-    for f in &files {
-        let final_path = cfg.dir.join(&f.key);
-        std::fs::rename(cfg.dir.join(format!("{}.part", f.key)), &final_path).map_err(io_error)?;
-        staged.paths.push(final_path);
-    }
-    let tx = db.transaction()?;
-    let mut ids = Vec::with_capacity(files.len());
-    for f in &files {
-        tx.execute("INSERT INTO attachments(task_id,member_id,filename,mime,size,storage_key) VALUES(?,?,?,?,?,?)",
-            params![task_id, member.id, f.filename, f.mime, f.size as i64, f.key])?;
-        ids.push(tx.last_insert_rowid());
-        tx.execute("INSERT INTO task_updates(task_id,member_id,kind,content) VALUES(?,?,'event',?)",
-            params![task_id, member.id, format!("attached {}", f.filename)])?;
-    }
-    tx.commit()?;
-    staged.armed = false;
-    let mut out = Vec::with_capacity(ids.len());
-    for id in ids { out.push(get_attachment(&db, id)?.0); }
-    drop(db);
+    // Commit: move files into place and insert rows in one transaction (on the writer, off the
+    // async workers). `staged` moves into the closure: an error drops it (removing the files) and
+    // it is disarmed right after the commit, also if the request future is dropped meanwhile.
+    let (task, out) = state.write(move |db| {
+        let mut staged = staged;
+        // Re-check: the task may have been deleted or access revoked while we were streaming.
+        let (task, _) = access::require_task(db, member.id, group_id, &role, task_id, ProjectRole::Viewer)?;
+        for f in &files {
+            let final_path = cfg.dir.join(&f.key);
+            std::fs::rename(cfg.dir.join(format!("{}.part", f.key)), &final_path).map_err(io_error)?;
+            staged.paths.push(final_path);
+        }
+        let tx = db.transaction()?;
+        let mut ids = Vec::with_capacity(files.len());
+        for f in &files {
+            tx.execute("INSERT INTO attachments(task_id,member_id,filename,mime,size,storage_key) VALUES(?,?,?,?,?,?)",
+                params![task_id, member.id, f.filename, f.mime, f.size as i64, f.key])?;
+            ids.push(tx.last_insert_rowid());
+            tx.execute("INSERT INTO task_updates(task_id,member_id,kind,content) VALUES(?,?,'event',?)",
+                params![task_id, member.id, format!("attached {}", f.filename)])?;
+        }
+        tx.commit()?;
+        staged.armed = false;
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids { out.push(get_attachment(db, id)?.0); }
+        Ok((task, out))
+    }).await?;
     state.emit(serde_json::json!({"type":"attachments_changed","group_id":group_id,"task_id":task_id,"project_id":task.project_id,"actor_id":member.id}));
     Ok(Json(out))
 }
@@ -339,20 +343,20 @@ pub async fn download(State(state): State<AppState>, headers: HeaderMap, Path(id
 
 pub async fn delete(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
     let (member, group_id, role) = active_group(&state, &headers)?;
-    {
-        let db = lock(&state.db)?;
-        let (att, _) = get_attachment(&db, id)?;
-        let (task, project_role) = access::require_task(&db, member.id, group_id, &role, att.task_id, ProjectRole::Viewer)?;
+    let event = state.write_tx(move |db| {
+        let (att, _) = get_attachment(db, id)?;
+        let (task, project_role) = access::require_task(db, member.id, group_id, &role, att.task_id, ProjectRole::Viewer)?;
         if att.member_id != Some(member.id) && project_role < ProjectRole::Editor {
             return Err(ApiError(StatusCode::FORBIDDEN, "Only the uploader or project editors can remove this file".into()));
         }
         db.execute("DELETE FROM attachments WHERE id=?", [id])?;
         db.execute("INSERT INTO task_updates(task_id,member_id,kind,content) VALUES(?,?,'event',?)",
             params![att.task_id, member.id, format!("removed attachment {}", att.filename)])?;
-        state.emit(serde_json::json!({"type":"attachments_changed","group_id":group_id,"task_id":att.task_id,"project_id":task.project_id,"actor_id":member.id}));
-    }
+        Ok(serde_json::json!({"type":"attachments_changed","group_id":group_id,"task_id":att.task_id,"project_id":task.project_id,"actor_id":member.id}))
+    }).await?;
+    state.emit(event);
     let db = state.db.clone();
-    tokio::task::spawn_blocking(move || { if let Ok(conn) = lock(&db) { drain_trash(&conn); } });
+    tokio::task::spawn_blocking(move || drain_trash(&db.writer()));
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -408,7 +412,7 @@ pub fn spawn_sweeper(db: Db) {
         loop {
             tick.tick().await;
             let db = db.clone();
-            let _ = tokio::task::spawn_blocking(move || { if let Ok(conn) = lock(&db) { drain_trash(&conn); } }).await;
+            let _ = tokio::task::spawn_blocking(move || drain_trash(&db.writer())).await;
         }
     });
 }

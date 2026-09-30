@@ -468,3 +468,173 @@ async fn demo_start_wipes_pre_existing_data() {
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK, "seeded demo account can sign in after the wipe+reseed");
 }
+
+// --- Backend hardening: write rate limit, password limit, project archive ---------------------
+
+#[tokio::test]
+async fn writes_are_rate_limited_per_member() {
+    let t = &TestApp::new(200);
+    let (group, _, cookie, project) = t.workspace("wlimit").await;
+    let task = t.task(&cookie, project, "Task").await["id"].as_i64().unwrap();
+    let other = t.member("other", "other@wlimit.example", None);
+    t.join(group, other, "Admin");
+    let other_cookie = t.session(other, Some(group));
+
+    let mut ok = 0;
+    let mut limited = None;
+    for i in 0..200 {
+        let res = t.call("PATCH", &format!("/api/tasks/{task}"), Some(&cookie), Some(json!({"title": format!("t{i}")}))).await;
+        if res.status == StatusCode::TOO_MANY_REQUESTS { limited = Some(res); break; }
+        assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+        ok += 1;
+    }
+    let limited = limited.expect("burst of 120 writes/min must end in a 429");
+    assert!((100..=125).contains(&ok), "burst allowance (project + task creation count too), got {ok}");
+    assert!(limited.body["error"].as_str().unwrap().contains("Too many requests"), "{:?}", limited.body);
+    assert!(limited.headers.get("retry-after").is_some());
+    // Reads are never limited, and other members have their own bucket.
+    assert_eq!(t.call("GET", "/api/workspace", Some(&cookie), None).await.status, StatusCode::OK);
+    assert_eq!(t.call("PATCH", &format!("/api/tasks/{task}"), Some(&other_cookie), Some(json!({"title":"other"}))).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn password_changes_are_rate_limited() {
+    let t = &TestApp::new(201);
+    let id = t.member("Pat", "pat@pw.example", Some("correct horse"));
+    let group = t.group("PW");
+    t.join(group, id, "Member");
+    let cookie = t.session(id, Some(group));
+    let mut statuses = Vec::new();
+    for _ in 0..7 {
+        statuses.push(t.call("PUT", "/api/me/password", Some(&cookie), Some(json!({"current":"wrong password","new":"brand new password"}))).await.status);
+    }
+    assert_eq!(&statuses[..5], &[StatusCode::BAD_REQUEST; 5], "{statuses:?}");
+    assert_eq!(&statuses[5..], &[StatusCode::TOO_MANY_REQUESTS; 2], "{statuses:?}");
+    // Even the right password is refused while limited.
+    let res = t.call("PUT", "/api/me/password", Some(&cookie), Some(json!({"current":"correct horse","new":"brand new password"}))).await;
+    assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(res.body["error"].is_string());
+}
+
+#[tokio::test]
+async fn password_change_still_works_and_keeps_current_session() {
+    let t = &TestApp::new(202);
+    let id = t.member("Pat", "pat@pw2.example", Some("correct horse"));
+    let group = t.group("PW2");
+    t.join(group, id, "Member");
+    let cookie = t.session(id, Some(group));
+    let other_session = t.session(id, Some(group));
+    let res = t.call("PUT", "/api/me/password", Some(&cookie), Some(json!({"current":"correct horse","new":"brand new password"}))).await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT, "{:?}", res.body);
+    assert_eq!(t.call("GET", "/api/workspace", Some(&cookie), None).await.status, StatusCode::OK);
+    assert_eq!(t.call("GET", "/api/workspace", Some(&other_session), None).await.status, StatusCode::UNAUTHORIZED);
+    let login = t.call("POST", "/api/auth/login", None, Some(json!({"email":"pat@pw2.example","password":"brand new password"}))).await;
+    assert_eq!(login.status, StatusCode::OK);
+}
+
+fn drain_events(rx: &mut tokio::sync::broadcast::Receiver<realtime::Event>) -> Vec<Value> {
+    let mut out = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if let realtime::Payload::Json(s) = ev.payload { out.push(serde_json::from_str(&s).unwrap()); }
+    }
+    out
+}
+
+#[tokio::test]
+async fn archive_hides_project_and_restore_brings_it_back() {
+    let t = &TestApp::new(203);
+    let (group, _, admin, project) = t.workspace("arch").await;
+    let task = t.task(&admin, project, "Keep me").await["id"].as_i64().unwrap();
+    let editor = t.member("editor", "editor@arch.example", None);
+    t.join(group, editor, "Member");
+    t.grant(project, editor, "editor");
+    let editor_cookie = t.session(editor, Some(group));
+    let mut rx = t.state.events.subscribe();
+
+    let project_ids = |ws: &Value| ws["projects"].as_array().unwrap().iter().map(|p| p["id"].as_i64().unwrap()).collect::<Vec<_>>();
+    assert_eq!(project_ids(&t.call("GET", "/api/workspace", Some(&editor_cookie), None).await.body), vec![project]);
+
+    let res = t.call("POST", &format!("/api/projects/{project}/archive"), Some(&admin), Some(json!({}))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    assert_eq!((res.body["id"].as_i64(), res.body["task_count"].as_i64()), (Some(project), Some(1)));
+    assert!(res.body["archived_at"].is_string());
+    assert!(drain_events(&mut rx).iter().any(|e| e["type"] == "project_archived" && e["project_id"] == project && e["group_id"] == group));
+
+    // Gone from the snapshot (tasks too), for admins and members alike; endpoints answer 404.
+    for cookie in [&admin, &editor_cookie] {
+        let ws = t.call("GET", "/api/workspace", Some(cookie), None).await;
+        assert!(project_ids(&ws.body).is_empty(), "{:?}", ws.body["projects"]);
+        assert!(ws.body["tasks"].as_array().unwrap().is_empty());
+    }
+    assert_eq!(t.call("PATCH", &format!("/api/tasks/{task}"), Some(&admin), Some(json!({"title":"x"}))).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(t.call("POST", "/api/tasks", Some(&admin), Some(json!({"project_id":project,"title":"x"}))).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(t.call("PUT", &format!("/api/projects/{project}"), Some(&admin), Some(json!({"name":"x","description":"","color":"#ff6600","icon":"globe"}))).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(t.call("POST", &format!("/api/projects/{project}/archive"), Some(&admin), Some(json!({}))).await.status, StatusCode::NOT_FOUND, "already archived");
+
+    // Listed for the admin only.
+    let list = t.call("GET", "/api/projects/archived", Some(&admin), None).await;
+    assert_eq!(list.status, StatusCode::OK);
+    assert_eq!(list.body.as_array().unwrap().len(), 1);
+    assert_eq!(list.body[0]["name"], "Website");
+    assert_eq!(t.call("GET", "/api/projects/archived", Some(&editor_cookie), None).await.body, json!([]));
+
+    // Restore.
+    assert_eq!(t.call("POST", &format!("/api/projects/{project}/restore"), Some(&editor_cookie), Some(json!({}))).await.status, StatusCode::FORBIDDEN);
+    let res = t.call("POST", &format!("/api/projects/{project}/restore"), Some(&admin), Some(json!({}))).await;
+    assert_eq!((res.status, res.body["id"].as_i64()), (StatusCode::OK, Some(project)), "{:?}", res.body);
+    assert!(drain_events(&mut rx).iter().any(|e| e["type"] == "project_restored" && e["project_id"] == project));
+    assert_eq!(t.call("POST", &format!("/api/projects/{project}/restore"), Some(&admin), Some(json!({}))).await.status, StatusCode::BAD_REQUEST, "not archived");
+    for cookie in [&admin, &editor_cookie] {
+        let ws = t.call("GET", "/api/workspace", Some(cookie), None).await;
+        assert_eq!(project_ids(&ws.body), vec![project]);
+        assert_eq!(ws.body["tasks"].as_array().unwrap().len(), 1);
+    }
+    assert_eq!(t.call("GET", "/api/projects/archived", Some(&admin), None).await.body, json!([]));
+    assert_eq!(t.call("PATCH", &format!("/api/tasks/{task}"), Some(&editor_cookie), Some(json!({"title":"back"}))).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn archive_permissions_and_permanent_delete() {
+    let t = &TestApp::new(204);
+    let (group, _, admin, project) = t.workspace("archperm").await;
+    let mk = |name: &str, role: &str| { let id = t.member(name, &format!("{name}@archperm.example"), None); t.join(group, id, role); (id, t.session(id, Some(group))) };
+    let (viewer, viewer_cookie) = mk("viewer", "Member");
+    let (editor, editor_cookie) = mk("editor", "Member");
+    let (padmin, padmin_cookie) = mk("padmin", "Member");
+    let (_, outsider_cookie) = mk("outsider", "Member");
+    let (client, client_cookie) = mk("client", "Client");
+    t.grant(project, viewer, "viewer");
+    t.grant(project, editor, "editor");
+    t.grant(project, padmin, "admin");
+    t.grant(project, client, "viewer");
+    let archive = format!("/api/projects/{project}/archive");
+
+    for (cookie, expected) in [(&viewer_cookie, StatusCode::FORBIDDEN), (&editor_cookie, StatusCode::FORBIDDEN), (&client_cookie, StatusCode::FORBIDDEN), (&outsider_cookie, StatusCode::NOT_FOUND)] {
+        assert_eq!(t.call("POST", &archive, Some(cookie), Some(json!({}))).await.status, expected);
+    }
+    assert_eq!(t.call("POST", &archive, None, Some(json!({}))).await.status, StatusCode::UNAUTHORIZED);
+    // Nothing changed after the refused attempts.
+    assert_eq!(t.call("GET", "/api/workspace", Some(&viewer_cookie), None).await.body["projects"].as_array().unwrap().len(), 1);
+
+    // A project admin (not a workspace Admin) can archive and sees it in the archived list.
+    assert_eq!(t.call("POST", &archive, Some(&padmin_cookie), Some(json!({}))).await.status, StatusCode::OK);
+    assert_eq!(t.call("GET", "/api/projects/archived", Some(&padmin_cookie), None).await.body.as_array().unwrap().len(), 1);
+    // Non-admins never see it in the list and can neither restore nor delete it (403 for members
+    // of the project, 404 for outsiders).
+    for (cookie, expected) in [(&viewer_cookie, StatusCode::FORBIDDEN), (&editor_cookie, StatusCode::FORBIDDEN), (&client_cookie, StatusCode::FORBIDDEN), (&outsider_cookie, StatusCode::NOT_FOUND)] {
+        assert_eq!(t.call("GET", "/api/projects/archived", Some(cookie), None).await.body, json!([]));
+        assert_eq!(t.call("POST", &format!("/api/projects/{project}/restore"), Some(cookie), Some(json!({}))).await.status, expected);
+        assert_eq!(t.call("DELETE", &format!("/api/projects/{project}"), Some(cookie), None).await.status, expected);
+    }
+    // Groups are isolated for archived projects too.
+    let (_, _, other_admin, _) = t.workspace("archperm2").await;
+    assert_eq!(t.call("GET", "/api/projects/archived", Some(&other_admin), None).await.body, json!([]));
+    assert_eq!(t.call("DELETE", &format!("/api/projects/{project}"), Some(&other_admin), None).await.status, StatusCode::NOT_FOUND);
+
+    // Permanent delete works on an archived project and removes it for good.
+    let mut rx = t.state.events.subscribe();
+    assert_eq!(t.call("DELETE", &format!("/api/projects/{project}"), Some(&admin), None).await.status, StatusCode::NO_CONTENT);
+    assert!(drain_events(&mut rx).iter().any(|e| e["type"] == "project_deleted" && e["project_id"] == project));
+    assert_eq!(t.call("GET", "/api/projects/archived", Some(&admin), None).await.body, json!([]));
+    assert_eq!(t.call("POST", &format!("/api/projects/{project}/restore"), Some(&admin), Some(json!({}))).await.status, StatusCode::NOT_FOUND);
+}

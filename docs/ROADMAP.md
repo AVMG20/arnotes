@@ -21,7 +21,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 - [x] Profile settings: change name, avatar colour, password, away/busy status (U)
 - [x] Project permissions: access must be granted per project (viewer/editor/admin); clients and employees only see granted projects (U)
 - [x] Attachments: upload, drag & drop, paste, previews (U)
-- [x] Security audit & hardening (U) — see CHANGELOG security section; backlog: rate-limit PUT /me/password
+- [x] Security audit & hardening (U) — see CHANGELOG security section; backlog (rate-limit PUT /me/password) done
 - [ ] Keep auditing in the browser and improving continuously (U) — ongoing, lead
 
 ## 2. Core product gaps (L)
@@ -34,7 +34,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 - [ ] Estimates (points) as first-class with totals per group/column
 - [x] Saved views / custom filters per user (name, filters, grouping, layout), shareable — follow-ups: sidebar list of shared views, reorder
 - [ ] Global search endpoint (server-side full text over titles, descriptions, comments — SQLite FTS5)
-- [~] Archive projects & tasks (instead of delete), trash with restore — tasks done (soft delete, Project settings → Trash, 30-day purge); projects todo
+- [x] Archive projects & tasks (instead of delete), trash with restore — tasks: soft delete, Project settings → Trash, 30-day purge; projects: Project settings → Archive project, Workspace settings → Archived projects (Restore / Delete permanently)
 - [ ] Task templates and project templates
 - [ ] Drag task between projects; move/duplicate task actions
 - [ ] Workload view (per member, per week) and a Portfolio/overview across projects
@@ -84,6 +84,6 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 - [ ] DB migrations as versioned steps with tests
 - [~] Backend integration tests (auth, permissions, PATCH semantics) + frontend e2e smoke (Playwright) — Rust integration tests + Vitest unit tests done; Playwright e2e todo
 - [x] CI (GitHub Actions): cargo fmt/clippy/test, vue-tsc, vitest, build image (fmt non-blocking until one `cargo fmt` pass)
-- [ ] Rate limiting on all write endpoints, not only auth
+- [x] Rate limiting on all write endpoints, not only auth — per-member 120 writes/min burst + stricter PUT /me/password (security::write_rate_limit)
 - [x] Metrics/health: `/api/health` + `/api/ready` (DB check); metrics endpoint still todo
-- [~] Performance: writer + read-only pool with `state.read/write/write_tx` on the blocking pool (hot paths converted; trash/views/watchers/profile/attachment upload still on legacy `lock`); snapshot pagination/incremental sync todo
+- [~] Performance: writer + read-only pool with `state.read/write/write_tx` on the blocking pool (all handlers and background jobs converted, legacy `lock` unused); snapshot pagination/incremental sync todo
