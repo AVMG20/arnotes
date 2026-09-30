@@ -32,6 +32,7 @@ import WorkspaceSettings from '@/components/pages/WorkspaceSettings.vue'
 import ProjectSettings from '@/components/pages/ProjectSettings.vue'
 import CyclesPage from '@/components/cycles/CyclesPage.vue'
 import { get, post } from '@/lib/api'
+import '@/stores/inboxAlerts'
 import { cn } from '@/lib/utils'
 import {
   activeProject, authReady, boot, commandOpen, cyclesEnabled, dark, data, isEmployee, loadError, loading, loadGroups, me, navigate, newTask,
