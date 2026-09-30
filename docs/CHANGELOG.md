@@ -16,8 +16,8 @@ Format: `- [area] what changed — why (file refs)`.
 ## Changelog
 
 ### 2026-09-30 — New Arnotes mark and favicon
-- [brand] The Folio "F." glyph is replaced by the Arnotes mark: a deep green tile (`#10241c`) with a mint "peak" (an A without its bar, `#34d399`) and a dot. Same drawing in `Logo.vue` (sidebar-less screens: sign-in, onboarding, landing) and the inline SVG favicon in `index.html`. The logo keeps fixed colours on purpose (brand, not theme accent). Other options (fold, ring, arc) are sketched in the design canvas if we want to switch. — `Logo.vue`, `index.html`
-- [ux] Favicon unread badge is a small accent dot cut out of the icon with a transparent ring instead of a white-ringed digit (digits were unreadable at 16px and looked odd); the count stays in the tab title. — `lib/unreadBadge.ts` (+ test)
+- [brand] The Folio "F." glyph is replaced by the Arnotes mark: the orange accent tile with a white "peak" (an A without its bar) and a dot. Same drawing in `Logo.vue` (sign-in, onboarding, landing; tile = `--primary`) and the inline SVG favicon in `index.html` (`#ff5a1f`). A green variant and other shapes (fold, ring, arc) are sketched in the design canvas. — `Logo.vue`, `index.html`
+- [ux] Favicon unread badge is a small blue dot (`#3b82f6`, the complement of the orange tile; an orange dot vanished on it) cut out of the icon with a transparent ring, instead of a white-ringed digit (unreadable at 16px). The count stays in the tab title. — `lib/unreadBadge.ts` (+ test)
 
 ### 2026-09-30 — Audit fixes for today's features; list checkbox, task title
 - [bug] List view: clicking a row's checkbox opened the task instead of selecting it. The select button sat in a 0px-high wrapper (flex item with only absolutely positioned children), and the checkbox itself is `pointer-events-none`, so the click fell through to the row. The wrapper is now full row height. Rows also get a pointer cursor. — `ListView.vue`

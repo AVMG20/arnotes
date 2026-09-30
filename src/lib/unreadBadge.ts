@@ -27,6 +27,7 @@ export function titleWithCount(title: string, n: number): string {
 
 // ---------- DOM (browser only) ----------
 const SIZE = 64
+const BADGE = '#3b82f6'
 let originalHref: string | null | undefined   // undefined = not captured yet, null = page had no icon
 let originalType = ''
 let originalImage: Promise<HTMLImageElement> | null = null
@@ -52,11 +53,6 @@ function loadOriginal(href: string) {
   return originalImage
 }
 
-function accent(): string {
-  const v = getComputedStyle(document.documentElement).getPropertyValue('--primary').trim()
-  return v && !v.startsWith('var(') ? v : '#ff5a1f'
-}
-
 async function drawFavicon(n: number, mine: number) {
   const link = iconLink(false)
   if (!link) return
@@ -74,14 +70,15 @@ async function drawFavicon(n: number, mine: number) {
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     ctx.drawImage(img, 0, 0, SIZE, SIZE)
-    // Just a dot (the count is in the title; digits are unreadable at 16px): accent fill, cut out of
+    // Just a dot (the count is in the title; digits are unreadable at 16px): blue, the complement of
+    // the orange tile (an accent-coloured dot would vanish on it), cut out of
     // the icon with a transparent ring so it reads on light and dark tab strips alike.
     const r = 12, cx = SIZE - r - 2, cy = r + 2
     ctx.globalCompositeOperation = 'destination-out'
     ctx.beginPath(); ctx.arc(cx, cy, r + 5, 0, Math.PI * 2); ctx.fill()
     ctx.globalCompositeOperation = 'source-over'
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2)
-    ctx.fillStyle = accent(); ctx.fill()
+    ctx.fillStyle = BADGE; ctx.fill()
     link.type = 'image/png'
     link.setAttribute('href', canvas.toDataURL('image/png'))
   } catch { /* the tab title still carries the count */ }
