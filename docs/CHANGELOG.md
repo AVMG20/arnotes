@@ -15,6 +15,10 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-09-30 — New Arnotes mark and favicon
+- [brand] The Folio "F." glyph is replaced by the Arnotes mark: a deep green tile (`#10241c`) with a mint "peak" (an A without its bar, `#34d399`) and a dot. Same drawing in `Logo.vue` (sidebar-less screens: sign-in, onboarding, landing) and the inline SVG favicon in `index.html`. The logo keeps fixed colours on purpose (brand, not theme accent). Other options (fold, ring, arc) are sketched in the design canvas if we want to switch. — `Logo.vue`, `index.html`
+- [ux] Favicon unread badge is a small accent dot cut out of the icon with a transparent ring instead of a white-ringed digit (digits were unreadable at 16px and looked odd); the count stays in the tab title. — `lib/unreadBadge.ts` (+ test)
+
 ### 2026-09-30 — Audit fixes for today's features; list checkbox, task title
 - [bug] List view: clicking a row's checkbox opened the task instead of selecting it. The select button sat in a 0px-high wrapper (flex item with only absolutely positioned children), and the checkbox itself is `pointer-events-none`, so the click fell through to the row. The wrapper is now full row height. Rows also get a pointer cursor. — `ListView.vue`
 - [bug] Task panel: on short viewports the title disappeared. The title textarea is an `overflow-hidden` flex item (min-height 0), so the column shrank it to nothing once the content overflowed; it is `shrink-0` now. The gap between title and description toolbar is 4px smaller. — `TaskPeek.vue`

@@ -25,13 +25,6 @@ export function titleWithCount(title: string, n: number): string {
   return label ? `(${label}) ${base}` : base
 }
 
-/** Text drawn inside the favicon badge: a single digit fits, more becomes "9+". */
-export function faviconBadgeText(n: number): string {
-  const count = Math.floor(Number.isFinite(n) ? n : 0)
-  if (count <= 0) return ''
-  return count > 9 ? '9+' : String(count)
-}
-
 // ---------- DOM (browser only) ----------
 const SIZE = 64
 let originalHref: string | null | undefined   // undefined = not captured yet, null = page had no icon
@@ -81,15 +74,14 @@ async function drawFavicon(n: number, mine: number) {
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     ctx.drawImage(img, 0, 0, SIZE, SIZE)
-    const text = faviconBadgeText(n)
-    const r = text.length > 1 ? 24 : 20
-    const cx = SIZE - r, cy = r
+    // Just a dot (the count is in the title; digits are unreadable at 16px): accent fill, cut out of
+    // the icon with a transparent ring so it reads on light and dark tab strips alike.
+    const r = 12, cx = SIZE - r - 2, cy = r + 2
+    ctx.globalCompositeOperation = 'destination-out'
+    ctx.beginPath(); ctx.arc(cx, cy, r + 5, 0, Math.PI * 2); ctx.fill()
+    ctx.globalCompositeOperation = 'source-over'
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2)
     ctx.fillStyle = accent(); ctx.fill()
-    ctx.lineWidth = 5; ctx.strokeStyle = '#ffffff'; ctx.stroke()
-    ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
-    ctx.font = `700 ${text.length > 1 ? 26 : 30}px system-ui, sans-serif`
-    ctx.fillText(text, cx, cy + 2)
     link.type = 'image/png'
     link.setAttribute('href', canvas.toDataURL('image/png'))
   } catch { /* the tab title still carries the count */ }

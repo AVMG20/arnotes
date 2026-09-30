@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { faviconBadgeText, formatBadgeCount, stripCount, titleWithCount } from './unreadBadge'
+import { formatBadgeCount, stripCount, titleWithCount } from './unreadBadge'
 
 describe('unread badge helpers', () => {
   it('formats and caps the count', () => {
@@ -19,10 +19,5 @@ describe('unread badge helpers', () => {
   it('strips an existing prefix only at the start', () => {
     expect(stripCount('(99+) Arnotes')).toBe('Arnotes')
     expect(stripCount('Fix (2) bug')).toBe('Fix (2) bug')
-  })
-  it('keeps the favicon text short', () => {
-    expect(faviconBadgeText(0)).toBe('')
-    expect(faviconBadgeText(5)).toBe('5')
-    expect(faviconBadgeText(10)).toBe('9+')
   })
 })
