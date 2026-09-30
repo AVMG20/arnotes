@@ -134,13 +134,13 @@ fn unauthorized() -> ApiError { ApiError(StatusCode::UNAUTHORIZED, "Sign in requ
 fn forbidden() -> ApiError { ApiError(StatusCode::FORBIDDEN, "Employees only".into()) }
 
 #[derive(Debug, Serialize)]
-struct Project {
-    id: i64,
-    name: String,
+pub(crate) struct Project {
+    pub(crate) id: i64,
+    pub(crate) name: String,
     description: String,
     color: String,
     icon: String,
-    identifier: String,
+    pub(crate) identifier: String,
     lead_id: Option<i64>,
     created_at: String,
     // Saved task-property order (property_order.rs); null = default order.
@@ -173,10 +173,10 @@ struct Field { id: i64, project_id: i64, name: String, kind: String, options: Ve
 struct Workspace { group: Group, projects: Vec<Project>, members: Vec<Member>, tasks: Vec<Task>, labels: Vec<Label>, fields: Vec<Field>, project_members: Vec<access::ProjectMember>, saved_views: Vec<views::SavedView>, states: Vec<states::ProjectState>, relations: Vec<states::Relation>, cycles: Vec<cycles::Cycle>, estimate_scales: std::collections::HashMap<i64, String> }
 
 #[derive(Deserialize)]
-struct ProjectInput {
-    name: String, description: String, color: String, icon: String,
-    #[serde(default)] identifier: Option<String>,
-    #[serde(default)] lead_id: Option<i64>,
+pub(crate) struct ProjectInput {
+    pub(crate) name: String, pub(crate) description: String, pub(crate) color: String, pub(crate) icon: String,
+    #[serde(default)] pub(crate) identifier: Option<String>,
+    #[serde(default)] pub(crate) lead_id: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -548,10 +548,17 @@ fn derive_project_identifier(db: &Connection, group_id: i64, name: &str, request
 }
 
 async fn create_project(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<ProjectInput>) -> ApiResult<Project> {
-    let actor = employee(&state, &headers)?;
-    let (_, group_id, actor_role) = active_group(&state, &headers)?;
+    let (actor, group_id, actor_role) = active_group(&state, &headers)?;
+    create_project_as(&state, actor.id, group_id, &actor_role, input).await.map(Json)
+}
+
+/// Creates a project as `actor_id` (Admins and Members only); the creator becomes project admin.
+/// Shared by `POST /projects` and the MCP `create_project` tool.
+pub(crate) async fn create_project_as(state: &AppState, actor_id: i64, group_id: i64, actor_role: &str, input: ProjectInput) -> Result<Project, ApiError> {
+    if actor_role != "Admin" && actor_role != "Member" { return Err(forbidden()); }
     let name = input.name.trim().to_owned();
     validate_project(&input)?;
+    let (state, actor_role) = (state.clone(), actor_role.to_string());
     state.clone().write_tx(move |db| {
         if let Some(lead_id) = input.lead_id { member_group(&db, lead_id, group_id)?; }
         let identifier = derive_project_identifier(&db, group_id, &name, input.identifier.as_deref(), None)?;
@@ -559,10 +566,10 @@ async fn create_project(State(state): State<AppState>, headers: HeaderMap, Json(
             params![name, input.description, input.color, input.icon, identifier, input.lead_id, group_id])?;
         let project = get_project(&db, db.last_insert_rowid())?;
         // Project ACL: the creator (and the lead, if any) become project admins.
-        access::grant(&db, project.id, actor.id, &actor_role, access::ProjectRole::Admin)?;
+        access::grant(&db, project.id, actor_id, &actor_role, access::ProjectRole::Admin)?;
         if let Some(lead_id) = input.lead_id { access::grant_lead(&db, group_id, project.id, lead_id)?; }
-        state.emit(serde_json::json!({"type":"project_changed","group_id":group_id,"project_id":project.id,"actor_id":actor.id}));
-        Ok(Json(project))
+        state.emit(serde_json::json!({"type":"project_changed","group_id":group_id,"project_id":project.id,"actor_id":actor_id}));
+        Ok(project)
     }).await
 }
 

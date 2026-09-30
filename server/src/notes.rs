@@ -8,8 +8,10 @@
 //! * Visibility: `private` (author only), `workspace` (Admin/Member of the group), `project`
 //!   (employees with access to `project_id`). The author always sees and edits their own notes.
 //! * Edit: author; workspace notes: any Admin/Member; project notes: project editor+.
-//!   Delete / restore / purge and visibility changes: the author, or a workspace Admin for any
-//!   non-private note.
+//!   Delete / restore / purge: the author, or a workspace Admin for any non-private note.
+//!   Visibility changes (who it is shared with): the author only — someone who can see a note
+//!   because it was shared with them must not be able to unshare it (they would lose it too);
+//!   a workspace Admin only when the author is gone.
 //! * Soft delete (`deleted_at`); trashed notes are purged after `FOLIO_TRASH_DAYS` (default 30) by
 //!   the trash job (trash.rs). Deleting a project turns its project notes into private notes of
 //!   their author (trigger), so nothing leaks and nothing is lost.
@@ -361,10 +363,16 @@ impl Viewer {
         })
     }
 
-    /// Delete / restore / purge / change visibility.
+    /// Delete / restore / purge.
     fn can_manage(&self, note: &Row) -> bool {
         note.group_id == self.group_id && self.employee()
             && (note.summary.author_id == Some(self.id) || (self.admin() && note.summary.visibility != "private"))
+    }
+
+    /// Change who the note is shared with: the author, or an Admin when the author's account is gone.
+    fn can_share(&self, note: &Row) -> bool {
+        note.group_id == self.group_id && self.employee()
+            && (note.summary.author_id == Some(self.id) || (self.admin() && note.summary.author_id.is_none()))
     }
 
     /// SQL condition (alias `n`) selecting the notes of the group this viewer can see; uses the
@@ -699,7 +707,7 @@ async fn patch_by(state: &AppState, v: Viewer, id: i64, input: PatchInput) -> Re
             let target_project = match input.project_id { Some(p) => p, None => cur.summary.project_id };
             let target_project = if target_vis == "project" { target_project } else { None };
             if (target_vis.as_str(), target_project) != (cur.summary.visibility.as_str(), cur.summary.project_id) {
-                if !v.can_manage(&cur) { return Err(no_manage()); }
+                if !v.can_share(&cur) { return Err(ApiError(StatusCode::FORBIDDEN, "Only the author can change who this note is shared with".into())); }
                 project_id = check_target(db, &v, &target_vis, target_project)?;
                 visibility = target_vis;
             }

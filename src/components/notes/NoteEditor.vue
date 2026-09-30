@@ -62,7 +62,8 @@ const summary = computed(() => noteById.value.get(props.noteId))
 const canEdit = computed(() => !!note.value?.can_edit)
 const isAuthor = computed(() => note.value?.author_id != null && note.value.author_id === me.value?.id)
 const canDelete = computed(() => !!note.value && (isAuthor.value || (isAdmin.value && note.value.visibility !== 'private')))
-const canShare = computed(() => !!note.value && canEdit.value && (isAuthor.value || isAdmin.value))
+// Who it's shared with: the author only (server notes.rs can_share), an Admin just when the author is gone.
+const canShare = computed(() => !!note.value && (isAuthor.value || (isAdmin.value && note.value.author_id == null)))
 const isDirty = () => title.value !== saved.title || content.value !== saved.content
 const busy = () => focused.value || pending > 0 || timer !== undefined || isDirty()
 const author = computed(() => member(note.value?.author_id))

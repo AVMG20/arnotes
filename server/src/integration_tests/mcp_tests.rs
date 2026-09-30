@@ -91,7 +91,7 @@ async fn mcp_handshake_auth_and_transport_rules() {
     assert_eq!(note.status, StatusCode::ACCEPTED);
     assert_eq!(rpc(t, &token, "ping", json!({})).await.body["result"], json!({}));
     let names = tool_names(t, &token).await;
-    for n in ["list_projects", "get_board", "list_tasks", "get_task", "create_task", "update_task", "move_task", "add_comment", "list_notes", "get_note", "create_note", "update_note", "search"] {
+    for n in ["list_projects", "get_board", "list_tasks", "get_task", "create_task", "update_task", "move_task", "add_comment", "create_project", "list_notes", "get_note", "create_note", "update_note", "search"] {
         assert!(names.contains(&n.to_string()), "{n} in {names:?}");
     }
     let listed = rpc(t, &token, "tools/list", json!({})).await;
@@ -147,7 +147,12 @@ async fn mcp_scopes_never_exceed_the_token_or_its_owner() {
     // Specific projects + read-only.
     let (_, ro) = make_token(t, &admin, scopes(json!([web]), "read", json!("none"), "read")).await;
     let names = tool_names(t, &ro).await;
-    assert!(!names.iter().any(|n| ["create_task", "update_task", "move_task", "add_comment", "list_notes", "get_note", "create_note", "update_note"].contains(&n.as_str())), "{names:?}");
+    assert!(!names.iter().any(|n| ["create_task", "update_task", "move_task", "add_comment", "create_project", "list_notes", "get_note", "create_note", "update_note"].contains(&n.as_str())), "{names:?}");
+    // Writing to specific projects only: no new projects (they'd be outside the token's scope).
+    let (_, picked_projects) = make_token(t, &admin, scopes(json!([web]), "write", json!("none"), "read")).await;
+    assert!(!tool_names(t, &picked_projects).await.contains(&"create_project".to_string()));
+    let (err, msg) = tool(t, &picked_projects, "create_project", json!({"name": "Nope"})).await;
+    assert!(err && msg.as_str().unwrap().contains("specific projects"), "{msg}");
     let (_, projects) = tool(t, &ro, "list_projects", json!({})).await;
     let keys: Vec<&str> = projects["projects"].as_array().unwrap().iter().map(|p| p["key"].as_str().unwrap()).collect();
     assert_eq!(keys, vec!["WEBS"]);
@@ -181,6 +186,7 @@ async fn mcp_scopes_never_exceed_the_token_or_its_owner() {
     t.grant(web, client, "viewer");
     let cleo = t.session(client, Some(group));
     let (_, ctok) = make_token(t, &cleo, full()).await;
+    assert!(tool(t, &ctok, "create_project", json!({"name": "Client project"})).await.0, "clients can't create projects");
     let (err, msg) = tool(t, &ctok, "create_task", json!({"project": "WEBS", "title": "client task"})).await;
     assert!(err && msg.as_str().unwrap().contains("view-only"), "{msg}");
     assert!(tool(t, &ctok, "move_task", json!({"task": "WEBS-1", "state": "Done"})).await.0);
@@ -278,4 +284,23 @@ async fn mcp_task_and_note_writes_fire_the_usual_events() {
     assert_eq!(listed["total"], 1);
     let (_, found) = tool(t, &token, "list_notes", json!({"query": "follow"})).await;
     assert_eq!(found["notes"][0]["id"], nid);
+
+    // Create a project, then a task in it.
+    let (err, created) = tool(t, &token, "create_project", json!({"name": "Marketing site", "key": "MKT", "description": "Landing pages"})).await;
+    assert!(!err, "{created}");
+    assert_eq!((created["key"].as_str(), created["name"].as_str()), (Some("MKT"), Some("Marketing site")));
+    assert!(!created["states"].as_array().unwrap().is_empty(), "default workflow states");
+    let (err, task) = tool(t, &token, "create_task", json!({"project": "MKT", "title": "Hero copy"})).await;
+    assert!(!err, "{task}");
+    assert_eq!(task["key"], "MKT-1");
+    assert!(tool(t, &token, "create_project", json!({"name": "Dup", "key": "MKT"})).await.0, "keys are unique");
+
+    // The author changes who the note is shared with.
+    let (err, shared) = tool(t, &token, "update_note", json!({"note": nid, "project": "OPS"})).await;
+    assert!(!err, "{shared}");
+    assert_eq!(shared["visibility"], "project");
+    let (err, private) = tool(t, &token, "update_note", json!({"note": nid, "visibility": "private"})).await;
+    assert!(!err, "{private}");
+    assert_eq!((private["visibility"].as_str(), private["project_id"].clone()), (Some("private"), Value::Null));
+    assert!(tool(t, &token, "update_note", json!({"note": nid, "visibility": "project"})).await.0, "project sharing needs a project");
 }

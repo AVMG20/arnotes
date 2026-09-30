@@ -76,6 +76,7 @@ impl Scopes {
         match &self.projects { ProjectScope::Named(AllWord::All) => true, ProjectScope::Ids(ids) => ids.contains(&project_id) }
     }
     pub fn project_write(&self) -> bool { self.project_access == Access::Write }
+    pub fn projects_all(&self) -> bool { self.projects == ProjectScope::Named(AllWord::All) }
     pub fn notes_any(&self) -> bool { self.notes != NoteScope::Named(NoteWord::None) }
     pub fn notes_all(&self) -> bool { self.notes == NoteScope::Named(NoteWord::All) }
     pub fn notes_write(&self) -> bool { self.notes_any() && self.notes_access == Access::Write }

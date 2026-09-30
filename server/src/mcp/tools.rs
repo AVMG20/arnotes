@@ -24,7 +24,7 @@ const MAX_LIMIT: usize = 200;
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq)]
-enum Needs { Read, TaskWrite, NoteRead, NoteWrite, NoteCreate }
+enum Needs { Read, TaskWrite, ProjectCreate, NoteRead, NoteWrite, NoteCreate }
 
 struct ToolDef { name: &'static str, title: &'static str, needs: Needs, description: &'static str, schema: fn() -> Value }
 
@@ -116,6 +116,15 @@ const TOOLS: &[ToolDef] = &[
     ToolDef { name: "add_comment", title: "Add comment", needs: Needs::TaskWrite,
         description: "Comment on a task (Markdown). Watchers are notified like for comments made in the app.",
         schema: || obj(json!({"task": s_ref("Task key like WEB-12, or id"), "markdown": s_str("Comment text in Markdown")}), &["task", "markdown"]) },
+    ToolDef { name: "create_project", title: "Create project", needs: Needs::ProjectCreate,
+        description: "Create a project (you become its admin). It gets the default workflow states; the key (task prefix) is derived from the name unless given.",
+        schema: || obj(json!({
+            "name": s_str("Project name"),
+            "description": s_str("Short description"),
+            "key": s_str("Task prefix, 2-5 letters/digits (e.g. WEB); derived from the name when omitted"),
+            "color": s_str("Hex color like #3b82f6 (default: picked from the palette)"),
+            "icon": s_str("Icon name: rocket, layers, sparkles, globe, code, megaphone, flag, box, zap, target, bug, book-open, briefcase, … (default rocket)"),
+        }), &["name"]) },
     ToolDef { name: "list_notes", title: "List notes", needs: Needs::NoteRead,
         description: "Notes (knowledge base) this token can read, newest first: id, title, excerpt, #tags, visibility, project.",
         schema: || obj(json!({
@@ -135,12 +144,14 @@ const TOOLS: &[ToolDef] = &[
             "project": s_ref("Project key/name/id for a project note"),
         }), &["title"]) },
     ToolDef { name: "update_note", title: "Update note", needs: Needs::NoteWrite,
-        description: "Edit a note: new title, replace the content (markdown) or append Markdown at the end (append_markdown, keeps existing formatting).",
+        description: "Edit a note: new title, replace the content (markdown) or append Markdown at the end (append_markdown, keeps existing formatting). Only the note's author can change who it is shared with (visibility / project).",
         schema: || obj(json!({
             "note": {"type": "integer", "description": "Note id"},
             "title": s_str("New title"),
             "markdown": s_str("New content (replaces everything)"),
             "append_markdown": s_str("Markdown to add at the end"),
+            "visibility": {"type": "string", "enum": ["private", "workspace", "project"], "description": "Share it: private (only you), workspace (all members) or project (members of `project`)"},
+            "project": s_ref("Project key/name/id to share the note with (implies visibility project)"),
         }), &["note"]) },
 ];
 
@@ -162,6 +173,8 @@ impl Ctx {
         match needs {
             Needs::Read => Ok(()),
             Needs::TaskWrite if !s.project_write() => Err("This token is read-only for projects: it cannot create, move, edit or comment on tasks."),
+            Needs::ProjectCreate if !s.project_write() => Err("This token is read-only for projects: it cannot create projects."),
+            Needs::ProjectCreate if !s.projects_all() => Err("This token is limited to specific projects, so it cannot create new ones."),
             Needs::NoteRead if !s.notes_any() => Err("This token has no access to notes."),
             Needs::NoteWrite | Needs::NoteCreate if !s.notes_write() => Err("This token cannot edit notes."),
             Needs::NoteCreate if !s.notes_all() => Err("This token is limited to specific notes, so it cannot create new ones."),
@@ -212,6 +225,7 @@ impl Ctx {
             "update_task" => self.update_task(args).await,
             "move_task" => self.move_task(args).await,
             "add_comment" => self.add_comment(args).await,
+            "create_project" => self.create_project(args).await,
             "list_notes" => self.state.read(move |db| list_notes(db, &a, &args)).await,
             "get_note" => self.state.read(move |db| get_note(db, &a, &args)).await,
             "create_note" => self.create_note(args).await,
@@ -866,6 +880,30 @@ impl Ctx {
         Ok(json!({"id": comment.id, "task_id": task.id, "created_at": comment.created_at}))
     }
 
+    async fn create_project(&self, args: Args) -> Result<Value, ApiError> {
+        const PALETTE: [&str; 12] = ["#ff5f3d", "#f59e0b", "#84cc16", "#10b981", "#06b6d4", "#3b82f6", "#6366f1", "#a855f7", "#ec4899", "#f43f5e", "#78716c", "#64748b"];
+        let a = self.auth.clone();
+        let name = opt_str(&args, "name")?.unwrap_or_default().trim().to_string();
+        if name.is_empty() { return Err(fail("A project needs a `name`")); }
+        let color = match opt_str(&args, "color")? {
+            Some(c) => c.trim().to_string(),
+            None => PALETTE[name.bytes().map(usize::from).sum::<usize>() % PALETTE.len()].to_string(),
+        };
+        let input = crate::ProjectInput {
+            name, color,
+            description: opt_str(&args, "description")?.unwrap_or_default().to_string(),
+            icon: opt_str(&args, "icon")?.map(norm).unwrap_or_else(|| "rocket".into()),
+            identifier: opt_str(&args, "key")?.map(str::to_string),
+            lead_id: None,
+        };
+        let project = crate::create_project_as(&self.state, a.member_id, a.group_id, &a.role, input).await?;
+        let states = self.state.read(move |db| states_of(db, project.id)).await?;
+        Ok(json!({
+            "id": project.id, "key": project.identifier, "name": project.name,
+            "states": states.iter().map(|s| json!({"id": s.id, "name": s.name, "category": s.category})).collect::<Vec<_>>(),
+        }))
+    }
+
     async fn create_note(&self, args: Args) -> Result<Value, ApiError> {
         let a = self.auth.clone();
         let title = opt_str(&args, "title")?.unwrap_or_default().to_string();
@@ -899,10 +937,20 @@ impl Ctx {
                 _ => None,
             })
         }).await?;
-        if title.is_none() && content.is_none() { return Err(fail("Nothing to change: pass title, markdown or append_markdown")); }
-        let input = crate::notes::PatchInput { title, content, ..Default::default() };
+        let visibility = opt_str(&args, "visibility")?.map(norm);
+        let a3 = a.clone();
+        let project_id = match opt_ref(&args, "project")? {
+            Some(r) => Some(self.state.read(move |db| project_ref(db, &a3, &r).map(|p| p.id)).await?),
+            None => None,
+        };
+        if visibility.as_deref() == Some("project") && project_id.is_none() { return Err(fail("Sharing with a project needs `project`")); }
+        if title.is_none() && content.is_none() && visibility.is_none() && project_id.is_none() {
+            return Err(fail("Nothing to change: pass title, markdown, append_markdown, visibility or project"));
+        }
+        let project_id = match visibility.as_deref() { Some("private" | "workspace") => Some(None), _ => project_id.map(Some) };
+        let input = crate::notes::PatchInput { title, content, visibility, project_id, ..Default::default() };
         let note = crate::notes::patch_as(&self.state, a.member_id, a.group_id, &a.role, id, input).await?;
-        Ok(json!({"id": note.summary.id, "title": note.summary.title, "tags": note.summary.tags, "updated_at": note.summary.updated_at}))
+        Ok(json!({"id": note.summary.id, "title": note.summary.title, "tags": note.summary.tags, "visibility": note.summary.visibility, "project_id": note.summary.project_id, "updated_at": note.summary.updated_at}))
     }
 }
 

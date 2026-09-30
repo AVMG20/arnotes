@@ -33,7 +33,7 @@ function pick(visibility: NoteVisibility, projectId: number | null = null) {
 <template>
   <DropdownMenu>
     <DropdownMenuTrigger as-child :disabled="disabled">
-      <button class="chip max-w-[11rem]" :title="`Visibility: ${current.label}`" :disabled="disabled">
+      <button class="chip max-w-[11rem]" :title="disabled ? `Shared: ${current.label} (only the author can change this)` : `Visibility: ${current.label}`" :disabled="disabled">
         <ProjectIcon v-if="visibility === 'project' && project(projectId)" :project="project(projectId)!" :size="13" />
         <component :is="current.icon" v-else class="size-3.5" />
         <span class="truncate">{{ current.label }}</span>

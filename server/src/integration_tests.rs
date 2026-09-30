@@ -612,8 +612,10 @@ async fn notes_visibility_and_edit_matrix() {
     assert_eq!(patch(client_cookie.clone(), project_note, json!({"title":"x"})).await, StatusCode::FORBIDDEN);
     assert_eq!(patch(other_cookie.clone(), private, json!({"title":"x"})).await, StatusCode::NOT_FOUND);
     assert_eq!(patch(admin_cookie.clone(), project_note, json!({"pinned":true})).await, StatusCode::OK);
-    // Visibility: only the author (or an Admin for non-private notes); targets are validated.
+    // Visibility: only the author — an Admin who sees a shared note can't unshare it (they'd lose it too); targets are validated.
     assert_eq!(patch(other_cookie.clone(), workspace, json!({"visibility":"private"})).await, StatusCode::FORBIDDEN);
+    assert_eq!(patch(admin_cookie.clone(), project_note, json!({"visibility":"private"})).await, StatusCode::FORBIDDEN);
+    assert_eq!(patch(admin_cookie.clone(), workspace, json!({"project_id":project})).await, StatusCode::FORBIDDEN);
     assert_eq!(patch(author_cookie.clone(), private, json!({"visibility":"project"})).await, StatusCode::BAD_REQUEST, "project notes need a project");
     let _ = drain_events(&mut rx);
     assert_eq!(patch(author_cookie.clone(), workspace, json!({"project_id":project})).await, StatusCode::OK, "project_id implies project visibility");
@@ -624,7 +626,7 @@ async fn notes_visibility_and_edit_matrix() {
     assert_eq!(patch(author_cookie.clone(), workspace, json!({"visibility":"workspace"})).await, StatusCode::OK);
     assert_eq!(get(author_cookie.clone(), workspace).await.body["project_id"], Value::Null);
 
-    // Clients may only keep private notes.
+    // Clients never use notes.
     assert_eq!(t.call("POST", "/api/notes", Some(&client_cookie), Some(json!({"visibility":"workspace"}))).await.status, StatusCode::FORBIDDEN);
     assert_eq!(t.call("POST", "/api/notes", Some(&client_cookie), Some(json!({"visibility":"project","project_id":project}))).await.status, StatusCode::FORBIDDEN);
     assert_eq!(t.call("POST", "/api/notes", Some(&client_cookie), Some(json!({"title":"client scratch"}))).await.status, StatusCode::FORBIDDEN);

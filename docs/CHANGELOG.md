@@ -15,6 +15,11 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-09-30 — Only the author changes a note's sharing; MCP create_project + note sharing
+- [bug] An Admin who could see a note only because its author shared it with a project could unshare it (e.g. with the "click the checked project again" toggle) and lose access to it. Visibility changes are now **author-only** (`notes.rs` `can_share`; an Admin only when the author's account is gone); Admins can still delete / restore / purge shared notes (`can_manage`). The UI disables the sharing chip for non-authors ("only the author can change this"). Test: `notes_visibility_and_edit_matrix`. — `notes.rs`, `NoteEditor.vue`, `NoteVisibilityMenu.vue`
+- [feature] MCP `create_project {name, description?, key?, color?, icon?}` (token with changes on **all** projects, Admins/Members): same code as `POST /projects` (`create_project_as` in main.rs; creator becomes project admin, default states), returns `{id, key, name, states}`. Color defaults from the palette, icon to `rocket`. — `mcp/tools.rs`, `mcp/tokens.rs` (`projects_all`), `main.rs`
+- [feature] MCP `update_note` takes `visibility` / `project` so the author can (re)share a note (private / workspace / project). — `mcp/tools.rs`
+
 ### 2026-09-30 — Notes are for the team only; copy the task key; roomier quick create
 - [decision] **Clients never use notes** (notes are internal knowledge; clients follow tasks). Server: `notes.rs` `viewer()` refuses Clients (`403` on every notes/note-attachment endpoint), `Viewer::can_view/can_edit/can_manage`, `VISIBLE` SQL and the trash query require an employee, `check_target` refuses Clients (no private notes either), every note realtime event (`note`, `note_comment`, `note_editing`) carries `audience: employees`; note comments `404`; global search (`search/mod.rs`) and MCP (`*_as` helpers) find no notes for Clients. Existing notes stay in the DB. UI: Notes hidden in the sidebar, `G N`, command palette (Notes scope, New note, Go to Notes, note tags) and the MCP token form; a Client on `#/notes` is sent home. Tests updated (notes matrix, note comments, search ACL, MCP scopes). — `notes.rs`, `search/mod.rs`, `App.vue`, `AppSidebar.vue`, `CommandPalette.vue`, `McpTokens.vue`
 - [ux] Task panel: the task key (`ST-27`) is a button that copies it ("ST-27 copied"). — `TaskPeek.vue`

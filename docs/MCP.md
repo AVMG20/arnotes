@@ -41,6 +41,7 @@ claude mcp add --transport http folio https://folio.example.com/mcp \
 
 Example prompts:
 
+- "Create a project *Marketing site* with key MKT"
 - "Show the WEB board"
 - "What is assigned to me and due this week?"
 - "Create a task in WEB: *Fix the login redirect*, high priority, assign it to me, with a checklist of the steps"
@@ -87,10 +88,11 @@ are limited to http/https/mailto, `#tags` stay plain text, mentions come out as 
 | `update_task {task, title?, description_markdown?, state?, assignee?, priority?, due_date?, start_date?, labels?, estimate?}` | changes | Edit fields; `null` clears |
 | `move_task {task, state?, project?, position?: top\|bottom, before?, after?}` | changes | Change column / order, or move to another project |
 | `add_comment {task, markdown}` | changes | Comment (notifies watchers) |
+| `create_project {name, description?, key?, color?, icon?}` | changes + all projects | New project with the default states; you become its admin (Admins/Members only) |
 | `list_notes {query?, tags?, limit?}` | notes | Notes, newest first (full-text `query`) |
 | `get_note {note}` | notes | Note as Markdown |
 | `create_note {title, markdown?, visibility?, project?}` | all notes + edit | New note (private by default) |
-| `update_note {note, title?, markdown?, append_markdown?}` | notes + edit | Replace or append content |
+| `update_note {note, title?, markdown?, append_markdown?, visibility?, project?}` | notes + edit | Replace or append content; the author can change who it is shared with |
 
 Every change runs through the same code as the app (validation, activity log, inbox notifications, realtime
 updates) and is attributed to the token's owner.
