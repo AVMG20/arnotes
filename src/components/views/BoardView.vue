@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
-import { KanbanSquare, Paperclip, Plus } from '@lucide/vue'
+import { KanbanSquare, Paperclip, Plus, Triangle } from '@lucide/vue'
 import StatusIcon from '@/components/props/StatusIcon.vue'
 import { isClosed, isClosedCategory, taskKey } from '@/lib/meta'
 import type { GroupBy } from '@/lib/types'
 import { activeProject, canAdminProject, canEdit, createTask, data, groupBy, newTask, peekTaskId, viewTasks } from '@/stores/workspace'
 import { statesFor } from '@/stores/states'
+import { cyclesFor, estimateScale } from '@/stores/cycles'
+import { sumEstimates } from '@/lib/cycles'
 import StateMenu from '@/components/states/StateMenu.vue'
 import StateName from '@/components/states/StateName.vue'
 import AddStateColumn from '@/components/states/AddStateColumn.vue'
@@ -18,7 +20,8 @@ import TaskContextMenu from './TaskContextMenu.vue'
 
 const effectiveGroupBy = computed<GroupBy>(() => (groupBy.value === 'none' ? 'status' : groupBy.value))
 const states = computed(() => statesFor(activeProject.value?.id))
-const groups = computed(() => groupTasks(viewTasks.value, effectiveGroupBy.value, { members: data.value.members, labels: data.value.labels, states: states.value }))
+const groups = computed(() => groupTasks(viewTasks.value, effectiveGroupBy.value, { members: data.value.members, labels: data.value.labels, states: states.value, cycles: cyclesFor(activeProject.value?.id) }))
+const showPoints = computed(() => estimateScale(activeProject.value?.id) !== 'off')
 // Workflow states are editable right on the board (project admins): header menu + "Add column".
 const manageStates = computed(() => effectiveGroupBy.value === 'status' && canAdminProject(activeProject.value?.id))
 const renamingId = ref<string | null>(null)
@@ -91,6 +94,7 @@ const { onDragStart, onItemDragOver, onGroupDragOver, onDrop, resetDrag, isDropB
           <StateName v-if="group.state" :state="group.state" :editing="renamingId === group.id" @update:editing="v => renamingId = v ? group.id : null" />
           <span v-else class="text-[12.5px] font-semibold">{{ group.label }}</span>
           <span class="text-[11px] tabular-nums text-faint">{{ group.tasks.length }}</span>
+          <span v-if="showPoints && sumEstimates(group.tasks)" class="inline-flex items-center gap-0.5 text-[11px] tabular-nums text-faint" title="Total estimate"><Triangle class="size-2.5" />{{ sumEstimates(group.tasks) }}</span>
           <span class="ml-auto flex items-center">
             <StateMenu v-if="manageStates && group.state" :state="group.state" @rename="renamingId = group.id" />
             <button v-if="canEdit" type="button" class="grid size-6 place-items-center rounded text-faint hover:bg-accent hover:text-foreground" @click.stop="startAdd(group)">

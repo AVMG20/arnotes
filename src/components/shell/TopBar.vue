@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import {
-  Bell, CalendarDays, ChevronRight, UserRound, Columns3, GanttChart, Home, Inbox, List, PanelLeftOpen, Plus, Search, Settings, Settings2, Sheet, Users,
+  Bell, CalendarDays, ChevronRight, UserRound, Columns3, GanttChart, Home, Inbox, IterationCw, List, PanelLeftOpen, Plus, Search, Settings, Settings2, Sheet, Users,
 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import ProjectIcon from '@/components/ProjectIcon.vue'
@@ -9,6 +9,7 @@ import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import FilterMenu from '@/components/views/FilterMenu.vue'
 import DisplayMenu from '@/components/views/DisplayMenu.vue'
 import SavedViewsMenu from '@/components/views/SavedViewsMenu.vue'
+import CyclesTopBar from '@/components/cycles/CyclesTopBar.vue'
 import type { ViewKind } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { activeProject, canEdit, data, filters, navigate, newTask, openProject, route } from '@/stores/workspace'
@@ -60,6 +61,8 @@ const projectPeople = computed(() => {
           @click="openProject(activeProject.id, v.id)">
           <component :is="v.icon" class="size-3.5" /><span class="hidden lg:inline">{{ v.label }}</span>
         </button>
+        <button title="Cycles" class="flex h-6 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+          @click="navigate({ name: 'cycles', projectId: activeProject.id })"><IterationCw class="size-3.5" /><span class="hidden lg:inline">Cycles</span></button>
       </nav>
       <div class="ml-2 flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
         <SavedViewsMenu />
@@ -75,6 +78,8 @@ const projectPeople = computed(() => {
       </div>
       <Button v-if="canEdit" size="sm" class="h-7 gap-1 px-2.5 text-xs font-semibold" @click="newTask()"><Plus class="size-3.5" /> Task</Button>
     </template>
+
+    <template v-else-if="route.name === 'cycles' && activeProject"><CyclesTopBar /></template>
 
     <!-- Project settings -->
     <template v-else-if="route.name === 'project-settings' && activeProject">

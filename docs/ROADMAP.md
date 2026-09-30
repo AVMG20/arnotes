@@ -27,11 +27,11 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 ## 2. Core product gaps (L)
 - [x] Multi-select + bulk actions in List/Table; table sort, resize, hide columns; expandable subtasks in List
 - [x] Custom workflow states per project (rename/add/reorder statuses, colours, category backlog/unstarted/started/completed/cancelled) — like Plane "States" — editable on Board/List headers + Settings → States; drag-to-reorder states still todo
-- [ ] Cycles / sprints (date-boxed, progress burndown) and Modules / milestones
+- [x] Cycles / sprints (date-boxed, progress + burndown, complete → roll over unfinished tasks) — Modules / milestones still todo
 - [x] Task relations: blocks / blocked by / relates to / duplicate of; show on panel, warn when closing blocked
 - [x] Task checklist inside description (TipTap task list) + progress on cards/rows and in the task panel
 - [ ] Recurring tasks (daily/weekly/monthly) and due-date reminders
-- [ ] Estimates (points) as first-class with totals per group/column
+- [x] Estimates (points) as first-class with totals per group/column (per-project scale off / points / linear)
 - [x] Saved views / custom filters per user (name, filters, grouping, layout), shareable — follow-ups: sidebar list of shared views, reorder
 - [ ] Global search endpoint (server-side full text over titles, descriptions, comments — SQLite FTS5)
 - [~] Archive projects & tasks (instead of delete), trash with restore — tasks done (soft delete, Project settings → Trash, 30-day purge); projects todo

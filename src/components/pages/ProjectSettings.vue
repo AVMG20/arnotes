@@ -19,6 +19,7 @@ import OptionPicker from '@/components/props/OptionPicker.vue'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import ProjectTrash from '@/components/pages/ProjectTrash.vue'
 import ProjectStates from '@/components/states/ProjectStates.vue'
+import EstimateScaleSetting from '@/components/cycles/EstimateScaleSetting.vue'
 import { canEditProject } from '@/stores/workspace'
 import type { Field, FieldKind, Member, ProjectRole } from '@/lib/types'
 import { FIELD_KINDS, PALETTE, PROJECT_ICONS } from '@/lib/meta'
@@ -182,6 +183,8 @@ function removeOption(field: Field, id: string) {
             <Label class="text-xs text-muted-foreground">Project lead</Label>
             <AssigneePicker v-model="form.lead_id" placeholder="No lead" />
           </div>
+
+          <EstimateScaleSetting :project-id="proj.id" :disabled="!canAdmin" />
 
           <div v-if="canAdmin" class="flex items-center justify-between border-t pt-4">
             <Button size="sm" :disabled="!valid || saving" @click="save">Save changes</Button>

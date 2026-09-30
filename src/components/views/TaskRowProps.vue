@@ -10,9 +10,11 @@ import PriorityPicker from '@/components/props/PriorityPicker.vue'
 import DatePicker from '@/components/props/DatePicker.vue'
 import AssigneePicker from '@/components/props/AssigneePicker.vue'
 import FieldValueEditor from '@/components/props/FieldValueEditor.vue'
+import EstimatePicker from '@/components/props/EstimatePicker.vue'
+import CyclePicker from '@/components/props/CyclePicker.vue'
 
 /** The reusable property strip on the right of a list row / bottom of a board card. */
-const props = withDefaults(defineProps<{ task: Task; dense?: boolean }>(), {})
+const props = withDefaults(defineProps<{ task: Task; dense?: boolean; hideCycle?: boolean }>(), {})
 
 function hasValue(value: unknown) {
   return value !== undefined && value !== null && value !== '' && !(Array.isArray(value) && value.length === 0)
@@ -37,6 +39,8 @@ function setField(id: number, value: FieldValue) { updateTask(props.task.id, { f
     <FieldValueEditor v-for="f in visibleFields" :key="f.id" :field="f" :model-value="task.fields[String(f.id)]" :disabled="!canEdit"
       @update:model-value="v => setField(f.id, v)" />
     <span v-if="hiddenCount" class="px-0.5 text-[11px] text-faint">+{{ hiddenCount }}</span>
+    <CyclePicker v-if="task.cycle_id != null && !hideCycle" :model-value="task.cycle_id" :project-id="task.project_id" compact :disabled="!canEdit" @update:model-value="v => updateTask(task.id, { cycle_id: v })" />
+    <EstimatePicker v-if="task.estimate != null" :model-value="task.estimate" :project-id="task.project_id" compact :disabled="!canEdit" @update:model-value="v => updateTask(task.id, { estimate: v })" />
     <PriorityPicker :model-value="task.priority" compact :disabled="!canEdit" @update:model-value="v => updateTask(task.id, { priority: v })" />
     <DatePicker :model-value="task.due_date" compact :overdue="isOverdue(task)" :disabled="!canEdit" @update:model-value="v => updateTask(task.id, { due_date: v })" />
     <AssigneePicker :model-value="task.assignee_id" :project-id="task.project_id" compact :disabled="!canEdit" @update:model-value="v => updateTask(task.id, { assignee_id: v })" />

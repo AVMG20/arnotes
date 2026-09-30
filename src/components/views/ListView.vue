@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
-import { ChevronRight, ClipboardList, Plus } from '@lucide/vue'
+import { ChevronRight, ClipboardList, Plus, Triangle } from '@lucide/vue'
 import { Checkbox } from '@/components/ui/checkbox'
 import StatusPicker from '@/components/props/StatusPicker.vue'
 import { isClosed, taskKey } from '@/lib/meta'
 import { statesFor } from '@/stores/states'
+import { cyclesFor, estimateScale } from '@/stores/cycles'
+import { sumEstimates } from '@/lib/cycles'
+import type { Task, TaskCreate } from '@/lib/types'
 import StateMenu from '@/components/states/StateMenu.vue'
 import StateName from '@/components/states/StateName.vue'
 import AddStateColumn from '@/components/states/AddStateColumn.vue'
@@ -18,11 +21,14 @@ import TaskRowProps from './TaskRowProps.vue'
 import TaskContextMenu from './TaskContextMenu.vue'
 import BulkActionBar from './BulkActionBar.vue'
 
-const groups = computed(() => groupTasks(viewTasks.value, groupBy.value, { members: data.value.members, labels: data.value.labels, states: statesFor(activeProject.value?.id) }))
+// `tasks`/`defaults`: render a subset (e.g. one cycle, CycleDetail.vue) instead of the project view.
+const props = defineProps<{ tasks?: Task[]; defaults?: Partial<TaskCreate>; hideCycle?: boolean }>()
+const groups = computed(() => groupTasks(props.tasks ?? viewTasks.value, groupBy.value, { members: data.value.members, labels: data.value.labels, states: statesFor(activeProject.value?.id), cycles: cyclesFor(activeProject.value?.id) }))
+const showPoints = computed(() => estimateScale(activeProject.value?.id) !== 'off')
 // Workflow states are editable from the group headers (project admins).
 const manageStates = computed(() => groupBy.value === 'status' && canAdminProject(activeProject.value?.id))
 const renamingId = ref<string | null>(null)
-const projectEmpty = computed(() => activeProject.value != null && !data.value.tasks.some(t => t.project_id === activeProject.value!.id))
+const projectEmpty = computed(() => !props.tasks && activeProject.value != null && !data.value.tasks.some(t => t.project_id === activeProject.value!.id))
 
 // ---------- collapse ----------
 const collapsedGroups = ref(new Set<string>())
@@ -56,7 +62,7 @@ function startAdd(group: TaskGroup) {
 function submitAdd(group: TaskGroup) {
   const title = addingValue.value.trim()
   if (!title || !activeProject.value) return
-  createTask({ project_id: activeProject.value.id, title, ...group.addDefaults })
+  createTask({ project_id: activeProject.value.id, title, ...props.defaults, ...group.addDefaults })
   addingValue.value = ''
   nextTick(() => addInputEl.value?.focus())
 }
@@ -116,6 +122,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
           <StateName v-if="group.state" :state="group.state" :editing="renamingId === group.id" @update:editing="v => renamingId = v ? group.id : null" />
           <span v-else class="text-[12.5px] font-semibold">{{ group.label }}</span>
           <span class="text-[11px] tabular-nums text-faint">{{ group.tasks.length }}</span>
+          <span v-if="showPoints && sumEstimates(group.tasks)" class="inline-flex items-center gap-0.5 text-[11px] tabular-nums text-faint" title="Total estimate"><Triangle class="size-2.5" />{{ sumEstimates(group.tasks) }}</span>
           <span class="ml-auto flex items-center">
             <StateMenu v-if="manageStates && group.state" :state="group.state" vertical @rename="renamingId = group.id" />
             <button v-if="canEdit" type="button" class="grid size-6 place-items-center rounded text-faint hover:bg-accent hover:text-foreground" @click.stop="startAdd(group)">
@@ -154,7 +161,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
                 <StatusPicker :model-value="task.state_id" :project-id="task.project_id" :status="task.status" compact :disabled="!canEdit" @update:model-value="v => updateTask(task.id, { state_id: v })" />
                 <span class="min-w-0 flex-1 truncate text-[13px]" :class="isClosed(task.status) && 'text-muted-foreground line-through decoration-faint'">{{ task.title }}</span>
                 <span v-if="subtaskLabel(task.id)" class="shrink-0 text-[11px] tabular-nums text-faint">{{ subtaskLabel(task.id) }}</span>
-                <TaskRowProps :task="task" />
+                <TaskRowProps :task="task" :hide-cycle="hideCycle" />
               </div>
             </TaskContextMenu>
 
@@ -174,7 +181,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
                   </span>
                   <StatusPicker :model-value="sub.state_id" :project-id="sub.project_id" :status="sub.status" compact :disabled="!canEdit" @update:model-value="v => updateTask(sub.id, { state_id: v })" />
                   <span class="min-w-0 flex-1 truncate text-[13px]" :class="isClosed(sub.status) && 'text-muted-foreground line-through decoration-faint'">{{ sub.title }}</span>
-                  <TaskRowProps :task="sub" />
+                  <TaskRowProps :task="sub" :hide-cycle="hideCycle" />
                 </div>
               </TaskContextMenu>
             </template>

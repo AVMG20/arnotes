@@ -44,6 +44,7 @@ function parseHash(): Route {
   if (parts[0] === 'p' && parts[1]) {
     const projectId = Number(parts[1])
     if (parts[2] === 'settings') return { name: 'project-settings', projectId }
+    if (parts[2] === 'cycles') return { name: 'cycles', projectId, ...(Number(parts[3]) > 0 ? { cycleId: Number(parts[3]) } : {}) }
     const view = (['list', 'board', 'table', 'calendar', 'timeline'].includes(parts[2]) ? parts[2] : readPref('folio-view', 'list')) as ViewKind
     return { name: 'project', projectId, view }
   }
@@ -58,6 +59,7 @@ function routeHash(r: Route) {
   switch (r.name) {
     case 'project': return `#/p/${r.projectId}/${r.view}`
     case 'project-settings': return `#/p/${r.projectId}/settings`
+    case 'cycles': return `#/p/${r.projectId}/cycles${r.cycleId ? `/${r.cycleId}` : ''}`
     case 'home': return '#/'
     default: return `#/${r.name}`
   }
@@ -136,12 +138,12 @@ export const subtasksOf = (taskId: number) =>
   data.value.tasks.filter(t => t.parent_id === taskId).sort((a, b) => a.position - b.position || a.id - b.id)
 
 // ---------- filters & display (per session, shared by all views) ----------
-export const filters = reactive<Filters>({ search: '', statuses: [], states: [], priorities: [], assignees: [], labels: [], showCompleted: true, showSubtasks: false })
+export const filters = reactive<Filters>({ search: '', statuses: [], states: [], cycles: [], priorities: [], assignees: [], labels: [], showCompleted: true, showSubtasks: false })
 export const groupBy = ref<GroupBy>((readPref('folio-group', 'status') as GroupBy))
 watch(groupBy, v => writePref('folio-group', v))
-export const filtersActive = computed(() => !!(filters.search || filters.statuses.length || filters.states?.length || filters.priorities.length || filters.assignees.length || filters.labels.length || !filters.showCompleted))
+export const filtersActive = computed(() => !!(filters.search || filters.statuses.length || filters.states?.length || filters.cycles?.length || filters.priorities.length || filters.assignees.length || filters.labels.length || !filters.showCompleted))
 export function clearFilters() {
-  Object.assign(filters, { search: '', statuses: [], states: [], priorities: [], assignees: [], labels: [], showCompleted: true })
+  Object.assign(filters, { search: '', statuses: [], states: [], cycles: [], priorities: [], assignees: [], labels: [], showCompleted: true })
 }
 export function applyFilters(tasks: Task[]) {
   const q = filters.search.trim().toLowerCase()
@@ -150,6 +152,7 @@ export function applyFilters(tasks: Task[]) {
     (filters.showCompleted || !isClosed(t.status)) &&
     (!filters.statuses.length || filters.statuses.includes(t.status)) &&
     (!filters.states?.length || (t.state_id != null && filters.states.includes(t.state_id))) &&
+    (!filters.cycles?.length || filters.cycles.includes(t.cycle_id ?? null)) &&
     (!filters.priorities.length || filters.priorities.includes(t.priority)) &&
     (!filters.assignees.length || filters.assignees.includes(t.assignee_id)) &&
     (!filters.labels.length || t.label_ids.some(id => filters.labels.includes(id))) &&

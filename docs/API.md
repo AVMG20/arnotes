@@ -95,7 +95,12 @@ interface Task {
   created_at: string; updated_at: string; completed_at: string | null
   attachments: number         // attachment count
   state_id: number | null     // workflow state (see "Workflow states"); `status` = legacy status of its category
+  estimate: number | null     // on the project's estimate scale (see "Cycles & estimates")
+  cycle_id: number | null     // cycle of the same project
 }
+type EstimateScale = 'off' | 'points' | 'linear'   // points: 1,2,3,5,8,13 · linear: 0–10 (integers)
+interface Cycle { id: number; project_id: number; name: string; start_date: string; end_date: string   // YYYY-MM-DD, inclusive
+  created_by: number | null; created_at: string; completed_at: string | null }                      // set by "complete"
 type StateCategory = 'backlog' | 'unstarted' | 'started' | 'review' | 'completed' | 'cancelled'
 interface ProjectState { id: number; project_id: number; name: string; color: string; category: StateCategory; position: number }
 interface TaskRelation { id: number; task_id: number; related_id: number; kind: 'blocks' | 'relates_to' | 'duplicate_of'; created_by: number | null; created_at: string }
@@ -134,7 +139,8 @@ interface ProjectMember { project_id: number; member_id: number; role: ProjectRo
 
 ## Workspace snapshot
 
-`GET /workspace` → `{ group: Group, projects: Project[], members: Member[], tasks: Task[], labels: Label[], fields: Field[], project_members: ProjectMember[], saved_views: SavedView[], states: ProjectState[], relations: TaskRelation[] }`
+`GET /workspace` → `{ group: Group, projects: Project[], members: Member[], tasks: Task[], labels: Label[], fields: Field[], project_members: ProjectMember[], saved_views: SavedView[], states: ProjectState[], relations: TaskRelation[], cycles: Cycle[], estimate_scales: Record<projectId, EstimateScale> }`
+(`cycles` = cycles of accessible projects by project, start date; `estimate_scales` = each accessible project's scale.)
 (`states` = workflow states of accessible projects, ordered by project, position; `relations` = task relations whose two tasks are both visible.)
 (`saved_views` = my own views + shared ones, in accessible projects; see "Saved views".)
 Returns 409 `{error:"No workspace"}` when the user has no active group (frontend shows onboarding).
@@ -164,9 +170,9 @@ workspace Admins without a row still have access.
 - `POST /labels {name,color}` → Label; `PUT /labels/{id} {name,color}` → Label; `DELETE /labels/{id}` → 204
 
 ## Tasks
-- `POST /tasks` body: `{project_id, title, description?, status?, priority?, assignee_id?, start_date?, due_date?, parent_id?, label_ids?, fields?, position?}` → Task.
+- `POST /tasks` body: `{project_id, title, description?, status?, priority?, assignee_id?, start_date?, due_date?, parent_id?, label_ids?, fields?, position?, state_id?, estimate?, cycle_id?}` → Task.
   Defaults: status `todo`, priority `none`, position = max in column + 1024.
-- `PATCH /tasks/{id}` body: any subset of `title, description, status, priority, assignee_id, start_date, due_date, position, project_id, parent_id, label_ids` (replace set), `fields` (merge map; `null` value clears). Explicit `null` clears nullable fields. → Task.
+- `PATCH /tasks/{id}` body: any subset of `title, description, status, priority, assignee_id, start_date, due_date, position, project_id, parent_id, label_ids` (replace set), `estimate`, `cycle_id`, `fields` (merge map; `null` value clears). Explicit `null` clears nullable fields. → Task.
   Status change to `done`/`cancelled` sets completed_at; away from it clears. Every meaningful change writes a `kind:'event'` activity row like "changed status from To do to In progress".
 - `DELETE /tasks/{id}` → 204 — **soft delete**: the task and its live sub-tasks move to the project trash (see "Trash"); emits one `task_deleted` per task + `trash_changed`.
 - `GET /tasks/{id}/activity` → `{ updates: ActivityItem[] /* note + event, chronological */, comments: ActivityItem[] }`
@@ -236,7 +242,7 @@ Personal events carry `target_member_id` and are only delivered to that member's
 (`read_sync:true` = read/archive state changed in another tab; just refetch). Every mutation emits
 `{type, group_id, ...}` with type in: `task_changed, task_deleted, project_changed, project_deleted,
 member_changed, field_changed, label_changed, group_changed, comment, task_update, private_description_changed,
-attachments_changed, project_access_changed, watchers_changed, trash_changed, view_changed, state_changed, relation_changed` (`attachments_changed` carries `task_id`, `project_id`;
+attachments_changed, project_access_changed, watchers_changed, trash_changed, view_changed, state_changed, relation_changed, cycle_changed` (`attachments_changed` carries `task_id`, `project_id`;
 `project_access_changed` carries `project_id`, `member_id`).
 Each event carries `actor_id` (member id who caused it).
 Project ACL on the socket: events with a `project_id` are only delivered to members who can access that
@@ -312,6 +318,31 @@ One row per task pair (either direction): `blocks` (A blocks B = B is blocked by
 - Both tasks get an activity event ("added blocking WEB-3" / "added blocked by WEB-1"); emits
   `relation_changed {project_id, task_id, relation_id, related_ids:[a,b], deleted}` once per involved project.
 - Deleting a task cascades its relations. The UI warns (toast) when a task with open blockers is completed.
+
+## Cycles & estimates (`server/src/cycles.rs`)
+Cycles are date-boxed sprints per project; estimates are per-task numbers on a per-project scale.
+- **Estimate scale** (`projects.estimate_scale`, default `off`): `PUT /projects/{id}/estimates {scale}` (project
+  admin) → `{project_id, scale}`; emits `project_changed`. Existing estimates are kept when the scale changes
+  (only new writes are validated), so switching back restores them.
+- **Estimates**: `POST /tasks` / `PATCH /tasks/{id}` accept `estimate` (integer or `null`). Validated against
+  the task's (new) project: `off` → `400 "Estimates are turned off for this project"`; `points` → one of
+  1, 2, 3, 5, 8, 13; `linear` → 0–10; non-integers `400`. Moving a task to another project drops an estimate
+  that doesn't fit the destination scale. Activity: "set estimate to 5" / "cleared the estimate".
+- `POST /projects/{id}/cycles {name (1–80), start_date, end_date}` (project editor+) → Cycle
+  (`end_date ≥ start_date`, max 500 per project; overlapping cycles are allowed).
+- `PUT /cycles/{id} {name?, start_date?, end_date?}` (editor+) → Cycle.
+- `DELETE /cycles/{id}` (project admin) → 204; its tasks stay, with `cycle_id = null`.
+- `POST /cycles/{id}/complete {move_to?: cycleId | null}` (editor+) → `{cycle, moved}`. Sets `completed_at`
+  and moves the cycle's unfinished tasks (not done/cancelled, not trashed) to `move_to` (another
+  not-completed cycle of the same project) or out of any cycle; each moved task gets an activity event.
+  Completing twice → `400`.
+- **Assigning**: `POST /tasks` / `PATCH /tasks/{id}` accept `cycle_id` (or `null`). The cycle must belong to
+  the task's (new) project (`400 "Cycle does not belong to this project"`) and must not be completed
+  (`400 "This cycle is completed"`); moving a task to another project clears its cycle. Activity: "added to
+  cycle Sprint 4" / "removed from cycle Sprint 4".
+- Every cycle change emits `cycle_changed {project_id, cycle_id, deleted}` (clients refetch).
+- Current / upcoming / ended are derived client-side from the dates (`src/lib/cycles.ts → cycleStatus`);
+  the burndown is computed client-side from the cycle's tasks' `completed_at` (`burndownSeries`).
 
 ## Comments, watchers, trash, saved views
 
