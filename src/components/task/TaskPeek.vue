@@ -24,6 +24,7 @@ import { get, put } from '@/lib/api'
 import { taskUploader } from '@/lib/attachments'
 import { taskKey } from '@/lib/meta'
 import { isNarrow } from '@/lib/viewport'
+import { useResizableWidth } from '@/lib/resizable'
 import type { Member } from '@/lib/types'
 import {
   canEditTask, data, deleteTask, editableProjects, isEmployee, label, member, memberHasAccess, peekTaskId, project, subtasksOf, taskById, taskUrl, updateTask,
@@ -72,6 +73,8 @@ function resizeByKey(e: KeyboardEvent) {
   e.preventDefault(); saveWidth()
 }
 function resetWidth() { panelWidth.value = clampWidth(DEFAULT_WIDTH); saveWidth() }
+// Properties column width (inside the panel): 240px minimum, at most leaving ~360px for the description.
+const propsCol = useResizableWidth({ key: 'folio-task-props-width', initial: 240, min: 240, max: () => Math.min(520, panelWidth.value - 360), edge: 'left' })
 const panelStyle = computed(() => (isNarrow.value ? undefined : { width: `${clampWidth(panelWidth.value)}px` }))
 
 // ---------- prev / next cycling through the currently filtered list ----------
@@ -344,7 +347,16 @@ onUnmounted(() => { if (task.value) saveDescription(task.value.id); clearTimeout
             </div>
           </div>
 
-          <TaskProperties :task="task" />
+          <!-- Properties column: drag its left edge to widen (never narrower than the default 240px) -->
+          <div class="relative flex shrink-0">
+            <div v-if="!isNarrow" role="separator" aria-orientation="vertical" aria-label="Resize properties" tabindex="0"
+              :aria-valuenow="propsCol.width.value" :aria-valuemin="propsCol.min"
+              class="group absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize touch-none outline-none" title="Drag to resize · double-click to reset"
+              @pointerdown.prevent="propsCol.start" @dblclick="propsCol.reset" @keydown="propsCol.onKey">
+              <div :class="['mx-auto h-full w-px transition-colors group-hover:bg-primary/60 group-focus-visible:bg-primary', propsCol.resizing.value && 'bg-primary']" />
+            </div>
+            <TaskProperties :task="task" :class="propsCol.resizing.value && 'select-none'" :style="isNarrow ? undefined : { width: `${propsCol.width.value}px` }" />
+          </div>
         </div>
       </template>
     </SheetContent>

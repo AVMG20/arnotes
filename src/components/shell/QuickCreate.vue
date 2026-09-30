@@ -12,10 +12,11 @@ import AssigneePicker from '@/components/props/AssigneePicker.vue'
 import LabelPicker from '@/components/props/LabelPicker.vue'
 import DatePicker from '@/components/props/DatePicker.vue'
 import FieldValueEditor from '@/components/props/FieldValueEditor.vue'
+import RichEditor from '@/components/editor/RichEditor.vue'
 import type { FieldValue, Priority, Status } from '@/lib/types'
 import { categoryOfStatus, taskKey } from '@/lib/meta'
 import { stateById, stateForCategory } from '@/stores/states'
-import { createDraft, createTask, data, editableProjects, fieldsFor, peekTaskId, project } from '@/stores/workspace'
+import { createDraft, createTask, data, editableProjects, fieldsFor, memberHasAccess, peekTaskId, project } from '@/stores/workspace'
 import { toast } from 'vue-sonner'
 
 /** Linear-style "new task" modal driven by `createDraft` (set via newTask()). */
@@ -56,7 +57,7 @@ async function submit() {
   if (!form.value.title.trim() || busy.value || !form.value.project_id) return
   busy.value = true
   const { description, state_id, ...rest } = form.value
-  const task = await createTask({ ...rest, ...(state_id != null ? { state_id } : {}), title: rest.title.trim(), description: description.trim() ? JSON.stringify({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: description.trim() }] }] }) : '' })
+  const task = await createTask({ ...rest, ...(state_id != null ? { state_id } : {}), title: rest.title.trim(), description })
   busy.value = false
   if (!task) return
   const key = taskKey(task, project(task.project_id))
@@ -65,6 +66,7 @@ async function submit() {
   else open.value = false
 }
 function autoGrow(e: Event) { const el = e.target as HTMLTextAreaElement; el.style.height = 'auto'; el.style.height = `${el.scrollHeight}px` }
+const mentionables = computed(() => (form.value.project_id != null ? data.value.members.filter(m => memberHasAccess(m.id, form.value.project_id!)) : []))
 </script>
 
 <template>
@@ -86,8 +88,9 @@ function autoGrow(e: Event) { const el = e.target as HTMLTextAreaElement; el.sty
       <form class="px-4" @submit.prevent="submit">
         <textarea ref="titleEl" v-model="form.title" rows="1" placeholder="Task title" maxlength="200"
           class="mt-3 w-full resize-none bg-transparent text-lg font-semibold tracking-tight outline-none placeholder:text-faint" @input="autoGrow" @keydown.enter.exact.prevent="submit" />
-        <textarea v-model="form.description" rows="3" placeholder="Add description…"
-          class="mt-1 w-full resize-none bg-transparent text-[13px] leading-relaxed outline-none placeholder:text-faint" />
+        <!-- Same rich editor as the task panel (TipTap JSON string; '' when empty). Uploads need a task, so they're off here. -->
+        <RichEditor v-model="form.description" class="mt-1 max-h-[40vh] overflow-y-auto" preset="simple" label="Description"
+          placeholder="Add description, or type / for blocks…" :mentionables="mentionables" />
       </form>
       <div class="flex flex-wrap items-center gap-1.5 px-4 pb-3">
         <StatusPicker v-model="form.state_id" :project-id="form.project_id" :status="form.status" />
