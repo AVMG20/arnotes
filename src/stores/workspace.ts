@@ -6,7 +6,7 @@ import { orderedProperties } from '@/lib/propertyOrder'
 import { layoutPrefs, sameLayout, sidebarLayout, toggleFavorite, type SidebarLayout } from '@/lib/sidebarOrder'
 import { connectRealtime, disconnectRealtime } from '@/stores/realtime'
 import type {
-  ArchivedProject, Field, FieldKind, FieldOption, Filters, GroupBy, Group, Label, Member, PendingInvite, Project, ProjectMember, ProjectRole, Route,
+  ArchivedProject, Field, FieldKind, FieldOption, Filters, GroupBy, Group, Label, Member, PendingInvite, Project, ProjectMember, ProjectPref, ProjectRole, Route,
   Task, TaskCreate, TaskPatch, ViewKind, Workspace,
 } from '@/lib/types'
 
@@ -244,7 +244,9 @@ export async function createGroup(name: string) {
   try { await post<Group>('/groups', { name }); await switchReload() } catch (e) { fail(e) }
 }
 export async function switchGroup(id: number) {
-  try { await post(`/groups/${id}/activate`); await switchReload(); navigate({ name: 'home' }) } catch (e) { fail(e) }
+  // A failed switch usually means the workspace was deleted or I was removed while I was elsewhere
+  // (realtime events only reach sockets of the active workspace): refresh the switcher's list.
+  try { await post(`/groups/${id}/activate`); await switchReload(); navigate({ name: 'home' }) } catch (e) { fail(e); void loadGroups().catch(() => {}) }
 }
 async function switchReload() {
   peekTaskId.value = null
@@ -515,12 +517,23 @@ export async function setPropertyOrder(projectId: number, order: string[]) {
 // ---------- favourite projects + sidebar order (per user; server project_prefs.rs) ----------
 /** The sidebar's favourites and other projects in the signed-in user's saved order (lib/sidebarOrder.ts). */
 export const sidebarProjects = computed(() => sidebarLayout(data.value.projects, data.value.project_prefs))
-/** Saves the whole layout: optimistic, rolled back with a toast on failure. */
-export async function setSidebarLayout(layout: SidebarLayout) {
-  if (sameLayout(layout, sidebarProjects.value)) return
-  const before = data.value.project_prefs
+// Saves run one at a time and only the newest layout is sent, so quick drags can't reach the
+// server out of order; a failure reloads the server's layout instead of restoring a stale snapshot.
+let prefsSeq = 0
+let prefsChain: Promise<void> = Promise.resolve()
+/** Saves the whole layout: optimistic, serialized, the server's reply wins; a toast on failure. */
+export function setSidebarLayout(layout: SidebarLayout) {
+  if (sameLayout(layout, sidebarProjects.value)) return prefsChain
   data.value = { ...data.value, project_prefs: layoutPrefs(layout) }
-  try { await put('/projects/prefs', layout) } catch (e) { data.value = { ...data.value, project_prefs: before }; fail(e) }
+  const mine = ++prefsSeq
+  prefsChain = prefsChain.then(async () => {
+    if (mine !== prefsSeq) return   // a newer layout is queued; it carries this change too
+    try {
+      const saved = await put<ProjectPref[]>('/projects/prefs', layout)
+      if (mine === prefsSeq) data.value = { ...data.value, project_prefs: saved }
+    } catch (e) { fail(e); if (mine === prefsSeq) void refresh() }
+  })
+  return prefsChain
 }
 export const toggleFavoriteProject = (projectId: number) => setSidebarLayout(toggleFavorite(sidebarProjects.value, projectId))
 

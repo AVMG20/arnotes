@@ -20,7 +20,8 @@ export function slugify(text: string, max = 60): string {
   const slug = text.normalize('NFKD').replace(/\p{M}+/gu, '').toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '')
     .slice(0, max).replace(/-+$/g, '')
-  return slug || 'untitled'
+  // Windows device names (CON, NUL, COM1…) cannot be file or folder names there.
+  return /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(slug) ? `${slug}-note` : slug || 'untitled'
 }
 
 /** `base.ext`, or `base-2.ext`, `base-3.ext`… when that path (compared case-insensitively) is taken; records the result in `used`. */

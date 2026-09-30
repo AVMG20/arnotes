@@ -48,7 +48,8 @@ export function buildNotificationText(
 export function showDesktopNotification(text: NotificationText, onOpen: () => void, icon?: string): Notification | null {
   if (!desktopNotificationsSupported()) return null
   try {
-    const notification = new Notification(text.title, { body: text.body, tag: text.tag, ...(icon ? { icon } : {}) })
+    // renotify: a repeat for the same task (same tag) alerts again instead of replacing silently.
+    const notification = new Notification(text.title, { body: text.body, tag: text.tag, renotify: true, ...(icon ? { icon } : {}) } as NotificationOptions)
     notification.onclick = () => { window.focus(); onOpen(); notification.close() }
     return notification
   } catch { return null }   // e.g. Android Chrome requires a service worker

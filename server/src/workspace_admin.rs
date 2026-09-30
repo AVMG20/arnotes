@@ -143,6 +143,9 @@ fn delete_everything(db: &Connection, id: i64) -> Result<(), ApiError> {
         [id])?;
     db.execute("DELETE FROM tasks WHERE project_id IN (SELECT id FROM projects WHERE group_id=?)", [id])?;
     db.execute("DELETE FROM notes WHERE group_id=?", [id])?;
+    // Explicit: databases migrated from the pre-groups schema have `projects.group_id` without
+    // ON DELETE CASCADE (db.rs legacy ALTER), so the group delete below would hit the FK.
+    db.execute("DELETE FROM projects WHERE group_id=?", [id])?;
     if db.execute("DELETE FROM groups WHERE id=?", [id])? == 0 { return Err(not_found()); }
     Ok(())
 }

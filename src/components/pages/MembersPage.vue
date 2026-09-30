@@ -82,7 +82,7 @@ async function loadInvites() {
   finally { invitesLoading.value = false }
 }
 onMounted(loadInvites)
-watch(() => [data.value.group.id, isAdmin.value], loadInvites)
+watch([() => data.value.group.id, isAdmin], loadInvites)
 function confirmRevoke(invite: PendingInvite) {
   void confirmDialog({
     title: invite.email ? `Revoke the invite for ${invite.email}?` : 'Revoke this invite link?',

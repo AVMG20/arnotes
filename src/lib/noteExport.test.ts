@@ -10,6 +10,9 @@ const note = (over: Partial<ExportableNote> & { md?: string }): ExportableNote =
 describe('slugify', () => {
   it('lowercases, strips accents and punctuation', () => {
     expect(slugify('Sprint Plan: Q3 / 2026!')).toBe('sprint-plan-q3-2026')
+    expect(slugify('CON')).toBe('con-note')
+    expect(slugify('com1')).toBe('com1-note')
+    expect(slugify('Aux planning')).toBe('aux-planning')
     expect(slugify('Café déjà vu')).toBe('cafe-deja-vu')
   })
   it('keeps non-latin letters, falls back for empty results', () => {

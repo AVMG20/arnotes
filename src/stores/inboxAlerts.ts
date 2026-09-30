@@ -40,20 +40,35 @@ export function refreshDesktopPermission() {
   if (desktopNotificationsSupported()) desktopPermission.value = Notification.permission
 }
 
-const shown = new Set<number>()
+type AlertEvent = { notification_id: number; task_id: number; kind: string; actor_id?: number | null; project_id?: number }
+const ctx = () => ({ enabled: desktopEnabled.value, permission: desktopNotificationsSupported() ? Notification.permission : undefined, hidden: document.hidden, meId: me.value?.id })
 
-onServerEvent(async m => {
+// Events are batched: one `GET /inbox` per burst (e.g. a bulk assign) instead of one per event.
+// No per-id dedupe on purpose: the server merges repeat comments / status changes into the same
+// unread row (same id), and each of those should alert again (same `tag` replaces the old one).
+let pending: AlertEvent[] = []
+let flushTimer: ReturnType<typeof setTimeout> | null = null
+
+onServerEvent(m => {
   if (m.type !== 'notification') return
   const e = m as typeof m & { kind?: string; read_sync?: boolean; notification_id?: number }
   if (e.read_sync || e.notification_id == null || e.task_id == null || !e.kind) return
-  const ctx = { enabled: desktopEnabled.value, permission: desktopNotificationsSupported() ? Notification.permission : undefined, hidden: document.hidden, meId: me.value?.id }
-  if (!shouldNotify(ctx, { actor_id: e.actor_id ?? null, read_at: null, archived_at: null })) return
-  if (shown.has(e.notification_id)) return
-  shown.add(e.notification_id)
-  if (shown.size > 200) shown.delete(shown.values().next().value as number)
+  if (!shouldNotify(ctx(), { actor_id: e.actor_id ?? null, read_at: null, archived_at: null })) return
+  pending = [...pending.filter(p => p.notification_id !== e.notification_id), { notification_id: e.notification_id, task_id: e.task_id, kind: e.kind, actor_id: e.actor_id, project_id: e.project_id }]
+  flushTimer ??= setTimeout(() => { flushTimer = null; void flush() }, 250)
+})
+
+async function flush() {
+  const batch = pending
+  pending = []
+  let fetched: InboxNotification[] = []
+  try { fetched = (await get<{ notifications: InboxNotification[] }>('/inbox?filter=unread&archived=0')).notifications } catch { /* fall back below */ }
+  for (const e of batch) notifyOne(e, fetched.find(x => x.id === e.notification_id))
+}
+
+function notifyOne(e: AlertEvent, found: InboxNotification | undefined) {
   const taskId = e.task_id
-  let n: InboxNotification | undefined
-  try { n = (await get<{ notifications: InboxNotification[] }>('/inbox?filter=unread&archived=0')).notifications.find(x => x.id === e.notification_id) } catch { /* fall back below */ }
+  let n = found
   if (!n) {
     const t = taskById.value.get(taskId)
     if (!t) return
@@ -64,6 +79,6 @@ onServerEvent(async m => {
     } as InboxNotification
   }
   // Re-check with the fetched item (it may have been read in another tab meanwhile) and the tab state now.
-  if (!shouldNotify({ ...ctx, hidden: document.hidden }, n)) return
+  if (!shouldNotify(ctx(), n)) return
   showDesktopNotification(buildNotificationText(n, describe(n)), () => { peekTaskId.value = taskId }, baseIconHref())
-})
+}

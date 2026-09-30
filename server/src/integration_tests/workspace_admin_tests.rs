@@ -108,6 +108,19 @@ async fn members_and_clients_can_leave_but_not_the_last_admin() {
     t.grant(project, mia, "editor");
     t.grant(project, cleo, "viewer");
     let mia_second_session = t.session(mia, Some(group));
+    // Personal rows in this workspace that leaving must clean up (kept in the other workspace).
+    let other_project: i64 = t.exec(|db| {
+        db.execute("INSERT INTO projects(name,description,color,icon,identifier,group_id) VALUES('Elsewhere','','#000','rocket','ELS',?)", [other]).unwrap();
+        db.last_insert_rowid()
+    });
+    let task = t.task(&admin_cookie, project, "Mention Mia").await["id"].as_i64().unwrap();
+    t.exec(|db| {
+        for (g, tag) in [(group, "leave-here"), (other, "leave-other")] {
+            db.execute("INSERT INTO mcp_tokens(member_id,group_id,name,token_hash,prefix,scopes) VALUES(?,?,'tok',?,'arnotes_mcp_x','{}')", params![mia, g, tag]).unwrap();
+        }
+        db.execute("INSERT INTO notifications(member_id,group_id,task_id,project_id,kind) VALUES(?,?,?,?,'mention')", params![mia, group, task, project]).unwrap();
+        db.execute("INSERT INTO member_project_prefs(member_id,project_id,favorite,position) VALUES(?,?,1,0),(?,?,1,0)", params![mia, project, mia, other_project]).unwrap();
+    });
 
     // The last Admin is refused, in every way to reach the endpoint.
     let res = t.call("POST", &format!("/api/groups/{group}/leave"), Some(&admin_cookie), None).await;
@@ -123,6 +136,13 @@ async fn members_and_clients_can_leave_but_not_the_last_admin() {
         db.query_row("SELECT COUNT(*) FROM group_members WHERE group_id=? AND member_id=?", [group, mia], |r| r.get(0)).unwrap(),
         db.query_row("SELECT COUNT(*) FROM project_members WHERE project_id=? AND member_id=?", [project, mia], |r| r.get(0)).unwrap()));
     assert_eq!((gm, pm), (0, 0));
+    let per_group = |sql: &str, g: i64| -> i64 { t.exec(|db| db.query_row(sql, params![mia, g], |r| r.get(0)).unwrap()) };
+    let live_tokens = "SELECT COUNT(*) FROM mcp_tokens WHERE member_id=? AND group_id=? AND revoked_at IS NULL";
+    let prefs = "SELECT COUNT(*) FROM member_project_prefs mp JOIN projects p ON p.id=mp.project_id WHERE mp.member_id=? AND p.group_id=?";
+    assert_eq!(per_group(live_tokens, group), 0, "MCP tokens for the left workspace are revoked");
+    assert_eq!(per_group(live_tokens, other), 1, "tokens for other workspaces stay");
+    assert_eq!(per_group("SELECT COUNT(*) FROM notifications WHERE member_id=? AND group_id=?", group), 0, "inbox rows of the left workspace are gone");
+    assert_eq!((per_group(prefs, group), per_group(prefs, other)), (0, 1), "sidebar prefs only dropped for the left workspace");
     assert_eq!(active(t, &mia_cookie).await, Some(other));
     assert_eq!(active(t, &mia_second_session).await, Some(other), "other sessions of the same person move too");
     let ws = t.call("GET", "/api/workspace", Some(&mia_cookie), None).await;
@@ -221,6 +241,7 @@ async fn populate(t: &TestApp, cookie: &str, group: i64, admin: i64, project: i6
         run("INSERT INTO mcp_tokens(member_id,group_id,name,token_hash,prefix,scopes) VALUES(?,?,'tok',?,'arnotes_mcp_x','{\"projects\":[1]}')", params![admin, group, format!("hash-{tag}")]);
         run("INSERT INTO notifications(member_id,group_id,task_id,project_id,kind) VALUES(?,?,?,?,'mention')", params![admin, group, task, project]);
         run("INSERT INTO note_comments(note_id,author_id,body) VALUES(?,?,'nc')", params![note, admin]);
+        run("INSERT INTO member_project_prefs(member_id,project_id,favorite,position) VALUES(?,?,1,0)", params![admin, project]);
     });
     files
 }
@@ -235,6 +256,7 @@ const OWNED: &[(&str, &str)] = &[
     ("cycles", "project_id IN (SELECT id FROM projects WHERE group_id=?1)"),
     ("saved_views", "project_id IN (SELECT id FROM projects WHERE group_id=?1)"),
     ("task_templates", "project_id IN (SELECT id FROM projects WHERE group_id=?1)"),
+    ("member_project_prefs", "project_id IN (SELECT id FROM projects WHERE group_id=?1)"),
     ("tasks", "project_id IN (SELECT id FROM projects WHERE group_id=?1)"),
     ("task_labels", "task_id IN (SELECT t.id FROM tasks t JOIN projects p ON p.id=t.project_id WHERE p.group_id=?1)"),
     ("task_field_values", "task_id IN (SELECT t.id FROM tasks t JOIN projects p ON p.id=t.project_id WHERE p.group_id=?1)"),

@@ -195,7 +195,7 @@ const MARKDOWN_SIGNALS: RegExp[] = [
   /^\s*([-*_])(\s*\1){2,}\s*$/m, // rule
   /^\|.+\|\s*\n\|?\s*:?-{2,}/m, // table
   /\*\*[^*\n]+\*\*/, // bold
-  /(^|[^\w*])\*(?=[^\s*])[^*\n]*[^\s*]\*(?![\w*])|(^|[^\w*])\*[^\s*]\*(?![\w*])/, // *italic* (not `3 * 4 * 5`; `_x_` is too common in identifiers)
+  /(^|[^\w*/])\*\w(?:[^*\n]*\w)?\*(?![\w*/])/, // *italic*: word chars just inside the stars (not `3 * 4 * 5` or `src/*/x` globs; `_x_` is too common in identifiers)
   /~~[^~\n]+~~/, // strike
   /==[^=\n]+==/, // highlight
   /`[^`\n]+`/, // code

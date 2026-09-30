@@ -158,6 +158,8 @@ describe('looksLikeMarkdown heuristic', () => {
     expect(looksLikeMarkdown('3 * 4 * 5')).toBe(false)
     expect(looksLikeMarkdown('a_b_c and _x_')).toBe(false)
     expect(looksLikeMarkdown('glob *.ts and *.js files')).toBe(false)
+    expect(looksLikeMarkdown('src/*/index.ts or lib/*/x')).toBe(false)
+    expect(looksLikeMarkdown('*emphasised text*, then more')).toBe(true)
   })
   it('pasting prose with *italic* converts it', () => {
     const r = paste('an *emphasised* word')
