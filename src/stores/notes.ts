@@ -13,16 +13,16 @@ import { aiConfig, loadAiConfig } from '@/lib/editor/ai'
  * Realtime `note` events patch the list and are re-published on `remoteNote` so the open editor
  * can decide whether to reload (it doesn't while I'm editing).
  */
-export type NotesScope = 'all' | 'mine' | 'workspace' | 'project'
+/** List view: all notes · shared (visible to others) · pinned. Trash is its own route. */
+export type NotesScope = 'all' | 'shared' | 'pinned'
 
 export const notes = shallowRef<NoteSummary[]>([])
 export const notesLoaded = ref(false)
 export const notesLoading = ref(false)
 /** Search box (kept across navigation): `#tag` tokens + free text. */
 export const notesQuery = ref('')
-export const notesScope = ref<NotesScope>(readPref('folio-notes-scope', 'all') as NotesScope)
-/** With scope `project`: one project, or null = any project. */
-export const notesProject = ref<number | null>(null)
+const storedScope = readPref('folio-notes-scope', 'all')
+export const notesScope = ref<NotesScope>(storedScope === 'shared' || storedScope === 'pinned' ? storedScope : 'all')
 watch(notesScope, v => writePref('folio-notes-scope', v))
 
 export const trash = shallowRef<NoteSummary[]>([])
@@ -81,7 +81,7 @@ export function ensureNotes() {
 watch(() => data.value.group.id, (id, old) => {
   if (!old || id === old) return
   notes.value = []; trash.value = []; trashLoaded = false; notesLoaded.value = false
-  notesQuery.value = ''; notesProject.value = null
+  notesQuery.value = ''
   if (id) void loadNotes()
 })
 watch(connected, (v, old) => { if (v && old === false && notesLoaded.value) void loadNotes() })

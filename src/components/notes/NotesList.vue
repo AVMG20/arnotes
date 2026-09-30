@@ -1,26 +1,26 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { Loader2, Lock, NotebookPen, Pin, Plus, Search, Tags, Users, X } from '@lucide/vue'
-import WorkspaceSelect from '@/components/WorkspaceSelect.vue'
+import { Loader2, Lock, NotebookPen, Pin, Plus, Search, Users, X } from '@lucide/vue'
+import NotesViewPicker from '@/components/notes/NotesViewPicker.vue'
 import ProjectIcon from '@/components/ProjectIcon.vue'
 import { timeAgo } from '@/lib/meta'
 import { completeTrailingTag, parseQuery, snippetParts, tagChipStyle } from '@/lib/tags'
 import type { NoteSummary } from '@/lib/types'
 import { cn } from '@/lib/utils'
-import { data, isEmployee, project } from '@/stores/workspace'
+import { project } from '@/stores/workspace'
 import type { NotesScope } from '@/stores/notes'
 
 export interface NoteRow { note: NoteSummary; snippet?: string }
 
-/** Middle pane: search (understands `#tag` tokens), scope chips, the note list. */
+/** The notes pane: view/tag picker, search (understands `#tag` tokens), the note list. */
 const props = defineProps<{
   rows: NoteRow[]; selectedId: number | null; loading: boolean; searching: boolean
-  knownTags: string[]; matchedTags: Set<string>; pinnedOnly: boolean; canCreate: boolean
+  knownTags: string[]; matchedTags: Set<string>; canCreate: boolean
+  notes: NoteSummary[]; trash: boolean; trashCount?: number
 }>()
 const query = defineModel<string>('query', { required: true })
 const scope = defineModel<NotesScope>('scope', { required: true })
-const projectId = defineModel<number | null>('projectId', { required: true })
-const emit = defineEmits<{ open: [id: number]; move: [delta: number]; enter: []; create: []; tags: []; clearPinned: [] }>()
+const emit = defineEmits<{ open: [id: number]; move: [delta: number]; enter: []; create: []; trash: []; leaveTrash: [] }>()
 
 const input = ref<HTMLInputElement>()
 defineExpose({ focusSearch: () => { input.value?.focus(); input.value?.select() } })
@@ -43,14 +43,8 @@ function onKeydown(e: KeyboardEvent) {
   else if (e.key === 'Escape') { if (query.value) { e.stopPropagation(); query.value = '' } else input.value?.blur() }
 }
 
-const SCOPES = computed(() => ([
-  { id: 'all', label: 'All' }, { id: 'mine', label: 'Mine' },
-  ...(isEmployee.value ? [{ id: 'workspace', label: 'Workspace' }] : []),
-  { id: 'project', label: 'Project' },
-] as { id: NotesScope; label: string }[]))
-const projectOptions = computed(() => [{ value: null, label: 'All projects' }, ...data.value.projects.map(p => ({ value: p.id as number | null, label: p.name }))])
 
-const empty = computed(() => (query.value.trim() ? 'No notes match' : props.pinnedOnly ? 'No pinned notes' : scope.value === 'all' ? 'No notes yet' : 'No notes here'))
+const empty = computed(() => (query.value.trim() ? 'No notes match' : scope.value === 'pinned' ? 'No pinned notes' : scope.value === 'shared' ? 'No shared notes' : 'No notes yet'))
 const list = ref<HTMLElement>()
 watch(() => props.selectedId, id => nextTick(() => list.value?.querySelector(`[data-note-id="${id}"]`)?.scrollIntoView({ block: 'nearest' })))
 </script>
@@ -60,9 +54,13 @@ watch(() => props.selectedId, id => nextTick(() => list.value?.querySelector(`[d
     <!-- Search -->
     <div class="space-y-2 border-b p-2">
       <div class="flex items-center gap-1.5">
-        <button class="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground lg:hidden" aria-label="Tags" title="Tags" @click="emit('tags')">
-          <Tags class="size-4" />
+        <NotesViewPicker v-model:scope="scope" v-model:query="query" class="min-w-0 flex-1" :notes="notes" :trash="trash" :trash-count="trashCount"
+          @trash="emit('trash')" @leave-trash="emit('leaveTrash')" />
+        <button v-if="canCreate" class="grid size-9 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground hover:bg-primary/90" title="New note  C" aria-label="New note" @click="emit('create')">
+          <Plus class="size-4" />
         </button>
+      </div>
+      <div class="flex items-center gap-1.5">
         <label class="relative min-w-0 flex-1">
           <Search class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-faint" />
           <input ref="input" v-model="query" placeholder="Search or #tag…" aria-label="Search notes" spellcheck="false"
@@ -72,24 +70,12 @@ watch(() => props.selectedId, id => nextTick(() => list.value?.querySelector(`[d
             <X class="size-3" />
           </button>
         </label>
-        <button v-if="canCreate" class="grid size-7 shrink-0 place-items-center rounded-md bg-primary text-primary-foreground hover:bg-primary/90" title="New note  C" aria-label="New note" @click="emit('create')">
-          <Plus class="size-4" />
-        </button>
       </div>
       <div v-if="suggestions.length" class="flex flex-wrap items-center gap-1">
         <button v-for="(tag, i) in suggestions" :key="tag" class="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[11px] font-medium" :style="tagChipStyle(tag, i === 0)" @mousedown.prevent="complete(tag)">
           #{{ tag }}<span v-if="i === 0" class="kbd h-3.5 min-w-0 px-0.5 text-[9px]">Tab</span>
         </button>
       </div>
-      <div class="flex items-center gap-1">
-        <button v-for="s in SCOPES" :key="s.id" :aria-pressed="scope === s.id"
-          :class="cn('h-6 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground', scope === s.id && 'bg-accent text-foreground')"
-          @click="scope = s.id">{{ s.label }}</button>
-        <button v-if="pinnedOnly" class="ml-auto inline-flex h-6 items-center gap-1 rounded-md bg-accent px-2 text-xs font-medium" title="Show all notes" @click="emit('clearPinned')">
-          <Pin class="size-3" /> Pinned <X class="size-3 text-faint" />
-        </button>
-      </div>
-      <WorkspaceSelect v-if="scope === 'project'" v-model="projectId" :options="projectOptions" label="Project" />
     </div>
 
     <!-- List -->

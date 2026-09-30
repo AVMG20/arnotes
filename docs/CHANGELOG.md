@@ -15,6 +15,10 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-09-30 — Notes: one list pane (views + tags in a dropdown)
+- [ux] Notes page is now list · editor (user request: two sidebars felt cramped). The tags sidebar and the All/Mine/Workspace/Project chips are replaced by one searchable dropdown above the list (`NotesViewPicker.vue`, modelled on the user's own notes app): Views (All notes · Shared · Pinned · Trash) and every tag with its count. Picking a tag makes it the query's only `#tag` token, so the search box stays the single filter. `NotesTagsPanel.vue` deleted; `NotesScope` is now `all | shared | pinned` (old stored values fall back to `all`). — `components/notes/*`, `stores/notes.ts`
+- [ux] Visibility picker offers only **Private** (default) and **Workspace**; new notes are private (workspace when created from the Shared view). Existing project notes still show their project; the backend keeps `project` visibility (MCP/API). — `NoteVisibilityMenu.vue`, `NotesPage.vue`
+
 ### 2026-09-30 — MCP server + tokens
 - [backend] **Personal MCP tokens** (`server/src/mcp/tokens.rs`, table `mcp_tokens`): `folio_mcp_<base64url 256-bit>` shown once,
   SHA-256 stored (like invites), display prefix, JSON scopes `{projects: 'all'|ids, project_access, notes: 'none'|'all'|ids,

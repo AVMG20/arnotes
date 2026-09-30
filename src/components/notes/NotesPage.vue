@@ -1,29 +1,27 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { ArrowLeft, NotebookPen, Plus } from '@lucide/vue'
-import NotesTagsPanel from '@/components/notes/NotesTagsPanel.vue'
+import { NotebookPen, Plus } from '@lucide/vue'
 import NotesList, { type NoteRow } from '@/components/notes/NotesList.vue'
 import NoteEditor from '@/components/notes/NoteEditor.vue'
 import NotesTrash from '@/components/notes/NotesTrash.vue'
 import { appendTagToContent, expandTagToken, matchesTagRequirements, matchesText, parseQuery } from '@/lib/tags'
 import type { NoteSearchHit, NoteSummary, NoteVisibility } from '@/lib/types'
-import { me, navigate, peekTaskId, route } from '@/stores/workspace'
+import { isEmployee, navigate, peekTaskId, route } from '@/stores/workspace'
 import {
-  compareNotes, ensureNotes, knownTags, loadAiConfig, newNote, notes, notesLoaded, notesLoading, notesProject, notesQuery, notesScope,
-  searchNotes,
+  compareNotes, ensureNotes, knownTags, loadAiConfig, newNote, notes, notesLoaded, notesLoading, notesQuery, notesScope,
+  searchNotes, trash,
 } from '@/stores/notes'
 
 /*
- * Notes (knowledge base): tags panel · list · editor. Routes `#/notes`, `#/notes/{id}`,
- * `#/notes/trash`. The search box is the filter: `#tag` tokens (prefix-expanding, all must match)
- * + free text (client-side over title/excerpt/tags, merged with server FTS from 3 chars).
- * Narrow screens show one pane at a time (list ↔ editor, tags behind a button).
+ * Notes (knowledge base): list · editor. Views (All / Shared / Pinned / Trash) and tags live in one
+ * dropdown above the list (NotesViewPicker). Routes `#/notes`, `#/notes/{id}`, `#/notes/trash`.
+ * The search box is the filter: `#tag` tokens (prefix-expanding, all must match) + free text
+ * (client-side over title/excerpt/tags, merged with server search). Notes are private by default
+ * and can be shared with the workspace. Narrow screens show one pane at a time (list ↔ editor).
  * Keys: c new note · / search · ↑/↓ or j/k move through the list.
  */
 const noteId = computed(() => (route.value.name === 'notes' ? route.value.noteId ?? null : null))
 const inTrash = computed(() => route.value.name === 'notes' && !!route.value.trash)
-const pinnedOnly = ref(false)
-const showTags = ref(false)
 const listRef = ref<InstanceType<typeof NotesList> | null>(null)
 
 onMounted(() => {
@@ -38,12 +36,9 @@ const parsed = computed(() => parseQuery(notesQuery.value))
 const requirements = computed(() => parsed.value.tags.map(t => expandTagToken(t, knownTags.value)))
 const matchedTags = computed(() => new Set(requirements.value.flat()))
 function inScope(n: NoteSummary) {
-  switch (notesScope.value) {
-    case 'mine': return n.author_id === me.value?.id
-    case 'workspace': return n.visibility === 'workspace'
-    case 'project': return n.visibility === 'project' && (notesProject.value == null || n.project_id === notesProject.value)
-    default: return true
-  }
+  if (notesScope.value === 'shared') return n.visibility !== 'private'
+  if (notesScope.value === 'pinned') return n.pinned
+  return true
 }
 const scoped = computed(() => notes.value.filter(inScope))
 
@@ -71,7 +66,6 @@ const rows = computed<NoteRow[]>(() => {
   const hits = text.length >= 2 ? serverHits.value : new Map<number, NoteSearchHit>()
   const out: NoteRow[] = []
   for (const note of scoped.value) {
-    if (pinnedOnly.value && !note.pinned) continue
     if (!matchesTagRequirements(note.tags, requirements.value)) continue
     const hit = hits.get(note.id)
     if (!hit && !matchesText(`${note.title} ${note.excerpt} ${note.tags.map(t => `#${t}`).join(' ')}`, text)) continue
@@ -90,7 +84,6 @@ desktop.addEventListener('change', onMedia)
 onBeforeUnmount(() => desktop.removeEventListener('change', onMedia))
 
 function open(id: number) {
-  showTags.value = false
   if (id !== noteId.value) navigate({ name: 'notes', noteId: id })
 }
 /** Desktop landing on `#/notes`: show the first note (history replaced, not pushed). */
@@ -119,19 +112,17 @@ function afterDelete() {
 function backToList() { navigate({ name: 'notes', noteId: null }) }
 
 async function create() {
-  // New notes inherit the current filter context: exact #tags, workspace / project scope.
+  // New notes are private, except in the Shared view; exact #tags of the query are carried over.
   const tags = parsed.value.tags.filter(t => knownTags.value.includes(t))
   const content = tags.reduce((doc, tag) => appendTagToContent(doc, tag), '')
-  const visibility: NoteVisibility = notesScope.value === 'workspace' ? 'workspace' : notesScope.value === 'project' && notesProject.value != null ? 'project' : 'private'
+  const visibility: NoteVisibility = notesScope.value === 'shared' && isEmployee.value ? 'workspace' : 'private'
   notesQuery.value = tags.length ? `${tags.map(t => `#${t}`).join(' ')} ` : ''
-  pinnedOnly.value = false
-  showTags.value = false
-  await newNote({ content: tags.length ? content : undefined, visibility, project_id: visibility === 'project' ? notesProject.value : null })
+  if (notesScope.value === 'pinned') notesScope.value = 'all'
+  await newNote({ content: tags.length ? content : undefined, visibility, project_id: null })
 }
 
-function showAll() { pinnedOnly.value = false; notesQuery.value = ''; showTags.value = false; if (inTrash.value) navigate({ name: 'notes', noteId: null }) }
-function showPinned() { pinnedOnly.value = !pinnedOnly.value; showTags.value = false; if (inTrash.value) navigate({ name: 'notes', noteId: null }) }
-function showTrash() { showTags.value = false; navigate({ name: 'notes', trash: true }) }
+function showTrash() { navigate({ name: 'notes', trash: true }) }
+function leaveTrash() { if (inTrash.value) navigate({ name: 'notes', noteId: null }) }
 
 // ---------- keyboard ----------
 function typing(target: EventTarget | null) {
@@ -143,38 +134,25 @@ function onKey(e: KeyboardEvent) {
   if (document.querySelector('[role=dialog], [role=menu], [role=listbox]')) return
   const key = e.key
   if (key === 'c' || key === 'C') { e.preventDefault(); void create() }
-  else if (key === '/') { e.preventDefault(); showTags.value = false; if (noteId.value != null && !isDesktop.value) backToList(); setTimeout(() => listRef.value?.focusSearch()) }
+  else if (key === '/') { e.preventDefault(); if (noteId.value != null && !isDesktop.value) backToList(); setTimeout(() => listRef.value?.focusSearch()) }
   else if (key === 'ArrowDown' || key === 'j') { e.preventDefault(); move(1) }
   else if (key === 'ArrowUp' || key === 'k') { e.preventDefault(); move(-1) }
 }
 
-// One pane at a time below md; tags replace the list below lg.
-const mobilePane = computed(() => (noteId.value != null || inTrash.value ? 'editor' : showTags.value ? 'tags' : 'list'))
+// One pane at a time below md.
+const mobilePane = computed(() => (noteId.value != null || inTrash.value ? 'editor' : 'list'))
 </script>
 
 <template>
   <div class="flex min-h-0 flex-1">
-    <!-- Tags -->
-    <div :class="['min-h-0 w-full shrink-0 flex-col border-r bg-sidebar/40 md:w-[300px] lg:flex lg:w-[220px]',
-      mobilePane === 'tags' ? 'flex' : 'hidden', showTags ? 'md:flex' : 'md:hidden']">
-      <div class="flex h-11 shrink-0 items-center gap-2 border-b px-2 lg:hidden">
-        <button class="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground" aria-label="Back to notes" @click="showTags = false">
-          <ArrowLeft class="size-4" />
-        </button>
-        <span class="text-[13px] font-semibold">Tags</span>
-      </div>
-      <NotesTagsPanel v-model:query="notesQuery" class="min-h-0 flex-1" :notes="scoped" :trash="inTrash" :pinned-only="pinnedOnly"
-        @all="showAll" @pinned="showPinned" @trash="showTrash" />
-    </div>
-
-    <!-- List -->
-    <div :class="['min-h-0 w-full shrink-0 flex-col border-r md:w-[300px] lg:flex lg:w-[320px]',
-      mobilePane === 'list' ? 'flex' : 'hidden', showTags ? 'md:hidden' : 'md:flex']">
-      <NotesList ref="listRef" v-model:query="notesQuery" v-model:scope="notesScope" v-model:project-id="notesProject"
+    <!-- List (views + tags live in its dropdown) -->
+    <div :class="['min-h-0 w-full shrink-0 flex-col border-r md:flex md:w-[300px] lg:w-[340px]', mobilePane === 'list' ? 'flex' : 'hidden']">
+      <NotesList ref="listRef" v-model:query="notesQuery" v-model:scope="notesScope"
         :rows="rows" :selected-id="noteId" :loading="notesLoading && !notesLoaded" :searching="searching"
-        :known-tags="knownTags" :matched-tags="matchedTags" :pinned-only="pinnedOnly" :can-create="true"
+        :known-tags="knownTags" :matched-tags="matchedTags" :can-create="true"
+        :notes="notes" :trash="inTrash" :trash-count="trash.length || undefined"
         @open="open" @move="move" @enter="rows[0] && noteId == null && open(rows[0].note.id)" @create="create"
-        @tags="showTags = true" @clear-pinned="pinnedOnly = false" />
+        @trash="showTrash" @leave-trash="leaveTrash" />
     </div>
 
     <!-- Editor / trash -->
