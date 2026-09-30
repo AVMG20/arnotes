@@ -103,3 +103,4 @@ Contract: `docs/NOTES_SPEC.md`.
 - [x] Notes: live "X is editing" presence (`note_editing` socket message, note audience only); live content drafts intentionally not broadcast (autosave + `note` events reload)
 - [ ] Editor: block drag handle inside task descriptions (simple preset, document variant) (L)
 - [ ] Docs: add `draft-description` + `note_editing` to `docs/API.md` (documented in CHANGELOG / NOTES_SPEC for now)
+- [x] Notes: inline comments (U) — select text → Comment (bubble / Mod+Alt+M), `commentAnchor` mark + `note_comments` table, comments rail (xl) / sheet with resolve · reopen · edit · delete, realtime `note_comment`; viewers comment with a quote only — follow-ups: replies/threads, @mentions + inbox notifications for comments, cards aligned with their anchor's height, MCP tools for comments

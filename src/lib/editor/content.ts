@@ -2,6 +2,7 @@
 // '' when empty, legacy plain text accepted. Everything that enters an editor or a read-only view goes
 // through `fitToSchema`, so unknown nodes/marks never blank a document and unsafe attributes never render.
 import type { MarkType, NodeType, Schema } from '@tiptap/pm/model'
+import { COMMENT_ANCHOR, isAnchorId } from './comments'
 import { safeLinkHref, safeMediaSrc } from './urls'
 
 export interface JSONMark { type: string; attrs?: Record<string, unknown> }
@@ -94,6 +95,7 @@ function markAttrs(mark: JSONMark): Record<string, unknown> | undefined | null {
     return href ? { href } : null
   }
   if (mark.type === 'highlight') return { color: isHighlightColor(mark.attrs?.color) && mark.attrs?.color !== 'yellow' ? mark.attrs?.color : null }
+  if (mark.type === COMMENT_ANCHOR) return isAnchorId(mark.attrs?.id) ? { id: mark.attrs.id } : null
   return mark.attrs
 }
 
@@ -106,7 +108,8 @@ function cleanMarks(marks: JSONMark[] | undefined, schema: Schema, parent: NodeT
     if (!type || !parent.allowsMarkType(type)) continue
     const attrs = markAttrs(mark)
     if (attrs === null) continue
-    if (out.some(m => m.type === mark.type)) continue
+    // One mark per type, except comment anchors (overlapping comments), one per id.
+    if (out.some(m => m.type === mark.type && (mark.type !== COMMENT_ANCHOR || m.attrs?.id === attrs?.id))) continue
     out.push(attrs ? { type: mark.type, attrs } : { type: mark.type })
   }
   return out.length ? out : undefined

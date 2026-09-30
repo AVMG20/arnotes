@@ -90,10 +90,12 @@
   --hl-yellow: #fdf0a6; --hl-green: #cdf3d6; --hl-blue: #d4e6ff; --hl-purple: #e8dcff; --hl-pink: #ffdcec; --hl-red: #ffd9d4;
   --tag-bg: color-mix(in oklab, var(--primary) 12%, transparent); --tag-fg: color-mix(in oklab, var(--primary) 80%, var(--foreground));
   --code-kw: #a626a4; --code-str: #50a14f; --code-num: #b76b01; --code-fn: #4078f2; --code-com: #9d9daa; --code-type: #c18401; --code-attr: #e45649;
+  --comment-bg: #fdf3cf; --comment-line: #e0a82e; --comment-active-bg: #fbe39a;
 }
 .dark {
   --hl-yellow: #5a4b12; --hl-green: #1d4a2c; --hl-blue: #1d3858; --hl-purple: #3b2d5e; --hl-pink: #57233c; --hl-red: #5c231d;
   --code-kw: #c678dd; --code-str: #98c379; --code-num: #d19a66; --code-fn: #61afef; --code-com: #6b6b78; --code-type: #e5c07b; --code-attr: #e06c75;
+  --comment-bg: rgb(240 180 50 / .13); --comment-line: #b8892a; --comment-active-bg: rgb(240 180 50 / .3);
 }
 .rich-editor .ProseMirror { font-size: 14px; line-height: 1.65; outline: 0; overflow-wrap: anywhere; }
 .rich-document .rich-editor .ProseMirror { min-height: 1.65em; padding: 2px 0; }
@@ -131,6 +133,9 @@
 .rich-editor mark[data-color="purple"] { background: var(--hl-purple); } .rich-editor mark[data-color="pink"] { background: var(--hl-pink); }
 .rich-editor mark[data-color="red"] { background: var(--hl-red); }
 .rich-editor .tag { color: var(--tag-fg); background: var(--tag-bg); border-radius: 4px; padding: 0 2px; font-weight: 500; }
+/* Note comment anchors (lib/editor/comments.ts): open = soft amber + underline, active = stronger, resolved/unknown = plain. */
+.rich-editor .comment-mark { background: var(--comment-bg); border-bottom: 2px solid var(--comment-line); cursor: pointer; box-decoration-break: clone; -webkit-box-decoration-break: clone; transition: background-color .15s; }
+.rich-editor .comment-mark.is-active { background: var(--comment-active-bg); }
 .rich-editor .ProseMirror-selectednode:not(hr, .image-node) { outline: 2px solid color-mix(in oklab, var(--primary) 60%, transparent); outline-offset: 2px; border-radius: 4px; }
 .rich-editor .ProseMirror-gapcursor::after { border-top-color: var(--foreground); }
 /* Images + file chips */

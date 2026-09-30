@@ -2,7 +2,8 @@
 // extensions here, per preset, so what is written and what is read can never diverge.
 //   simple — task descriptions and comments (client-friendly): StarterKit, links, mentions, checklists,
 //            images, file chips.
-//   full   — notes: simple + highlight colours, syntax-highlighted code blocks, tables.
+//   full   — notes: simple + highlight colours, syntax-highlighted code blocks, tables, comment anchors
+//            (`commentAnchor {id}`, lib/editor/comments.ts).
 // The full schema is a superset of the simple one; read-only views render with the full schema.
 import { getSchema, mergeAttributes, Node, type AnyExtension } from '@tiptap/core'
 import type { Schema } from '@tiptap/pm/model'
@@ -16,6 +17,7 @@ import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight'
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table'
 import { VueNodeViewRenderer } from '@tiptap/vue-3'
 import type { Component } from 'vue'
+import { CommentAnchor } from './comments'
 import { isHighlightColor } from './content'
 import { lowlight } from './highlight'
 import { safeLinkHref, safeMediaSrc } from './urls'
@@ -162,6 +164,7 @@ export function createExtensions(options: ExtensionOptions): AnyExtension[] {
     extensions.push(
       views.codeBlock ? codeBlock.extend({ addNodeView: () => VueNodeViewRenderer(views.codeBlock!) }) : codeBlock,
       ColorHighlight,
+      CommentAnchor,
       Table.configure({ resizable: editable, cellMinWidth: 60, lastColumnResizable: true, allowTableNodeSelection: true }),
       TableRow, TableHeader, TableCell,
     )

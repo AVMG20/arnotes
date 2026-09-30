@@ -2,15 +2,17 @@
 // Read-only rich text (comments, previews). Renders through the same schema as the editor (DOM built
 // by the schema's renderHTML; never v-html). Legacy plain text is shown as-is. Links open in a new
 // tab, file chips download, #tags are highlighted (full preset), code blocks are syntax-highlighted.
+// Note comment anchors render as plain spans unless `commentState` marks them open.
 import { onMounted, ref, watch } from 'vue'
+import { decorateAnchors, type CommentState } from '@/lib/editor/comments'
 import { fitToSchema, parseStored } from '@/lib/editor/content'
 import { languagesLoaded, loadLanguages } from '@/lib/editor/highlight'
 import { renderDoc } from '@/lib/editor/render'
 import { schemaFor, type Preset } from '@/lib/editor/schema'
 import { me } from '@/stores/workspace'
 
-const props = withDefaults(defineProps<{ content: string; preset?: Preset; small?: boolean; empty?: string }>(), {
-  preset: 'simple', small: false, empty: 'No description yet.',
+const props = withDefaults(defineProps<{ content: string; preset?: Preset; small?: boolean; empty?: string; commentState?: CommentState; activeComment?: string | null }>(), {
+  preset: 'simple', small: false, empty: 'No description yet.', commentState: () => ({}), activeComment: null,
 })
 
 // The full schema is a superset: rendering with it shows everything a note or a task can contain.
@@ -27,6 +29,7 @@ function render() {
   if (!stored || 'legacy' in stored) { host.value.replaceChildren(); return }
   try {
     renderDoc(host.value, fitToSchema(stored.doc, schema), schema, { tags: props.preset === 'full', meId: me.value?.id })
+    decorateAnchors(host.value, { state: props.commentState, active: props.activeComment })
   } catch {
     host.value.textContent = ''
   }
@@ -34,6 +37,7 @@ function render() {
 }
 onMounted(render)
 watch(() => [props.content, props.preset, me.value?.id], render)
+watch(() => [props.commentState, props.activeComment], () => { if (host.value) decorateAnchors(host.value, { state: props.commentState, active: props.activeComment }) })
 </script>
 
 <template>

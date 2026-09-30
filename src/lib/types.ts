@@ -118,3 +118,8 @@ export type NotePatch = Partial<Pick<Note, 'title' | 'content' | 'pinned' | 'vis
 export interface NoteSearchHit { id: number; title: string; snippet: string; tags: string[]; updated_at: string }
 export interface NoteTagCount { tag: string; count: number }
 export interface NoteUpload { id: number; name: string; mime: string; size: number; url: string }
+/** Inline note comment (`/notes/{id}/comments`, server/src/note_comments.rs). `anchor` = id of the `commentAnchor` mark, null when made without edit rights. */
+export interface NoteComment {
+  id: number; note_id: number; author_id: number | null; anchor: string | null; quote: string; body: string
+  resolved_at: string | null; resolved_by: number | null; created_at: string; updated_at: string
+}

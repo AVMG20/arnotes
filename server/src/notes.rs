@@ -223,7 +223,23 @@ fn walk(node: &Value, in_code_block: bool, plain: &mut String, tags: &mut Vec<St
     }
     let in_code_block = in_code_block || kind == "codeBlock";
     if let Some(children) = node.get("content").and_then(Value::as_array) {
-        for child in children { walk(child, in_code_block, plain, tags); }
+        // Tags are matched over runs of adjacent text nodes, so a mark boundary inside a word
+        // (bold, a comment anchor, …) neither splits a tag nor makes `a#b` look like one.
+        let mut run = String::new();
+        for child in children {
+            let is_text = child.get("type").and_then(Value::as_str) == Some("text");
+            let code_mark = child.get("marks").and_then(Value::as_array)
+                .is_some_and(|marks| marks.iter().any(|m| m.get("type").and_then(Value::as_str) == Some("code")));
+            if is_text && !in_code_block && !code_mark {
+                let text = child.get("text").and_then(Value::as_str).unwrap_or_default();
+                run.push_str(text);
+                plain.push_str(text);
+                continue;
+            }
+            if !run.is_empty() { collect_tags(&run, tags); run.clear(); }
+            walk(child, in_code_block, plain, tags);
+        }
+        if !run.is_empty() { collect_tags(&run, tags); }
     }
     if !plain.is_empty() && !plain.ends_with('\n') && kind != "doc" { plain.push('\n'); }
 }
@@ -423,9 +439,13 @@ fn address(value: &mut Value, audience: Audience) -> bool {
     true
 }
 
-fn emit_to(state: &AppState, group_id: i64, actor_id: i64, audience: Audience, mut value: Value) {
+fn emit_to(state: &AppState, group_id: i64, actor_id: i64, audience: Audience, value: Value) {
+    emit_kind(state, "note", group_id, actor_id, audience, value);
+}
+
+fn emit_kind(state: &AppState, kind: &str, group_id: i64, actor_id: i64, audience: Audience, mut value: Value) {
     let obj = value.as_object_mut().expect("event object");
-    obj.insert("type".into(), json!("note"));
+    obj.insert("type".into(), json!(kind));
     obj.insert("group_id".into(), json!(group_id));
     obj.insert("actor_id".into(), json!(actor_id));
     if address(&mut value, audience) { state.emit(value); }
@@ -440,6 +460,36 @@ pub fn editing_event(db: &Connection, member_id: i64, group_id: i64, role: &str,
     if note.deleted_at.is_some() || note.summary.visibility == "private" || !viewer.can_edit(db, &note).ok()? { return None; }
     let mut value = json!({"type": "note_editing", "group_id": group_id, "actor_id": member_id, "note_id": note_id, "active": active});
     address(&mut value, audience(&note.summary)).then_some(value)
+}
+
+/// What note_comments.rs needs to know about a live note the caller can see.
+pub(crate) struct NoteAccess {
+    pub group_id: i64,
+    pub author_id: Option<i64>,
+    pub private: bool,
+    pub can_edit: bool,
+    audience: Audience,
+}
+
+impl NoteAccess {
+    /// Publishes `{type: kind, ...value}` to everyone who can see the note (same routing as `note`).
+    pub fn emit(&self, state: &AppState, kind: &str, actor_id: i64, value: Value) {
+        emit_kind(state, kind, self.group_id, actor_id, self.audience, value);
+    }
+}
+
+/// Access of a member to a live, visible note (404 when trashed, of an archived project, in
+/// another workspace or not visible — existence is never leaked).
+pub(crate) fn access_as(db: &Connection, member_id: i64, group_id: i64, role: &str, note_id: i64) -> Result<NoteAccess, ApiError> {
+    let v = viewer_of(member_id, group_id, role);
+    let note = visible_note(db, &v, note_id)?;
+    Ok(NoteAccess {
+        group_id: note.group_id,
+        author_id: note.summary.author_id,
+        private: note.summary.visibility == "private",
+        can_edit: v.can_edit(db, &note)?,
+        audience: audience(&note.summary),
+    })
 }
 
 fn emit_note(state: &AppState, group_id: i64, actor_id: i64, note: &NoteSummary) {
@@ -809,6 +859,15 @@ mod tests {
         let d = derive("Title #Roadmap", &content);
         assert_eq!(d.tags, vec!["roadmap", "design", "café", "work/client", "q3", "_ok", "日本語"]);
         assert!(d.plain.contains("#fenced") && d.plain.contains("#inline"), "code is searchable text, just not tags");
+    }
+
+    #[test]
+    fn tags_span_mark_boundaries() {
+        let anchor = |text: &str| json!({"type":"text","text":text,"marks":[{"type":"commentAnchor","attrs":{"id":"abc123"}}]});
+        let content = doc(json!([p(json!([t("see #des"), anchor("ign and"), t(" a"), anchor("#b"), t(" x")]))]));
+        let d = derive("", &content);
+        assert_eq!(d.tags, vec!["design"], "a mark inside a word neither splits a tag nor starts one");
+        assert_eq!(d.plain, "see #design and a#b x\n");
     }
 
     #[test]

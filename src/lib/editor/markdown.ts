@@ -205,9 +205,28 @@ export const looksLikeMarkdown = (text: string) => MARKDOWN_SIGNALS.some(signal 
 // ---------- JSON → Markdown (AI input, copy as Markdown) ----------
 const escapeText = (text: string) => text.replace(/([\\`*_[\]<>]|~~|==)/g, '\\$1')
 
+/**
+ * Comment anchors (`commentAnchor` marks) are not Markdown: drop them and re-join the text they
+ * split, so an anchor inside a bold word doesn't produce `**hel****lo**`.
+ */
+function withoutAnchors(nodes: JSONNode[] | undefined): JSONNode[] {
+  const out: JSONNode[] = []
+  for (const node of nodes ?? []) {
+    if (node.type !== 'text') { out.push(node); continue }
+    const marks = (node.marks ?? []).filter(m => m.type !== 'commentAnchor')
+    const last = out[out.length - 1]
+    if (last?.type === 'text' && JSON.stringify(last.marks ?? []) === JSON.stringify(marks)) {
+      out[out.length - 1] = { ...last, text: (last.text ?? '') + (node.text ?? '') }
+      continue
+    }
+    out.push(marks.length ? { ...node, marks } : { type: 'text', text: node.text })
+  }
+  return out
+}
+
 function inlineMarkdown(nodes: JSONNode[] | undefined): string {
   let out = ''
-  for (const node of nodes ?? []) {
+  for (const node of withoutAnchors(nodes)) {
     if (node.type === 'hardBreak') { out += '  \n'; continue }
     if (node.type === 'mention') { out += `@${String(node.attrs?.label ?? node.attrs?.id ?? '')}`; continue }
     if (node.type === 'fileAttachment') { out += `[${String(node.attrs?.name ?? 'file')}](${String(node.attrs?.src ?? '')})`; continue }

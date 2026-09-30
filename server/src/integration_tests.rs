@@ -1002,3 +1002,6 @@ mod search_tests;
 
 // Personal MCP tokens + the MCP endpoint (mcp/).
 mod mcp_tests;
+
+// Inline note comments (note_comments.rs).
+mod note_comments_tests;

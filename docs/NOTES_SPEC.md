@@ -12,6 +12,9 @@ Existing node names must stay: `mention {id,label}` (parsed server-side for noti
 (checklist progress in `src/lib/meta.ts`). New nodes:
 - `image {src, alt, width}` — `src` must be a same-origin `/api/...` URL (or `data:`/`blob:` only transiently while uploading); anything else is dropped on parse.
 - `fileAttachment {src, name, mime, size}` — inline file chip (download link), same `src` rule.
+- `commentAnchor {id}` mark (full preset only, `<span data-comment-id>`, id `^[A-Za-z0-9_-]{6,40}$`) — anchors an inline
+  comment (`server/src/note_comments.rs`, `src/lib/editor/comments.ts`); dropped by `fitToSchema` when the id is invalid,
+  ignored (text kept) by tags, search, excerpts and Markdown export.
 - Tags are **plain text** `#tag` in text nodes (highlighted by a decoration, not a mark). Tag regex (both sides):
   `(^|[^\p{L}\p{N}_/#&])#([\p{L}\p{N}_][\p{L}\p{N}_\-/]{0,62})` — case-insensitive, stored lowercase, not inside `code` marks or `codeBlock`.
   Trailing `/` and `-` are trimmed from a match (`#work/` → `work`), unique, in order of appearance.

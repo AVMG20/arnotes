@@ -6,13 +6,16 @@
  *           full   — notes: sticky toolbar, highlight, code highlighting, tables, block handle,
  *                    #tags, smart Markdown paste, AI (bubble + Ctrl/Cmd+J at the caret).
  *   variant document — borderless, reads like the page; compact — bordered composer, Mod+Enter submits.
+ * Comments (full preset, `comment` prop): "Comment" in the selection bubble (also on read-only
+ * documents) / Mod+Alt+M wraps the selection in a `commentAnchor` mark (only when editable) and
+ * hands `{anchor, quote, body}` to `comment`; `commentState` + `activeComment` drive the highlight.
  * Value: TipTap JSON string ('' when empty; legacy plain text accepted). `preset` and `variant` are read
  * once at creation.
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { EditorContent, useEditor } from '@tiptap/vue-3'
 import { Extension, type Editor } from '@tiptap/core'
-import { PluginKey } from '@tiptap/pm/state'
+import { PluginKey, TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import Suggestion, { type SuggestionKeyDownProps, type SuggestionProps } from '@tiptap/suggestion'
 import {
@@ -22,6 +25,7 @@ import { toast } from 'vue-sonner'
 import type { Member } from '@/lib/types'
 import { namePastedFile } from '@/lib/attachments'
 import { REWRITES, aiConfig, loadAiConfig, type AiAction, type AiRequest } from '@/lib/editor/ai'
+import { commentPlugin, commentPluginKey, newAnchorId, quoteOf, removeAnchor, selectAnchor, COMMENT_ANCHOR, type CommentState } from '@/lib/editor/comments'
 import { toEditorDoc } from '@/lib/editor/content'
 import { languagesLoaded, loadLanguages } from '@/lib/editor/highlight'
 import {
@@ -41,7 +45,7 @@ import FileChipView from './FileChipView.vue'
 import ImageView from './ImageView.vue'
 import SuggestPopup from './SuggestPopup.vue'
 import TableControls from './TableControls.vue'
-import type { SuggestItem, SuggestPopupState, Uploader } from './types'
+import type { CommentDraft, SuggestItem, SuggestPopupState, Uploader } from './types'
 import { useEditorAi } from './useEditorAi'
 
 const props = withDefaults(defineProps<{
@@ -59,9 +63,17 @@ const props = withDefaults(defineProps<{
   ai?: boolean
   /** Simple preset: an extra "draft" entry in the toolbar AI menu while the document is empty (e.g. task description from its title). */
   aiDraft?: { label: string; request: () => AiRequest | null }
-}>(), { preset: 'simple', variant: 'document', placeholder: '', editable: true, mentionables: () => [], tags: () => [], tagHints: () => ({}), upload: undefined, ai: false, aiDraft: undefined })
+  /** Full preset: enables commenting on a selection; resolves false when the comment wasn't saved (the anchor is removed again). */
+  comment?: (draft: CommentDraft) => Promise<boolean>
+  /** Known comments by anchor id: open ones are highlighted, resolved ones and unknown anchors render plain. */
+  commentState?: CommentState
+  activeComment?: string | null
+}>(), {
+  preset: 'simple', variant: 'document', placeholder: '', editable: true, mentionables: () => [], tags: () => [], tagHints: () => ({}), upload: undefined,
+  ai: false, aiDraft: undefined, comment: undefined, commentState: () => ({}), activeComment: null,
+})
 const hasUpload = computed(() => typeof props.upload === 'function')
-const emit = defineEmits<{ 'update:modelValue': [value: string]; focus: []; blur: []; submit: [] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: string]; focus: []; blur: []; submit: []; 'activate-comment': [anchor: string] }>()
 
 const full = props.preset === 'full'
 const compact = props.variant === 'compact' && !full
@@ -183,8 +195,16 @@ const Keys = Extension.create({
       ...(compact ? { 'Mod-Enter': () => { emit('submit'); return true } } : {}),
       'Mod-j': () => { if (!caretAi.value) return false; openAiPrompt(); return true },
       'Mod-Shift-k': () => bubble.value?.editLink() ?? false,
+      'Mod-Alt-m': () => bubble.value?.openComment() ?? false,
     }
   },
+})
+
+// ---------- comments ----------
+const commentable = computed(() => full && typeof props.comment === 'function')
+const CommentHighlight = Extension.create({
+  name: 'commentHighlight',
+  addProseMirrorPlugins: () => [commentPlugin(() => ({ state: props.commentState, active: props.activeComment ?? null }))],
 })
 
 // ---------- editor ----------
@@ -217,7 +237,7 @@ const editor = useEditor({
     BlurredSelection,
     Keys,
     ...(props.variant === 'document' || full ? [SlashCommands] : []),
-    ...(full ? [TagHighlight, TagSuggest, SmartPaste] : []),
+    ...(full ? [TagHighlight, TagSuggest, SmartPaste, CommentHighlight] : []),
   ],
   content: toEditorDoc(props.modelValue, schema),
   editorProps: {
@@ -234,6 +254,65 @@ watch(() => props.modelValue, value => {
   e.commands.setContent(toEditorDoc(value, schema), { emitUpdate: false })
 })
 watch(() => props.editable, value => editor.value?.setEditable(value))
+watch(() => [props.commentState, props.activeComment], () => {
+  const e = editor.value
+  if (e && !e.isDestroyed) e.view.dispatch(e.state.tr.setMeta(commentPluginKey, true).setMeta('addToHistory', false))
+})
+
+/** Bubble composer → anchor the selection (when I may edit) and save the comment through `comment`. */
+async function submitComment({ body, from, to }: { body: string; from: number; to: number }) {
+  const e = editor.value
+  if (!e || !props.comment) return
+  const quote = quoteOf(e.state.doc.textBetween(from, to, ' ', ' '))
+  let anchor: string | null = null
+  const type = e.schema.marks[COMMENT_ANCHOR]
+  if (props.editable && e.isEditable && type) {
+    anchor = newAnchorId()
+    // Collapse the selection after the anchor: the highlight takes over from the (blurred) selection.
+    const tr = e.state.tr.addMark(from, to, type.create({ id: anchor }))
+    e.view.dispatch(tr.setSelection(TextSelection.near(tr.doc.resolve(to))))
+  }
+  const saved = await props.comment({ anchor, quote, body })
+  if (!saved && anchor && !e.isDestroyed) {
+    const tr = removeAnchor(e.state, anchor)
+    if (tr) e.view.dispatch(tr.setMeta('addToHistory', false))
+  }
+}
+/** Removes a comment's anchor mark (its comment was deleted). No-op when read-only. */
+function removeCommentAnchor(anchor: string) {
+  const e = editor.value
+  if (!e || e.isDestroyed || !e.isEditable) return false
+  const tr = removeAnchor(e.state, anchor)
+  if (tr) e.view.dispatch(tr)
+  return !!tr
+}
+/** Selects a comment's anchored text (without focusing) and scrolls it into view. */
+function revealCommentAnchor(anchor: string) {
+  const e = editor.value
+  if (!e || e.isDestroyed) return false
+  const el = selectAnchor(e.view, anchor)
+  el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  return !!el
+}
+/** Click on highlighted text → its comment (innermost open anchor under the pointer). */
+function onContentClick(event: MouseEvent) {
+  if (!commentable.value) return
+  let el = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-comment-id]') : null
+  const dom = editor.value?.view.dom
+  while (el && dom?.contains(el)) {
+    const id = el.dataset.commentId
+    if (id && props.commentState[id] === 'open') { emit('activate-comment', id); return }
+    el = el.parentElement?.closest<HTMLElement>('[data-comment-id]') ?? null
+  }
+}
+/** Read-only documents can't take keyboard shortcuts (never focused): Mod+Alt+M on the page instead. */
+function onDocumentKey(event: KeyboardEvent) {
+  if (props.editable || !commentable.value || event.code !== 'KeyM' || !event.altKey || !(event.metaKey || event.ctrlKey)) return
+  const sel = window.getSelection()
+  const dom = editor.value?.view.dom
+  if (!sel?.anchorNode || !dom?.contains(sel.anchorNode)) return
+  if (bubble.value?.openComment()) event.preventDefault()
+}
 
 // ---------- focus / blur of the whole editor (content, toolbar, bubble, its popovers) ----------
 const focused = ref(false)
@@ -380,6 +459,7 @@ const bubble = ref<InstanceType<typeof EditorBubbleMenu>>()
 const showToolbar = computed(() => props.editable && (full || compact || focused.value))
 
 onMounted(() => {
+  document.addEventListener('keydown', onDocumentKey)
   if (props.ai) void loadAiConfig()
   if (full && !languagesLoaded()) {
     void loadLanguages().then(() => {
@@ -396,6 +476,7 @@ onMounted(() => {
   }
 })
 onBeforeUnmount(() => {
+  document.removeEventListener('keydown', onDocumentKey)
   popup.value = null
   ai.clear()
   document.removeEventListener('focusin', onDocumentFocus)
@@ -408,6 +489,8 @@ defineExpose({
   runAi,
   /** True while an AI preview is open (streaming or waiting for Accept / Discard). */
   aiBusy: computed(() => !!ai.session.value),
+  removeCommentAnchor,
+  revealCommentAnchor,
   editor,
 })
 </script>
@@ -418,12 +501,13 @@ defineExpose({
     <EditorToolbar v-if="editor && showToolbar && full" :editor="editor" preset="full" :can-upload="hasUpload" :ai="caretAi"
       :ai-busy="ai.session.value?.status === 'streaming'" @edit-link="bubble?.editLink()" @attach="pickFiles" @ai="openAiPrompt" />
 
-    <EditorContent :editor="editor" class="rich-editor" />
+    <EditorContent :editor="editor" class="rich-editor" @click="onContentClick" />
 
     <EditorToolbar v-if="editor && showToolbar && !full" :editor="editor" preset="simple" :can-upload="hasUpload" :ai="toolbarAi"
       :ai-busy="!!ai.session.value" :ai-draft="aiDraft?.label" @edit-link="bubble?.editLink()" @attach="pickFiles" @ai-action="runToolbarAi"><slot name="toolbar" /></EditorToolbar>
 
-    <EditorBubbleMenu v-if="editor && editable" ref="bubble" :editor="editor" :preset="preset" :ai="aiAvailable" :suppressed="!!ai.session.value" @ai="runBubbleAi" />
+    <EditorBubbleMenu v-if="editor && (editable || commentable)" ref="bubble" :editor="editor" :preset="preset" :ai="aiAvailable" :suppressed="!!ai.session.value"
+      :comment="commentable" @ai="runBubbleAi" @comment="submitComment" />
     <BlockHandle v-if="editor && editable && full" :editor="editor" :root="root" />
     <TableControls v-if="editor && editable && full" :editor="editor" :root="root" />
 

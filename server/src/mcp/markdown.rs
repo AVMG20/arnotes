@@ -353,9 +353,34 @@ fn table(n: &Value) -> String {
     out.join("\n")
 }
 
+/// Inline nodes with comment anchors (`commentAnchor` marks, note comments) removed and adjacent
+/// text nodes with the same remaining marks merged, so an anchor inside a bold word or a link
+/// doesn't split its Markdown delimiters (`**hel****lo**`).
+fn without_anchors(nodes: &[Value]) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::with_capacity(nodes.len());
+    for n in nodes {
+        let mut n = n.clone();
+        if kind(&n) == "text" {
+            if let Some(marks) = n.get_mut("marks").and_then(Value::as_array_mut) {
+                marks.retain(|m| m.get("type").and_then(Value::as_str) != Some("commentAnchor"));
+                if marks.is_empty() { n.as_object_mut().map(|o| o.remove("marks")); }
+            }
+            if let Some(last) = out.last_mut() {
+                if kind(last) == "text" && last.get("marks") == n.get("marks") {
+                    let joined = format!("{}{}", last["text"].as_str().unwrap_or_default(), n["text"].as_str().unwrap_or_default());
+                    last["text"] = Value::String(joined);
+                    continue;
+                }
+            }
+        }
+        out.push(n);
+    }
+    out
+}
+
 fn inline(nodes: &[Value]) -> String {
     let mut out = String::new();
-    for n in nodes {
+    for n in &without_anchors(nodes) {
         let attr = |name: &str| n.get("attrs").and_then(|a| a.get(name)).and_then(Value::as_str).unwrap_or_default();
         match kind(n) {
             "text" => out.push_str(&text_node(n)),
@@ -514,5 +539,17 @@ mod tests {
         assert_eq!(v["content"][0]["content"][1]["content"][1]["content"][0]["content"][0]["text"], "2");
         assert_eq!(to_markdown(&t), "| a | b |\n| --- | --- |\n| 1 | 2 |");
         assert!(!to_doc("| a | b |\n| --- | --- |", false).contains("table"), "no tables outside notes");
+    }
+
+    #[test]
+    fn comment_anchors_keep_their_text_and_never_split_delimiters() {
+        let a = json!({"type":"commentAnchor","attrs":{"id":"c_abc123"}});
+        let stored = json!({"type":"doc","content":[{"type":"paragraph","content":[
+            {"type":"text","text":"hel","marks":[{"type":"bold"}]},
+            {"type":"text","text":"lo","marks":[{"type":"bold"}, a]},
+            {"type":"text","text":" plain ","marks":[a]},
+            {"type":"text","text":"end"},
+        ]}]}).to_string();
+        assert_eq!(to_markdown(&stored), "**hello** plain end");
     }
 }

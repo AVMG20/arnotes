@@ -24,3 +24,6 @@ export interface SuggestPopupState {
 
 export interface UploadResult { url: string; name: string; mime: string; size: number }
 export type Uploader = (file: File) => Promise<UploadResult | null>
+
+/** A new inline comment (full preset): `anchor` is null when the document isn't editable (quote only). */
+export interface CommentDraft { anchor: string | null; quote: string; body: string }

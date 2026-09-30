@@ -266,7 +266,7 @@ Personal events carry `target_member_id` and are only delivered to that member's
 (`read_sync:true` = read/archive state changed in another tab; just refetch). Every mutation emits
 `{type, group_id, ...}` with type in: `task_changed, task_deleted, project_changed, project_deleted,
 member_changed, field_changed, label_changed, group_changed, comment, task_update, private_description_changed,
-attachments_changed, project_access_changed, project_archived, project_restored, watchers_changed, trash_changed, view_changed, state_changed, relation_changed, note, cycle_changed, template_changed, tasks_imported` (`attachments_changed` carries `task_id`, `project_id`;
+attachments_changed, project_access_changed, project_archived, project_restored, watchers_changed, trash_changed, view_changed, state_changed, relation_changed, note, note_comment, cycle_changed, template_changed, tasks_imported` (`attachments_changed` carries `task_id`, `project_id`;
 `project_access_changed` carries `project_id`, `member_id`).
 Each event carries `actor_id` (member id who caused it).
 Project ACL on the socket: events with a `project_id` are only delivered to members who can access that
@@ -599,6 +599,31 @@ Realtime `note` events (`actor_id` included) go only to the note's audience: `{t
 create/update/restore, `{type:'note', id, deleted: true}` on delete/purge. Private → `target_member_id` (author); workspace →
 `"audience":"employees"` (Admins/Members); project → `project_id` (project ACL). When a PATCH changes the audience, the old
 audience first gets `{id, deleted: true}`.
+
+### Note comments (`server/src/note_comments.rs`)
+Inline comments on a note's text (Google Docs style). The commented text is wrapped in a `commentAnchor {id}` mark inside the
+note content (`<span data-comment-id>`, full preset; id `^[A-Za-z0-9_-]{6,40}$`); the comment carries the same `anchor` id plus
+the selected text as `quote`. The server never parses the document: a comment whose mark is gone is simply unanchored.
+```ts
+interface NoteComment { id: number; note_id: number; author_id: number | null; anchor: string | null /* null = quote only */;
+  quote: string /* ≤ 500 chars, whitespace collapsed */; body: string /* plain text, 1–5000 chars */;
+  resolved_at: string | null; resolved_by: number | null; created_at: string; updated_at: string }
+```
+Access follows the note (trashed notes and notes of archived projects are `404`, like the note itself):
+**list / create** — anyone who can view the note (so a private note → its author only; read-only viewers and Clients with
+project access can comment too — their editor adds no mark, `anchor` is `null`) · **edit body** — the comment's author ·
+**resolve / reopen** — anyone who can edit the note, or the comment's author · **delete** — the comment's author, the note's
+author, or a workspace Admin for non-private notes. Otherwise `403`.
+- `GET /notes/{id}/comments` → `NoteComment[]` (oldest first).
+- `POST /notes/{id}/comments {anchor?, quote?, body}` → NoteComment. `anchor` must match the id rule (`400`) and be unused on
+  this note (`409`); a longer `quote` is cut to 500 chars. Max 2000 comments per note.
+- `PATCH /note-comments/{id} {body?, resolved?}` → NoteComment (`resolved: true` sets `resolved_at`/`resolved_by`, `false`
+  clears them; unchanged values are no-ops).
+- `DELETE /note-comments/{id}` → 204. Removing the anchor mark from the content is the client's job (a normal note PATCH).
+- Comments cascade when the note is purged (manually, by the trash job or with the workspace).
+
+Realtime `note_comment` events go to the note's audience exactly like `note` events: `{type:'note_comment', note_id, comment}`
+on create/update, `{type:'note_comment', note_id, id, deleted: true}` on delete.
 
 ## AI (`server/src/ai.rs`)
 OpenAI-compatible chat completions proxy (`FOLIO_AI_API_KEY`, `FOLIO_AI_BASE_URL`, `FOLIO_AI_MODEL`; see DEPLOY.md).

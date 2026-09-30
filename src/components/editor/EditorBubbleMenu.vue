@@ -1,6 +1,7 @@
 <script setup lang="ts">
-// Selection bubble. Faces: formatting (marks, highlight, link, AI), link editing, caret-in-link
-// actions, and the AI menu (actions + free-form instruction). Everything stays inside the bubble
+// Selection bubble. Faces: formatting (marks, highlight, link, AI, comment), link editing,
+// caret-in-link actions, the AI menu (actions + free-form instruction) and the comment composer.
+// With `comment` it also shows on read-only documents, offering only "Comment". Everything stays inside the bubble
 // element so focus never leaves it (a portaled menu would make the bubble hide under it).
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { Editor } from '@tiptap/core'
@@ -10,28 +11,42 @@ import { CellSelection } from '@tiptap/pm/tables'
 import type { EditorView } from '@tiptap/pm/view'
 import {
   ArrowLeft, Bold, ChevronDown, Code, Copy, ExternalLink, Heading1, Heading2, Heading3, Italic, Languages, Lightbulb, Link2, List,
-  ListChecks, ListOrdered, Pencil, Pilcrow, Quote, Sparkles, Strikethrough, Underline, Unlink, WandSparkles,
+  ListChecks, ListOrdered, MessageSquarePlus, Pencil, Pilcrow, Quote, Sparkles, Strikethrough, Underline, Unlink, WandSparkles,
 } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { REWRITE_ACTIONS, SIMPLE_ACTIONS, TRANSLATE_LANGUAGES, type AiAction, type AiRequest } from '@/lib/editor/ai'
 import type { Preset } from '@/lib/editor/schema'
 import HighlightPicker from './HighlightPicker.vue'
+import CommentForm from './CommentForm.vue'
 import LinkForm from './LinkForm.vue'
 
-const props = defineProps<{ editor: Editor; preset: Preset; ai: boolean; suppressed: boolean }>()
-const emit = defineEmits<{ ai: [request: Omit<AiRequest, 'text' | 'context'>] }>()
+const props = withDefaults(defineProps<{ editor: Editor; preset: Preset; ai: boolean; suppressed: boolean; comment?: boolean }>(), { comment: false })
+const emit = defineEmits<{ ai: [request: Omit<AiRequest, 'text' | 'context'>]; comment: [draft: { body: string; from: number; to: number }] }>()
 
 const PLUGIN_KEY = 'richBubble'
-type Face = 'format' | 'link' | 'ai' | 'translate'
+const commentKeys = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘⌥M' : 'Ctrl+Alt+M'
+type Face = 'format' | 'link' | 'ai' | 'translate' | 'comment'
 const face = ref<Face>('format')
 const full = computed(() => props.preset === 'full')
 const signal = (meta: 'show' | 'hide' | 'updatePosition') => {
   if (!props.editor.isDestroyed) props.editor.view.dispatch(props.editor.state.tr.setMeta(PLUGIN_KEY, meta))
 }
 
+/** Read-only documents: the DOM selection is the only signal (the view never has focus). */
+function domSelectionIn(view: EditorView) {
+  const sel = typeof window !== 'undefined' ? window.getSelection() : null
+  return !!sel && !sel.isCollapsed && !!sel.anchorNode && view.dom.contains(sel.anchorNode)
+}
 function shouldShow({ editor, view, state }: { editor: Editor; view: EditorView; state: EditorState }) {
-  if (!editor.isEditable || props.suppressed) return false
+  if (props.suppressed) return false
+  if (!editor.isEditable) {
+    if (!props.comment) return false
+    if (face.value === 'comment') return true
+    const { selection } = state
+    if (selection.empty || selection instanceof NodeSelection || selection instanceof CellSelection || !domSelectionIn(view)) return false
+    return state.doc.textBetween(selection.from, selection.to, ' ', ' ').trim().length > 0
+  }
   if (face.value !== 'format') return true
   if (!view.hasFocus()) return false
   const { selection } = state
@@ -53,9 +68,52 @@ function backToText() {
   face.value = 'format'
   props.editor.commands.focus()
 }
-onMounted(() => props.editor.on('focus', onEditorFocus))
-onBeforeUnmount(() => props.editor.off('focus', onEditorFocus))
+onMounted(() => {
+  props.editor.on('focus', onEditorFocus)
+  document.addEventListener('selectionchange', onSelectionChange)
+})
+onBeforeUnmount(() => {
+  props.editor.off('focus', onEditorFocus)
+  document.removeEventListener('selectionchange', onSelectionChange)
+})
 function onEditorFocus() { if (face.value !== 'format') face.value = 'format' }
+/** Read-only: hide once the text selection is gone or left the document. */
+function onSelectionChange() {
+  if (props.editor.isDestroyed || props.editor.isEditable || face.value !== 'format' || domSelectionIn(props.editor.view)) return
+  signal('hide')
+}
+
+// ---------- comment ----------
+const commentRange = ref<{ from: number; to: number } | null>(null)
+/** Opens the composer for the current selection; false when nothing (textual) is selected. */
+function openComment(): boolean {
+  const { selection, doc } = props.editor.state
+  if (!props.comment || selection.empty || !doc.textBetween(selection.from, selection.to, ' ', ' ').trim()) return false
+  commentRange.value = { from: selection.from, to: selection.to }
+  setFace('comment')
+  return true
+}
+function submitComment(body: string) {
+  const range = commentRange.value
+  closeComment()
+  if (range) emit('comment', { body, ...range })
+}
+function closeComment(refocus = false) {
+  commentRange.value = null
+  face.value = 'format'
+  if (refocus && props.editor.isEditable) props.editor.commands.focus()
+  else signal('hide')
+}
+function onCommentBlur(e: FocusEvent) {
+  const next = e.relatedTarget as Node | null
+  const bubble = (e.currentTarget as HTMLElement).closest('[data-rich-bubble]')
+  if (next && bubble?.contains(next)) return
+  // Keep a half-written comment when focus merely left for a moment (another window, a click on
+  // the page); an empty composer just closes.
+  const draft = (e.currentTarget as HTMLElement).querySelector('textarea')?.value.trim()
+  if (!next && draft) return
+  closeComment()
+}
 
 // ---------- link ----------
 const href = computed(() => (props.editor.getAttributes('link').href as string | undefined) ?? '')
@@ -79,7 +137,7 @@ function removeLink() {
 async function copyLink() {
   try { await navigator.clipboard.writeText(href.value); toast.success('Link copied') } catch { toast.error('Could not copy link') }
 }
-defineExpose({ editLink })
+defineExpose({ editLink, openComment })
 
 // ---------- formatting ----------
 const marks = computed(() => {
@@ -179,6 +237,18 @@ function onLinkCancel() { backToText() }
       <!-- Link being edited -->
       <LinkForm v-if="face === 'link'" :href="href" :removable="!!href" @apply="applyLink" @remove="removeLink" @cancel="onLinkCancel" />
 
+      <!-- Comment composer -->
+      <div v-else-if="face === 'comment'" class="w-72 p-1" @focusout="onCommentBlur">
+        <CommentForm @submit="submitComment" @cancel="closeComment(true)" />
+      </div>
+
+      <!-- Read-only document: commenting only -->
+      <div v-else-if="!editor.isEditable" class="flex items-center">
+        <button type="button" class="tb-btn w-auto! gap-1.5 px-2 text-xs font-medium" :title="`Comment (${commentKeys})`" aria-label="Comment" @click="openComment()">
+          <MessageSquarePlus class="size-3.5" /> Comment
+        </button>
+      </div>
+
       <!-- AI menu -->
       <div v-else-if="face === 'ai' || face === 'translate'" class="w-72" @focusout="onAiBlur">
         <div v-if="full" class="flex items-center gap-1.5 border-b px-2 pb-1">
@@ -233,6 +303,10 @@ function onLinkCancel() { backToText() }
           <button type="button" class="tb-btn w-auto! gap-1 px-1.5 text-xs font-medium text-primary!" title="AI" aria-label="AI actions" @click="openAi">
             <Sparkles class="size-3.5" /> AI
           </button>
+        </template>
+        <template v-if="comment">
+          <span class="mx-0.5 h-4 w-px bg-border" />
+          <button type="button" class="tb-btn" :title="`Comment (${commentKeys})`" aria-label="Comment" @click="openComment()"><MessageSquarePlus class="size-3.5" /></button>
         </template>
       </div>
     </div>

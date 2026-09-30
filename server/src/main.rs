@@ -28,6 +28,7 @@ mod cycles;
 mod db;
 mod inbox;
 mod mcp;
+mod note_comments;
 mod notes;
 mod ops;
 mod pool;
@@ -669,6 +670,7 @@ fn open_state_with(db_path: &str, demo: bool) -> Result<AppState, Box<dyn std::e
     views::init_schema(&conn)?;
     archive::init_schema(&conn)?; // projects.archived_at (before anything reads projects)
     notes::init_schema(&conn)?; // before the attachment sweep: it knows note attachment files too
+    note_comments::init_schema(&conn)?; // inline note comments (cascade with the note)
     cycles::init_schema(&conn)?; // cycles + estimates (tasks.cycle_id/estimate, projects.estimate_scale)
     templates::init_schema(&conn)?; // task templates (transfer.rs)
     mcp::init_schema(&conn)?; // personal MCP tokens (mcp/tokens.rs)
@@ -785,6 +787,8 @@ fn build_app(state: AppState) -> Router {
         .route("/notes/{id}/permanent", axum::routing::delete(notes::purge))
         .route("/notes/{id}/attachments", post(notes::upload).layer(DefaultBodyLimit::max(attachments::body_limit())))
         .route("/note-attachments/{id}", get(notes::download))
+        .route("/notes/{id}/comments", get(note_comments::list).post(note_comments::create))
+        .route("/note-comments/{id}", axum::routing::patch(note_comments::patch).delete(note_comments::delete))
         .route("/ai/config", get(ai::config))
         .route("/ai/stream", post(ai::stream))
         .route("/ai/json", post(ai::json_action))

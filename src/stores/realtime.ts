@@ -226,8 +226,8 @@ function handle(m: ServerEvent) {
       if (!mine && m.actor_id != null && m.task_id != null && !m.deleted) setTyping(m.task_id, m.actor_id, false)
       bumpActivity(m)
       return
-    case 'note':
-      return // notes list + open editor: stores/notes.ts (onServerEvent); never a workspace refetch
+    case 'note': case 'note_comment':
+      return // notes list + open editor: stores/notes.ts, comments: stores/noteComments.ts (onServerEvent); never a workspace refetch
     case 'watchers_changed': case 'trash_changed': case 'view_changed': case 'template_changed':
       return // handled by onServerEvent subscribers (TaskWatchers, ProjectTrash, stores/views.ts, stores/transfer.ts)
     case 'task_update': case 'private_description_changed':

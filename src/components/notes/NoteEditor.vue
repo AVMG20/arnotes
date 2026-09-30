@@ -1,20 +1,27 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
-  ArrowLeft, Check, CircleAlert, Ellipsis, Link2, ListTodo, Loader2, NotebookPen, Pin, PinOff, RefreshCw, Sparkles, Tags, Text, Trash2, X,
+  ArrowLeft, Check, CircleAlert, Ellipsis, Link2, ListTodo, Loader2, MessageSquare, NotebookPen, Pin, PinOff, RefreshCw, Sparkles, Tags, Text, Trash2, X,
 } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import RichEditor from '@/components/editor/RichEditor.vue'
+import type { CommentDraft } from '@/components/editor/types'
+import NoteCommentsPanel from '@/components/notes/NoteCommentsPanel.vue'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import NoteVisibilityMenu from '@/components/notes/NoteVisibilityMenu.vue'
 import ExtractTasksDialog from '@/components/notes/ExtractTasksDialog.vue'
 import { ApiError } from '@/lib/api'
+import { confirmDialog } from '@/lib/confirm'
+import { anchorOrder, orderComments, type CommentState } from '@/lib/editor/comments'
+import { parseStored } from '@/lib/editor/content'
+import { isWide } from '@/lib/viewport'
 import { plainText, timeAgo } from '@/lib/meta'
 import { appendTagToContent, tagChipStyle } from '@/lib/tags'
-import type { Member, Note, NotePatch, NoteVisibility } from '@/lib/types'
+import type { Member, Note, NoteComment, NotePatch, NoteVisibility } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { data, isAdmin, me, member, memberHasAccess } from '@/stores/workspace'
 import { editingNote, noteEditingActivity, stopNoteEditing } from '@/stores/realtime'
@@ -22,6 +29,7 @@ import {
   aiAvailable, aiJson, deleteNote, fail, fetchNote, focusTitleOf, noteById, projectTagHints, suggestTags as tagSuggestions, remoteNote, saveNote, saveNoteOnUnload,
   setPinned, uploadNoteFile,
 } from '@/stores/notes'
+import { addComment, commentsByNote, deleteComment, loadComments, unloadComments } from '@/stores/noteComments'
 
 /*
  * Right pane: one note. Title + RichEditor (full preset). Debounced autosave (PATCH after 600 ms
@@ -47,6 +55,8 @@ let pending = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 let chain: Promise<unknown> = Promise.resolve()
 
+/** Comment card selected in the rail / clicked in the note (see "inline comments" below). */
+const activeCommentId = ref<number | null>(null)
 const suggested = ref<string[]>([]) // AI tag suggestions for the open note
 const suggesting = ref(false)
 const editorRef = ref<InstanceType<typeof RichEditor> | null>(null)
@@ -98,10 +108,12 @@ async function load(id: number) {
   } finally { if (seq === loadSeq) loading.value = false }
 }
 watch(() => props.noteId, (id, old) => {
-  if (old != null) { stopNoteEditing(); flush() }
+  if (old != null) { stopNoteEditing(); flush(); unloadComments(old) }
   suggested.value = []
   note.value = null
+  activeCommentId.value = null
   void load(id)
+  void loadComments(id)
 }, { immediate: true })
 
 // ---------- autosave ----------
@@ -165,7 +177,7 @@ function beforeUnload() {
   if (n?.can_edit && patch) saveNoteOnUnload(n.id, patch)
 }
 onMounted(() => window.addEventListener('beforeunload', beforeUnload))
-onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload); stopNoteEditing(); flush() })
+onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload); stopNoteEditing(); flush(); unloadComments(props.noteId) })
 
 // ---------- live presence: "X is editing" (websocket `note_editing`, shared notes only) ----------
 function signalEditing() {
@@ -267,6 +279,66 @@ function summarize() {
   if (!editorRef.value?.runAi({ action: 'summarize' }, { at: 'start' })) toast('Write something first, or wait for the current AI result')
 }
 const hasBody = computed(() => !!plainText(content.value).trim())
+
+// ---------- inline comments (stores/noteComments.ts, lib/editor/comments.ts) ----------
+const comments = computed(() => commentsByNote.value[props.noteId] ?? [])
+/** Anchor ids in document order (only parsed while the note has comments). */
+const anchors = computed(() => {
+  if (!comments.value.length) return []
+  const stored = parseStored(content.value)
+  return stored && 'doc' in stored ? anchorOrder(stored.doc) : []
+})
+const orderedComments = computed(() => orderComments(comments.value, anchors.value))
+const openCount = computed(() => comments.value.filter(c => !c.resolved_at).length)
+const commentState = computed<CommentState>(() => {
+  const state: CommentState = {}
+  for (const c of comments.value) if (c.anchor) state[c.anchor] = c.resolved_at ? 'resolved' : 'open'
+  return state
+})
+const activeAnchor = computed(() => comments.value.find(c => c.id === activeCommentId.value)?.anchor ?? null)
+/** Rail beside the editor (xl) — collapsible, remembered; below xl the comments open in a sheet. */
+const railOpen = ref(readRailPref())
+const sheetOpen = ref(false)
+function readRailPref() { try { return localStorage.getItem('folio-note-comments') !== 'closed' } catch { return true } }
+watch(railOpen, v => { try { localStorage.setItem('folio-note-comments', v ? 'open' : 'closed') } catch { /* private mode */ } })
+const showRail = computed(() => isWide.value && railOpen.value && comments.value.length > 0)
+watch(isWide, wide => { if (wide) sheetOpen.value = false })
+function revealComments() {
+  if (isWide.value) railOpen.value = true
+  else sheetOpen.value = true
+}
+function toggleComments() {
+  if (isWide.value) railOpen.value = !showRail.value
+  else sheetOpen.value = !sheetOpen.value
+}
+
+async function onComment(draft: CommentDraft) {
+  const created = await addComment(props.noteId, draft)
+  if (!created) return false
+  activeCommentId.value = created.id
+  if (isWide.value) railOpen.value = true
+  return true
+}
+/** Clicked highlighted text in the note → its card. */
+function activateAnchor(anchor: string) {
+  const c = comments.value.find(x => x.anchor === anchor)
+  if (!c) return
+  activeCommentId.value = c.id
+  revealComments()
+}
+/** Clicked a card → scroll to (and select) its text in the note. */
+function selectComment(c: NoteComment) {
+  activeCommentId.value = c.id
+  if (!c.anchor || !anchors.value.includes(c.anchor)) return
+  if (sheetOpen.value) sheetOpen.value = false
+  nextTick(() => editorRef.value?.revealCommentAnchor(c.anchor!))
+}
+async function removeComment(c: NoteComment) {
+  const ok = await confirmDialog({ title: 'Delete comment?', description: 'The comment is removed for everyone. This can’t be undone.', confirmLabel: 'Delete' })
+  if (!ok || !(await deleteComment(c))) return
+  if (activeCommentId.value === c.id) activeCommentId.value = null
+  if (c.anchor && canEdit.value) editorRef.value?.removeCommentAnchor(c.anchor)
+}
 </script>
 
 <template>
@@ -298,6 +370,10 @@ const hasBody = computed(() => !!plainText(content.value).trim())
       <div class="flex-1" />
 
       <template v-if="note">
+        <button v-if="comments.length" :class="cn('chip', (showRail || sheetOpen) && 'bg-accent text-foreground')" :aria-pressed="showRail || sheetOpen"
+          :title="`${openCount} open comment${openCount === 1 ? '' : 's'}`" :aria-label="`Comments, ${openCount} open`" @click="toggleComments">
+          <MessageSquare class="size-3.5" /><span class="tabular-nums">{{ openCount }}</span>
+        </button>
         <DropdownMenu v-if="aiAvailable">
           <DropdownMenuTrigger as-child>
             <button class="chip" :disabled="suggesting || extracting" title="AI">
@@ -333,8 +409,9 @@ const hasBody = computed(() => !!plainText(content.value).trim())
       </template>
     </header>
 
-    <!-- Body -->
-    <div class="min-h-0 flex-1 overflow-y-auto">
+    <!-- Body (+ comments rail on xl) -->
+    <div class="flex min-h-0 flex-1">
+    <div class="min-h-0 min-w-0 flex-1 overflow-y-auto">
       <div v-if="loading" class="space-y-3 px-3 py-8 sm:px-14 xl:px-20">
         <div class="h-7 w-2/3 animate-pulse rounded bg-muted" />
         <div class="h-4 w-1/3 animate-pulse rounded bg-muted/70" />
@@ -357,10 +434,27 @@ const hasBody = computed(() => !!plainText(content.value).trim())
         <RichEditor :key="`${note.id}:${editorKey}`" ref="editorRef" :model-value="content" preset="full" label="Note content"
           placeholder="Write something… use #tags to organise, / for blocks" :editable="canEdit" :mentionables="mentionables"
           :tags="tagSuggestions" :tag-hints="projectTagHints" :upload="canEdit ? upload : undefined" :ai="aiAvailable && canEdit"
-          @update:model-value="onContent" @focus="onFocus" @blur="onBlur" />
+          :comment="onComment" :comment-state="commentState" :active-comment="activeAnchor"
+          @update:model-value="onContent" @focus="onFocus" @blur="onBlur" @activate-comment="activateAnchor" />
       </div>
       <div v-else class="grid h-full place-items-center text-xs text-faint"><NotebookPen class="size-5" /></div>
     </div>
+    <aside v-if="note && showRail" class="w-[300px] shrink-0 border-l bg-canvas">
+      <NoteCommentsPanel :comments="orderedComments" :anchors="anchors" :active-id="activeCommentId" :can-edit-note="canEdit"
+        :note-author-id="note.author_id" :private-note="note.visibility === 'private'" closable
+        @select="selectComment" @remove="removeComment" @close="railOpen = false" />
+    </aside>
+    </div>
+
+    <Sheet v-if="note" v-model:open="sheetOpen">
+      <SheetContent side="right" class="w-[340px] max-w-[90vw] gap-0 p-0" :show-close-button="false">
+        <SheetTitle class="sr-only">Comments</SheetTitle>
+        <SheetDescription class="sr-only">Comments on this note</SheetDescription>
+        <NoteCommentsPanel :comments="orderedComments" :anchors="anchors" :active-id="activeCommentId" :can-edit-note="canEdit"
+          :note-author-id="note.author_id" :private-note="note.visibility === 'private'" closable
+          @select="selectComment" @remove="removeComment" @close="sheetOpen = false" />
+      </SheetContent>
+    </Sheet>
 
     <ExtractTasksDialog v-if="note" v-model:open="extractOpen" :tasks="extracted" :note-id="note.id" :note-title="title" :default-project-id="note.project_id" />
   </section>
