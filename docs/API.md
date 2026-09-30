@@ -282,6 +282,10 @@ Delete: the uploader, project editor/admin, or workspace Admin.
   Emits `member_changed` to every workspace of the member.
 - `PUT /me/password {current, new}` → 204. `400 "Current password is incorrect"`; `429` after 5 attempts (then 1 per minute); new ≥ 8 chars. Signs
   the member out of every other session (current one stays).
+- `GET /me/scratchpad` → `{content, updated_at}` — the personal Home scratchpad (TipTap JSON string, `''` +
+  `updated_at: null` when never saved) of the signed-in member in the **active workspace** (`server/src/scratchpad.rs`,
+  table `member_scratchpads`, PK member + group). Private to its owner; Clients have one too.
+- `PUT /me/scratchpad {content}` → `{content, updated_at}` (upsert). `400` over 100 KB. No realtime event.
 
 ## Inbox (notifications, `server/src/inbox.rs`)
 Per member **and** per workspace. Created by the task/comment handlers; never for the actor themselves;

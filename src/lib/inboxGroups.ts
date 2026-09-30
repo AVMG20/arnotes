@@ -1,0 +1,98 @@
+import type { InboxNotification, NotificationKind } from './types'
+
+/*
+ * Pure inbox helpers (Inbox split view + Home "Needs you"): group notifications by task, pick the ones
+ * that need me, keep rows read in this session on the Unread tab, and the one-line event text.
+ */
+type Note = Pick<InboxNotification, 'id' | 'task_id' | 'kind' | 'created_at' | 'read_at'>
+
+export interface TaskGroup<T extends Note = InboxNotification> {
+  taskId: number
+  /** Newest notification of the task (what the row describes). */
+  latest: T
+  /** All notifications of the task, newest first. */
+  items: T[]
+  ids: number[]
+  unreadIds: number[]
+  unread: boolean
+}
+
+const newestFirst = (a: Pick<Note, 'id' | 'created_at'>, b: Pick<Note, 'id' | 'created_at'>) =>
+  b.created_at.localeCompare(a.created_at) || b.id - a.id
+
+/** One row per task (newest activity first); read/archive on a row applies to all its `ids`. */
+export function groupByTask<T extends Note>(list: T[]): TaskGroup<T>[] {
+  const byTask = new Map<number, T[]>()
+  for (const n of [...list].sort(newestFirst)) {
+    const items = byTask.get(n.task_id)
+    if (items) items.push(n); else byTask.set(n.task_id, [n])
+  }
+  return [...byTask.entries()].map(([taskId, items]) => {
+    const unreadIds = items.filter(n => !n.read_at).map(n => n.id)
+    return { taskId, latest: items[0], items, ids: items.map(n => n.id), unreadIds, unread: unreadIds.length > 0 }
+  })
+}
+
+/** Kinds that ask something of me (plain comments / status changes on watched tasks don't). */
+export const NEEDS_YOU_KINDS: NotificationKind[] = ['mentioned', 'assigned', 'due_soon']
+
+/**
+ * Home "Needs you": unread, unarchived mentions / assignments / due reminders, newest first, one per task,
+ * at most `limit`. `others` = the remaining unread notifications (any kind) on tasks not shown.
+ */
+export function needsYou<T extends Note & Pick<InboxNotification, 'archived_at'>>(list: T[], limit = 5): { items: T[]; others: number } {
+  const unread = list.filter(n => !n.read_at && !n.archived_at)
+  const seen = new Set<number>()
+  const items: T[] = []
+  for (const n of [...unread].sort(newestFirst)) {
+    if (items.length >= limit) break
+    if (!NEEDS_YOU_KINDS.includes(n.kind) || seen.has(n.task_id)) continue
+    seen.add(n.task_id)
+    items.push(n)
+  }
+  return { items, others: unread.filter(n => !seen.has(n.task_id)).length }
+}
+
+/**
+ * Unread tab: a reload drops rows I just read (the server filters on read_at). Keep the ones read in
+ * this session (`sticky`) so the list doesn't jump under the cursor; merged back in time order.
+ */
+export function mergeSticky<T extends Pick<Note, 'id' | 'created_at'>>(prev: T[], next: T[], sticky: ReadonlySet<number>): T[] {
+  if (!sticky.size) return next
+  const have = new Set(next.map(n => n.id))
+  const kept = prev.filter(n => sticky.has(n.id) && !have.has(n.id))
+  return kept.length ? [...next, ...kept].sort(newestFirst) : next
+}
+
+/** The reminder stage of a `due_soon` notification (older reminders carry only the date in `snippet`). */
+export function dueLabel(n: Pick<InboxNotification, 'source' | 'snippet'>, today: string) {
+  if (n.source === 'overdue') return 'Overdue'
+  if (n.source === 'today') return 'Due today'
+  if (n.source === 'tomorrow') return 'Due tomorrow'
+  return n.snippet && n.snippet <= today ? 'Due today' : 'Due tomorrow'
+}
+
+/** What happened, without the actor: "moved it to In Review", "commented", "Due tomorrow". */
+export function eventVerb(n: Pick<InboxNotification, 'kind' | 'source' | 'snippet'>, today: string) {
+  switch (n.kind) {
+    case 'mentioned': return n.source === 'description' ? 'mentioned you in the description' : 'mentioned you'
+    case 'assigned': return 'assigned it to you'
+    case 'commented': return 'commented'
+    case 'status_changed': {
+      const to = n.snippet.split(' → ')[1] ?? n.snippet
+      return to ? `moved it to ${to}` : 'changed the status'
+    }
+    case 'due_soon': return dueLabel(n, today)
+  }
+}
+
+/** The comment / mention text worth quoting under an event (none for descriptions, statuses, reminders). */
+export const eventQuote = (n: Pick<InboxNotification, 'kind' | 'source' | 'snippet'>) =>
+  (n.kind === 'commented' || (n.kind === 'mentioned' && n.source !== 'description') ? n.snippet : '')
+
+/** "Claude moved it to In Review", "Olivia mentioned you: …", "Due tomorrow" — one muted line per event. */
+export function eventLine(n: Pick<InboxNotification, 'kind' | 'source' | 'snippet'>, who: string, today: string) {
+  if (n.kind === 'due_soon') return eventVerb(n, today)
+  const quote = eventQuote(n)
+  return `${who} ${eventVerb(n, today)}${quote ? `: ${quote}` : ''}`
+}

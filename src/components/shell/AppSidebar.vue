@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import {
-  Bell, Check, ChevronsUpDown, Home, NotebookPen, UserRound, LogOut, Moon, PanelLeftClose, Plus, Search, Settings, SquarePen, Sun, Users,
+  Bell, Check, ChevronsUpDown, Home, ListTodo, NotebookPen, UserRound, LogOut, Moon, PanelLeftClose, Plus, Search, Settings, SquarePen, Sun, Users,
 } from '@lucide/vue'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -83,10 +83,13 @@ const navActive = 'bg-sidebar-accent text-foreground font-medium'
     <nav class="flex-1 space-y-5 overflow-y-auto px-2 pb-4">
       <div class="space-y-px">
         <button :class="cn(navItem, isActive('home') && navActive)" @click="navigate({ name: 'home' })"><Home class="size-4" /> Home</button>
-        <button :class="cn(navItem, isActive('inbox') && navActive)" :title="`${myOpen} open tasks assigned to you`" @click="navigate({ name: 'inbox' })">
+        <button :class="cn(navItem, isActive('inbox') && navActive)" title="Inbox  G I" @click="navigate({ name: 'inbox' })">
           <Bell class="size-4" /> Inbox
           <span v-if="inboxBadge" class="ml-auto rounded bg-primary px-1.5 text-[11px] font-semibold tabular-nums text-primary-foreground">{{ inboxBadge > 99 ? '99+' : inboxBadge }}</span>
-          <span v-else-if="myOpen" class="ml-auto text-[11px] tabular-nums text-faint">{{ myOpen }}</span>
+        </button>
+        <button :class="cn(navItem, isActive('my-tasks') && navActive)" :title="`My tasks  G M · ${myOpen} open assigned to you`" @click="navigate({ name: 'my-tasks' })">
+          <ListTodo class="size-4" /> My tasks
+          <span v-if="myOpen" class="ml-auto text-[11px] tabular-nums text-faint">{{ myOpen }}</span>
         </button>
         <button v-if="isEmployee" :class="cn(navItem, isActive('notes') && navActive)" title="Notes  G N" @click="navigate({ name: 'notes' })"><NotebookPen class="size-4" /> Notes</button>
         <button :class="cn(navItem, isActive('members') && navActive)" @click="navigate({ name: 'members' })"><Users class="size-4" /> Members</button>

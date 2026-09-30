@@ -24,6 +24,8 @@ import CalendarView from '@/components/views/CalendarView.vue'
 import TimelineView from '@/components/views/TimelineView.vue'
 import HomePage from '@/components/pages/HomePage.vue'
 import InboxPage from '@/components/pages/InboxPage.vue'
+import MyTasksPage from '@/components/pages/MyTasksPage.vue'
+import '@/stores/recentTasks' // keeps the "Jump back in" list (Home) as tasks open
 import NotesPage from '@/components/notes/NotesPage.vue'
 import SystemAdminPage from '@/components/pages/SystemAdminPage.vue'
 import ProfilePage from '@/components/pages/ProfilePage.vue'
@@ -185,7 +187,8 @@ const currentView = computed(() => (route.value.name === 'project' ? views[route
           <component :is="currentView" v-if="currentView && activeProject" :key="activeProject.id" />
           <ProjectSettings v-else-if="route.name === 'project-settings' && activeProject" :key="`s${activeProject.id}`" />
           <CyclesPage v-else-if="route.name === 'cycles' && activeProject" :key="`c${activeProject.id}`" />
-          <InboxPage v-else-if="route.name === 'inbox' || route.name === 'my-tasks'" />
+          <InboxPage v-else-if="route.name === 'inbox'" />
+          <MyTasksPage v-else-if="route.name === 'my-tasks'" />
           <NotesPage v-else-if="route.name === 'notes' && isEmployee" />
           <ProfilePage v-else-if="route.name === 'profile'" />
           <SystemAdminPage v-else-if="route.name === 'admin'" />

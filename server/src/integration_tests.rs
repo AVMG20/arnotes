@@ -1148,6 +1148,8 @@ mod ai_settings_tests;
 mod property_order_tests;
 // Favourite projects + per-user sidebar order (project_prefs.rs).
 mod project_prefs_tests;
+// Personal Home scratchpad (scratchpad.rs).
+mod scratchpad_tests;
 
 // Security audit: anonymous callers get 401 everywhere except the public routes — even with a
 // malformed body (the session check runs before body parsing), and even for routes whose
