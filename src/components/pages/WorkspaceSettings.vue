@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { confirmDialog } from '@/lib/confirm'
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { Archive, Plus, RotateCcw, Trash2 } from '@lucide/vue'
 import ProjectIcon from '@/components/ProjectIcon.vue'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Switch } from '@/components/ui/switch'
 import { Button } from '@/components/ui/button'
@@ -10,7 +12,7 @@ import type { ArchivedProject, Label } from '@/lib/types'
 import { PALETTE, timeAgo } from '@/lib/meta'
 import HexColorInput from '@/components/HexColorInput.vue'
 import WorkspaceAiSettings from '@/components/pages/WorkspaceAiSettings.vue'
-import { archivedProjects, cyclesEnabled, data, deleteLabel, deleteProject, createLabel, isAdmin, loadArchivedProjects, renameGroup, restoreProject, setCyclesEnabled, updateLabel } from '@/stores/workspace'
+import { archivedProjects, cyclesEnabled, data, deleteLabel, deleteProject, deleteWorkspace, createLabel, isAdmin, leaveWorkspace, loadArchivedProjects, renameGroup, restoreProject, setCyclesEnabled, updateLabel } from '@/stores/workspace'
 
 const nameDraft = ref(data.value.group.name)
 function saveName() {
@@ -37,6 +39,28 @@ function removeArchived(p: ArchivedProject) {
     description: `The project and its ${p.task_count} task${p.task_count === 1 ? '' : 's'}, comments and attachments will be deleted for good. This can't be undone.`,
     confirmLabel: 'Delete permanently',
   }).then(ok => { if (ok) void deleteProject(p.id) })
+}
+
+// Danger zone: everyone can leave (except the last Admin); Admins can delete the workspace.
+const lastAdmin = computed(() => isAdmin.value && data.value.members.filter(m => m.role === 'Admin').length <= 1)
+function confirmLeave() {
+  void confirmDialog({
+    title: `Leave "${data.value.group.name}"?`,
+    description: 'You lose access to its projects, tasks and notes. Tasks assigned to you stay assigned. You can only come back with a new invite.',
+    confirmLabel: 'Leave workspace',
+  }).then(ok => { if (ok) void leaveWorkspace() })
+}
+const deleteOpen = ref(false)
+const deleteTyped = ref('')
+const deleting = ref(false)
+const deleteMatches = computed(() => deleteTyped.value === data.value.group.name)
+function openDelete() { deleteTyped.value = ''; deleteOpen.value = true }
+async function submitDelete() {
+  if (!deleteMatches.value || deleting.value) return
+  deleting.value = true
+  const ok = await deleteWorkspace(deleteTyped.value)
+  deleting.value = false
+  if (ok) deleteOpen.value = false
 }
 
 const newLabelName = ref('')
@@ -136,6 +160,49 @@ async function addLabel() {
 
       <!-- AI: OpenRouter key, model, improve prompt (admins) -->
       <WorkspaceAiSettings v-if="isAdmin" />
+
+      <!-- Danger zone (everyone can leave; admins can delete) -->
+      <section>
+        <h2 class="mb-3 text-[13px] font-semibold text-destructive">Danger zone</h2>
+        <div class="divide-y rounded-lg border border-destructive/40">
+          <div class="flex items-center justify-between gap-4 px-3 py-3">
+            <div class="min-w-0">
+              <p class="text-[13px] font-medium">Leave workspace</p>
+              <p class="text-xs text-muted-foreground">
+                <template v-if="lastAdmin">You are the only Admin. Make another member an Admin first (Members), or delete the workspace.</template>
+                <template v-else>Lose access to this workspace's projects, tasks and notes.</template>
+              </p>
+            </div>
+            <Button size="sm" variant="outline" class="h-8 shrink-0 text-xs text-destructive hover:text-destructive" :disabled="lastAdmin" @click="confirmLeave">Leave workspace</Button>
+          </div>
+          <div v-if="isAdmin" class="flex items-center justify-between gap-4 px-3 py-3">
+            <div class="min-w-0">
+              <p class="text-[13px] font-medium">Delete workspace</p>
+              <p class="text-xs text-muted-foreground">Permanently deletes every project, task, note, comment and attachment in it, for everyone. This can't be undone.</p>
+            </div>
+            <Button size="sm" variant="destructive" class="h-8 shrink-0 text-xs" @click="openDelete">Delete workspace</Button>
+          </div>
+        </div>
+      </section>
     </div>
   </div>
+
+  <Dialog v-model:open="deleteOpen">
+    <DialogContent class="max-w-sm">
+      <DialogTitle>Delete "{{ data.group.name }}"?</DialogTitle>
+      <DialogDescription>
+        All its projects, tasks, notes, comments and attachments are deleted for every member. Accounts are kept. This can't be undone.
+      </DialogDescription>
+      <form class="space-y-3" @submit.prevent="submitDelete">
+        <div class="space-y-1.5">
+          <label class="text-xs text-muted-foreground">Type <span class="font-medium text-foreground">{{ data.group.name }}</span> to confirm</label>
+          <Input v-model="deleteTyped" autofocus autocomplete="off" :placeholder="data.group.name" />
+        </div>
+        <DialogFooter class="pt-1">
+          <Button type="button" variant="ghost" size="sm" @click="deleteOpen = false">Cancel</Button>
+          <Button type="submit" variant="destructive" size="sm" :disabled="!deleteMatches || deleting">Delete workspace</Button>
+        </DialogFooter>
+      </form>
+    </DialogContent>
+  </Dialog>
 </template>

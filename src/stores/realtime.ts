@@ -2,7 +2,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import type { ActivityItem, CommentItem, NoteSummary, SavedView, Task } from '@/lib/types'
 import {
-  activeProjectId, activityBus, applyRemoteTask, connected, me, navigate, noWorkspace, peekTaskId, projectById, queueRefresh, refresh, refreshArchivedIfLoaded, removeRemoteTask, taskById,
+  activeProjectId, activityBus, applyRemoteTask, connected, me, navigate, noWorkspace, onWorkspaceDeleted, peekTaskId, projectById, queueRefresh, refresh, refreshArchivedIfLoaded, removeRemoteTask, taskById,
 } from '@/stores/workspace'
 
 /*
@@ -206,6 +206,7 @@ function handle(m: ServerEvent) {
       if (!mine && m.note_id != null && m.actor_id != null) setNoteEditor(m.note_id, m.actor_id, m.active !== false)
       return
     case 'resync': queueRefresh(); return
+    case 'group_deleted': if (m.group_id != null) onWorkspaceDeleted(m.group_id); return // workspace deleted by an admin: switch to another
     case 'task_changed':
       if (m.task) {
         applyRemoteTask(m.task, !!mine)

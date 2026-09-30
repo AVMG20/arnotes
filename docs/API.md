@@ -145,6 +145,22 @@ interface ProjectMember { project_id: number; member_id: number; role: ProjectRo
   feature switch for cycles (default `false`); emits `group_changed`. The cycle endpoints keep working while it is off (data is preserved) —
   the client just hides every cycle affordance.
 - `POST /groups/{id}/invites {email?}` (Admin) → `{token, email, expires_at, invite_url}`
+- `GET /groups/{id}/invites` (Admin of that group, else 403) → `[{id, email|null, created_at, expires_at, created_by|null, created_by_name|null}]`:
+  pending invites only (unused and unexpired), newest first. Tokens are stored hashed, so there is no link/token in the list
+  (links are shown once, on creation). Invites carry no role (accepting always joins as `Member`).
+- `DELETE /groups/{id}/invites/{invite_id}` (Admin) → 204; deletes the invite so its link stops working (`GET /invites/{token}` and
+  accept → 404). `404` for an unknown/used invite or one of another workspace.
+- `POST /groups/{id}/leave` (any member, incl. Clients; not the last Admin → `400 "A workspace needs at least one Admin"`; not a member →
+  404) → `{active_group_id: number|null}`. Removes the workspace membership, all project memberships in it, the member's inbox rows and MCP
+  tokens (revoked) for it, and moves every session of theirs that had it active to their lowest-id other workspace (or none →
+  `GET /workspace` is 409). Emits `member_changed`. There is no "owner" role (only Admin/Member/Client), so there is no ownership
+  transfer: promote another member to Admin (`PUT /members/{id}`), then the first Admin may leave.
+- `DELETE /groups/{id} {name}` (Admin; `name` must equal the workspace name exactly, else `400`; missing `name` → 422; non-admin/non-member
+  → 403) → `{active_group_id: number|null}` (the caller's new active workspace). One transaction removes the workspace and everything in it
+  (projects, tasks incl. trashed, comments + reactions, attachments, notes, note comments/attachments, labels, fields, states, cycles, views,
+  templates, relations, watchers, inbox rows, invites, memberships, AI settings, MCP tokens; search index rows go with them); attachment
+  files are deleted from disk after the commit. Accounts are kept. Every session that had it active moves to that member's other
+  workspace (or none). Emits `group_deleted {group_id, actor_id}` (clients of that workspace switch away).
 - `GET /invites/{token}` → `{group_name, email, expires_at}` (public, rate limited per IP); `POST /invites/{token}/accept` → `{group, active_group_id}`.
   Accepting a group you already belong to just activates it and does **not** consume the invite
   (the returned `group.role` is your real role). Invites are single-use; max 200 open invites per group.
@@ -242,8 +258,8 @@ Delete: the uploader, project editor/admin, or workspace Admin.
 - `POST /members {name,email,color,role,password}` (Admin) → Member
 - `PUT /members/{id} {role}` (Admin) → Member. Demoting the group's last Admin (incl. yourself) →
   `400 "A workspace needs at least one Admin"`.
-- `DELETE /members/{id}` (Admin) → 204 (removes from group; takes effect on the member's next request —
-  their session stays but no longer resolves the group)
+- `DELETE /members/{id}` (Admin) → 204 (removes from group, same clean-up as leaving: project access, inbox rows, MCP tokens; the
+  member's sessions move to another workspace of theirs or none)
 
 ## Profile (signed-in member, `server/src/profile.rs`)
 - `GET /me` → Member (role = role in the active workspace)
@@ -279,7 +295,7 @@ Personal events carry `target_member_id` and are only delivered to that member's
 `{type:'notification', group_id, target_member_id, member_id, notification_id?, kind?, task_id?, project_id?, actor_id, read_sync?}`
 (`read_sync:true` = read/archive state changed in another tab; just refetch). Every mutation emits
 `{type, group_id, ...}` with type in: `task_changed, task_deleted, project_changed, project_deleted,
-member_changed, field_changed, label_changed, group_changed, comment, task_update, private_description_changed,
+member_changed, field_changed, label_changed, group_changed, group_deleted, comment, task_update, private_description_changed,
 attachments_changed, project_access_changed, project_archived, project_restored, watchers_changed, trash_changed, view_changed, state_changed, relation_changed, note, note_comment, cycle_changed, template_changed, tasks_imported` (`attachments_changed` carries `task_id`, `project_id`;
 `project_access_changed` carries `project_id`, `member_id`).
 Each event carries `actor_id` (member id who caused it).
