@@ -1,26 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import {
-  Archive, ArchiveRestore, ArrowUpRight, AtSign, Check, CheckCheck, ChevronDown, CircleDot, Clock, Inbox as InboxIcon,
-  MailOpen, MessageSquare, Plus, UserPlus,
-} from '@lucide/vue'
+import { Archive, CheckCheck, ChevronDown, Inbox as InboxIcon, Plus } from '@lucide/vue'
 import WorkspaceSelect from '@/components/WorkspaceSelect.vue'
 import ProjectIcon from '@/components/ProjectIcon.vue'
-import MemberAvatar from '@/components/props/MemberAvatar.vue'
-import StatusIcon from '@/components/props/StatusIcon.vue'
-import StatusPicker from '@/components/props/StatusPicker.vue'
-import PriorityPicker from '@/components/props/PriorityPicker.vue'
-import DatePicker from '@/components/props/DatePicker.vue'
-import AssigneePicker from '@/components/props/AssigneePicker.vue'
 import OptionPicker from '@/components/props/OptionPicker.vue'
-import type { InboxNotification, NotificationKind, Priority, Task } from '@/lib/types'
-import { addDays, isClosed, isOverdue, taskKey, timeAgo, todayISO } from '@/lib/meta'
+import NotificationCard from '@/components/inbox/NotificationCard.vue'
+import AssignedTaskRow from '@/components/inbox/AssignedTaskRow.vue'
+import type { InboxNotification, Task } from '@/lib/types'
+import { addDays, isClosed, todayISO } from '@/lib/meta'
+import { BUCKETS, bucketOf, compareByDue, priorityRank } from '@/lib/taskBuckets'
 import { cn } from '@/lib/utils'
+import { createTask, data, editableProjects, filters, me, peekTaskId, project } from '@/stores/workspace'
 import {
-  canEditTask, createTask, data, editableProjects, filters, me, member, peekTaskId, project, taskById, updateTask,
-} from '@/stores/workspace'
-import {
-  archive, describe, inboxFilter, inboxLoading, loadInbox, loadMentionedTasks, markAllRead, markRead, markUnread,
+  archive, inboxFilter, inboxLoading, liveTask, loadInbox, loadMentionedTasks, markAllRead, markRead, markUnread,
   mentionedTaskIds, notifications, showArchived, unarchive, unreadCount, type InboxFilter,
 } from '@/stores/inbox'
 
@@ -55,13 +47,6 @@ const FILTERS: { value: InboxFilter; label: string }[] = [
   { value: 'all', label: 'All activity' }, { value: 'unread', label: 'Unread' },
   { value: 'mentions', label: 'Mentions' }, { value: 'assigned', label: 'Assigned' },
 ]
-const KIND_ICON: Record<NotificationKind, typeof AtSign> = {
-  mentioned: AtSign, assigned: UserPlus, commented: MessageSquare, status_changed: CircleDot, due_soon: Clock,
-}
-/** Live task data when the snapshot has it (title/status may have changed since). */
-const liveTask = (n: InboxNotification) => taskById.value.get(n.task_id) ?? n.task
-const keyOf = (n: InboxNotification) => `${project(liveTask(n).project_id)?.identifier ?? n.task.identifier}-${liveTask(n).seq}`
-
 const visible = computed(() => notifications.value.filter(n =>
   !q.value || liveTask(n).title.toLowerCase().includes(q.value) || n.snippet.toLowerCase().includes(q.value)))
 
@@ -79,14 +64,6 @@ const dayGroups = computed(() => {
   }
   return groups.filter(g => g.items.length)
 })
-
-/** Snippet split so "@Me" can be highlighted. */
-function quoteParts(n: InboxNotification) {
-  const handle = me.value ? `@${me.value.name}` : ''
-  if (!handle || !n.snippet.includes(handle)) return [{ text: n.snippet, me: false }]
-  return n.snippet.split(handle).flatMap((text, i) => (i ? [{ text: handle, me: true }, { text, me: false }] : [{ text, me: false }]))
-}
-const hasQuote = (n: InboxNotification) => !!n.snippet && (n.kind === 'mentioned' || n.kind === 'commented')
 
 function openNotification(n: InboxNotification) {
   selected.value = n.id
@@ -115,24 +92,11 @@ const pools = computed(() => {
 const tabCount = (t: Tab) => (t === 'activity' ? 0 : pools.value[t].filter(x => !isClosed(x.status)).length)
 const pool = computed(() => (tab.value === 'activity' ? [] : pools.value[tab.value]).filter(t => !q.value || t.title.toLowerCase().includes(q.value)))
 
-const priorityRank: Record<Priority, number> = { urgent: 0, high: 1, medium: 2, low: 3, none: 4 }
 function compare(a: Task, b: Task) {
   if (sort.value === 'priority') return priorityRank[a.priority] - priorityRank[b.priority] || (a.due_date ?? '9999').localeCompare(b.due_date ?? '9999')
   if (sort.value === 'project') return (project(a.project_id)?.identifier ?? '').localeCompare(project(b.project_id)?.identifier ?? '') || a.seq - b.seq
-  return (a.due_date ?? '9999-12-31').localeCompare(b.due_date ?? '9999-12-31') || priorityRank[a.priority] - priorityRank[b.priority]
+  return compareByDue(a, b)
 }
-type Bucket = 'overdue' | 'today' | 'week' | 'later' | 'nodate'
-function bucketOf(t: Task): Bucket {
-  if (!t.due_date) return 'nodate'
-  const today = todayISO()
-  if (t.due_date === today) return 'today'
-  if (t.due_date < today) return 'overdue'
-  return t.due_date <= addDays(today, 7) ? 'week' : 'later'
-}
-const BUCKETS: { id: Bucket; label: string }[] = [
-  { id: 'overdue', label: 'Overdue' }, { id: 'today', label: 'Today' }, { id: 'week', label: 'Next 7 days' },
-  { id: 'later', label: 'Later' }, { id: 'nodate', label: 'No date' },
-]
 const taskSections = computed(() => {
   if (segment.value === 'done') {
     const done = pool.value.filter(t => isClosed(t.status))
@@ -245,49 +209,8 @@ function onKey(e: KeyboardEvent) {
         <section v-for="g in dayGroups" :key="g.id" class="mb-4">
           <p class="section-label mb-1.5">{{ g.label }}</p>
           <div class="space-y-1.5">
-            <div v-for="n in g.items" :key="n.id" :data-inbox-id="n.id" role="button" tabindex="-1"
-              :class="cn('group relative flex cursor-pointer gap-3 overflow-hidden rounded-lg border bg-card py-2.5 pr-3 pl-3.5 transition-colors hover:bg-hover',
-                selected === n.id && 'border-ring/50 bg-selected hover:bg-selected',
-                peekTaskId === n.task_id && selected === n.id && 'ring-1 ring-ring/40')"
-              @click="openNotification(n)">
-              <span v-if="!n.read_at" class="absolute inset-y-0 left-0 w-[3px] bg-primary" aria-label="Unread" />
-              <!-- actor + kind badge -->
-              <div class="relative mt-0.5 size-6 shrink-0 self-start">
-                <span v-if="n.kind === 'due_soon' || !member(n.actor_id)" class="grid size-6 place-items-center rounded-full bg-muted text-muted-foreground"><Clock class="size-3.5" /></span>
-                <MemberAvatar v-else :member="member(n.actor_id)" :size="24" show-status />
-                <span v-if="n.kind !== 'due_soon'" class="absolute -right-1.5 -bottom-1 grid size-3.5 place-items-center rounded-full bg-card ring-1 ring-border">
-                  <component :is="KIND_ICON[n.kind]" class="size-2.5" :class="n.kind === 'mentioned' ? 'text-primary' : 'text-muted-foreground'" />
-                </span>
-              </div>
-              <div class="min-w-0 flex-1">
-                <div class="flex items-center gap-2 text-[13px] leading-5">
-                  <span :class="n.read_at ? 'text-muted-foreground' : 'font-semibold text-foreground'" class="truncate">{{ describe(n) }}</span>
-                  <span class="shrink-0 text-xs text-faint">{{ timeAgo(n.created_at) }}</span>
-                </div>
-                <div class="mt-0.5 flex min-w-0 items-center gap-1.5">
-                  <ProjectIcon v-if="project(liveTask(n).project_id)" :project="project(liveTask(n).project_id)!" :size="12" />
-                  <span class="task-key shrink-0">{{ keyOf(n) }}</span>
-                  <StatusIcon :status="liveTask(n).status" :state-id="liveTask(n).state_id" :size="12" />
-                  <span class="truncate text-[13px]" :class="n.read_at ? 'text-muted-foreground' : ''">{{ liveTask(n).title }}</span>
-                </div>
-                <p v-if="hasQuote(n)" class="mt-1.5 line-clamp-2 border-l-2 pl-2 text-xs leading-[1.45] text-muted-foreground">
-                  <template v-for="(part, i) in quoteParts(n)" :key="i"><span v-if="part.me" class="rounded-sm bg-primary/15 px-0.5 font-medium text-primary">{{ part.text }}</span><template v-else>{{ part.text }}</template></template>
-                </p>
-                <p v-else-if="n.kind === 'status_changed' && n.snippet" class="mt-1 text-xs text-muted-foreground">{{ n.snippet }}</p>
-              </div>
-              <!-- hover actions -->
-              <div class="absolute top-1.5 right-1.5 hidden items-center gap-0.5 rounded-md border bg-popover p-0.5 shadow-sm group-hover:flex" @click.stop>
-                <button type="button" class="grid size-6 place-items-center rounded text-muted-foreground hover:bg-accent hover:text-foreground" :title="n.read_at ? 'Mark unread (r)' : 'Mark read (r)'" @click="toggleRead(n)">
-                  <MailOpen v-if="n.read_at" class="size-3.5" /><Check v-else class="size-3.5" />
-                </button>
-                <button type="button" class="grid size-6 place-items-center rounded text-muted-foreground hover:bg-accent hover:text-foreground" :title="n.archived_at ? 'Unarchive (e)' : 'Archive (e)'" @click="toggleArchive(n)">
-                  <ArchiveRestore v-if="n.archived_at" class="size-3.5" /><Archive v-else class="size-3.5" />
-                </button>
-                <button type="button" class="grid size-6 place-items-center rounded text-muted-foreground hover:bg-accent hover:text-foreground" title="Open (Enter)" @click="openNotification(n)">
-                  <ArrowUpRight class="size-3.5" />
-                </button>
-              </div>
-            </div>
+            <NotificationCard v-for="n in g.items" :key="n.id" :data-inbox-id="n.id" :n="n" :selected="selected === n.id" :peeking="peekTaskId === n.task_id"
+              @open="openNotification(n)" @toggle-read="toggleRead(n)" @toggle-archive="toggleArchive(n)" />
           </div>
         </section>
 
@@ -320,17 +243,8 @@ function onKey(e: KeyboardEvent) {
         <section v-for="s in taskSections" :key="s.id" class="mb-4">
           <p class="section-label mb-1.5 flex items-center gap-1.5" :class="s.id === 'overdue' ? 'text-destructive' : ''">{{ s.label }} <span class="text-faint">{{ s.tasks.length }}</span></p>
           <div class="divide-y rounded-md border">
-            <div v-for="t in s.tasks" :key="t.id" :data-inbox-id="t.id"
-              :class="cn('flex h-9 items-center gap-2 px-2 hover:bg-hover', selected === t.id && 'bg-selected hover:bg-selected')">
-              <span v-if="project(t.project_id)" class="chip chip-ghost h-6 shrink-0 gap-1 px-1.5" :title="project(t.project_id)!.name">
-                <ProjectIcon :project="project(t.project_id)!" :size="12" />{{ taskKey(t, project(t.project_id)) }}
-              </span>
-              <StatusPicker :model-value="t.state_id" :project-id="t.project_id" :status="t.status" compact :disabled="!canEditTask(t)" @update:model-value="updateTask(t.id, { state_id: $event })" />
-              <button type="button" class="min-w-0 flex-1 truncate text-left text-[13px]" :class="isClosed(t.status) ? 'text-muted-foreground line-through' : ''" @click="selected = t.id; peekTaskId = t.id">{{ t.title }}</button>
-              <PriorityPicker :model-value="t.priority" compact :disabled="!canEditTask(t)" @update:model-value="updateTask(t.id, { priority: $event })" />
-              <DatePicker :model-value="t.due_date" compact :overdue="isOverdue(t)" :disabled="!canEditTask(t)" @update:model-value="updateTask(t.id, { due_date: $event })" />
-              <AssigneePicker v-if="tab !== 'assigned'" :model-value="t.assignee_id" compact :project-id="t.project_id" :disabled="!canEditTask(t)" @update:model-value="updateTask(t.id, { assignee_id: $event })" />
-            </div>
+            <AssignedTaskRow v-for="t in s.tasks" :key="t.id" :data-inbox-id="t.id" :task="t" :selected="selected === t.id" :show-assignee="tab !== 'assigned'"
+              @open="selected = t.id; peekTaskId = t.id" />
           </div>
         </section>
 

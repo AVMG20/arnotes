@@ -2,7 +2,8 @@ import { ref, shallowRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { get, post } from '@/lib/api'
 import type { InboxNotification } from '@/lib/types'
-import { connected, data, me, member, peekTaskId, project } from '@/stores/workspace'
+import { connected, data, me, member, navigate, peekTaskId, project, taskById } from '@/stores/workspace'
+import type { Task } from '@/lib/types'
 import { onServerEvent } from '@/stores/realtime'
 
 /*
@@ -11,6 +12,7 @@ import { onServerEvent } from '@/stores/realtime'
  * targeted `notification` websocket event). The list itself loads lazily (InboxPage).
  */
 export type InboxFilter = 'all' | 'unread' | 'mentions' | 'assigned'
+export type InboxTab = 'activity' | 'assigned' | 'mentioned' | 'created'
 
 export const unreadCount = ref(0)
 export const notifications = shallowRef<InboxNotification[]>([])
@@ -83,6 +85,15 @@ export function describe(n: Pick<InboxNotification, 'kind' | 'actor_id' | 'sourc
     case 'status_changed': return `${who} changed the status`
     case 'due_soon': return n.snippet && n.snippet <= new Date().toLocaleDateString('en-CA') ? 'Due today' : 'Due tomorrow'
   }
+}
+
+/** Live task data when the workspace has it (title/status may have changed since the snapshot). */
+export const liveTask = (n: InboxNotification): Task | InboxNotification['task'] => taskById.value.get(n.task_id) ?? n.task
+
+/** Navigates to the Inbox page on a given tab (InboxPage restores its tab from this preference). */
+export function openInbox(tab: InboxTab = 'activity') {
+  try { localStorage.setItem('folio-inbox-tab', tab) } catch { /* private mode */ }
+  navigate({ name: 'inbox' })
 }
 
 // ---------- lifecycle & realtime ----------

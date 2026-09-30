@@ -15,6 +15,10 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-09-30 — Home as a mini inbox
+- [ux] Home is now a small Inbox (user request): one-line greeting, then two columns (one on phones). **Notifications**: latest 8 non-archived notifications, unread first (mentions, assignments, comments, status changes, due soon), compact cards; click opens the task peek and marks read; "Mark all read"; footer "Open Inbox (N unread) →". **Assigned to me**: my open tasks across projects in the Inbox urgency buckets (Overdue / Today / Next 7 days / Later / No date), max 10, inline state / priority / due editing, footer "View all N in Inbox →" opens the Inbox on its Assigned tab. Removed the old stat chips, My work tabs, This week agenda and Projects progress bars (vanity/duplicated by the sidebar). Home resets the shared inbox filter / archived toggle to plain activity on mount; realtime comes from the existing inbox store.
+- [refactor] Shared building blocks so Home and Inbox can't drift: `components/inbox/NotificationCard.vue` (the Inbox activity card, `compact` variant), `components/inbox/AssignedTaskRow.vue` (Inbox task-tab row), `lib/taskBuckets.ts` (`bucketOf`, `BUCKETS`, `compareByDue`, tested), `liveTask` + `openInbox(tab)` in `stores/inbox.ts`. InboxPage behaviour unchanged. — `HomePage.vue`, `InboxPage.vue`
+
 ### 2026-09-30 — Block handle for individual list items
 - [editor] The block handle now targets the individual list / checklist item under the pointer (nested items too), placed at the item's indentation: drag it, or use the menu's Move up/down / Duplicate / Delete — items move within their own list (with their nested children). "+" adds a sibling item below. `listItemAt` + node-selected list items in `selectedBlocks` (`lib/editor/plugins.ts`), `BlockHandle.vue`.
 
