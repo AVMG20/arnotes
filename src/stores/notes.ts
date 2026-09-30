@@ -2,6 +2,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { ApiError, del, get, patch, post } from '@/lib/api'
 import { runSearch, segmentsToMarked } from '@/lib/search'
+import { projectTag } from '@/lib/tags'
 import type { Note, NotePatch, NoteSearchHit, NoteSummary, NoteUpload, NoteVisibility } from '@/lib/types'
 import { connected, data, me, navigate, offerUndo, role, route } from '@/stores/workspace'
 import { onServerEvent } from '@/stores/realtime'
@@ -43,6 +44,14 @@ const summaryOf = (n: NoteSummary | Note): NoteSummary => {
 export const noteById = computed(() => new Map(notes.value.map(n => [n.id, n])))
 /** Every tag on a visible note (for `#` autocomplete and prefix expansion). */
 export const knownTags = computed(() => [...new Set(notes.value.flatMap(n => n.tags))].sort())
+/** Project names as tags (`#website-refresh`), so a note can be filed under a project by typing `#`. */
+export const projectTagHints = computed(() => {
+  const hints: Record<string, string> = {}
+  for (const p of data.value.projects) { const tag = projectTag(p.name); if (tag && !(tag in hints)) hints[tag] = 'project' }
+  return hints
+})
+/** Editor `#` autocomplete: tags in use + project tags. */
+export const suggestTags = computed(() => [...new Set([...knownTags.value, ...Object.keys(projectTagHints.value)])].sort())
 
 /** Pinned first, then most recently updated. */
 export const compareNotes = (a: NoteSummary, b: NoteSummary) =>

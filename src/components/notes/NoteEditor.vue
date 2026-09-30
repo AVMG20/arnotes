@@ -19,7 +19,7 @@ import { cn } from '@/lib/utils'
 import { data, isAdmin, me, member, memberHasAccess } from '@/stores/workspace'
 import { editingNote, noteEditingActivity, stopNoteEditing } from '@/stores/realtime'
 import {
-  aiAvailable, aiJson, deleteNote, fail, fetchNote, focusTitleOf, knownTags, noteById, remoteNote, saveNote, saveNoteOnUnload,
+  aiAvailable, aiJson, deleteNote, fail, fetchNote, focusTitleOf, noteById, projectTagHints, suggestTags as tagSuggestions, remoteNote, saveNote, saveNoteOnUnload,
   setPinned, uploadNoteFile,
 } from '@/stores/notes'
 
@@ -356,7 +356,7 @@ const hasBody = computed(() => !!plainText(content.value).trim())
         </div>
         <RichEditor :key="`${note.id}:${editorKey}`" ref="editorRef" :model-value="content" preset="full" label="Note content"
           placeholder="Write something… use #tags to organise, / for blocks" :editable="canEdit" :mentionables="mentionables"
-          :tags="knownTags" :upload="canEdit ? upload : undefined" :ai="aiAvailable && canEdit"
+          :tags="tagSuggestions" :tag-hints="projectTagHints" :upload="canEdit ? upload : undefined" :ai="aiAvailable && canEdit"
           @update:model-value="onContent" @focus="onFocus" @blur="onBlur" />
       </div>
       <div v-else class="grid h-full place-items-center text-xs text-faint"><NotebookPen class="size-5" /></div>

@@ -53,11 +53,13 @@ const props = withDefaults(defineProps<{
   editable?: boolean
   mentionables?: Member[]
   tags?: string[]
+  /** Optional hint per tag shown in the `#` popup (e.g. `project` for project-name tags). */
+  tagHints?: Record<string, string>
   upload?: Uploader
   ai?: boolean
   /** Simple preset: an extra "draft" entry in the toolbar AI menu while the document is empty (e.g. task description from its title). */
   aiDraft?: { label: string; request: () => AiRequest | null }
-}>(), { preset: 'simple', variant: 'document', placeholder: '', editable: true, mentionables: () => [], tags: () => [], upload: undefined, ai: false, aiDraft: undefined })
+}>(), { preset: 'simple', variant: 'document', placeholder: '', editable: true, mentionables: () => [], tags: () => [], tagHints: () => ({}), upload: undefined, ai: false, aiDraft: undefined })
 const hasUpload = computed(() => typeof props.upload === 'function')
 const emit = defineEmits<{ 'update:modelValue': [value: string]; focus: []; blur: []; submit: [] }>()
 
@@ -160,7 +162,7 @@ const TagSuggest = Extension.create({
         const q = query.toLowerCase()
         const known = [...props.tags, ...extractTags(editor.state.doc.textBetween(0, editor.state.doc.content.size, '\n', ' '))]
         const matches = rankTags(known.filter(t => t.toLowerCase() !== q || props.tags.includes(t)), q)
-        const items: SuggestItem[] = matches.map(t => ({ id: `tag:${t}`, label: `#${t}` }))
+        const items: SuggestItem[] = matches.map(t => ({ id: `tag:${t}`, label: `#${t}`, hint: props.tagHints[t] }))
         if (q && !matches.includes(q)) items.push({ id: `new:${q}`, label: `Create #${q}` })
         return items
       },

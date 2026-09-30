@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   appendTagToContent, buildTagTree, completeTrailingTag, expandTagToken, extractTags, flattenTagTree, matchesTagRequirements, matchesText,
-  parseQuery, snippetParts, tagColor, toggleTagInQuery,
+  parseQuery, projectTag, snippetParts, tagColor, toggleTagInQuery,
 } from './tags'
 
 const KNOWN = ['sanitairkamer', 'sanitair', 'todo', 'work', 'work/client', 'work/client/acme', 'workshop']
@@ -114,5 +114,14 @@ describe('appendTagToContent', () => {
     expect(texts(appendTagToContent(doc('see #work'), 'work'))).toEqual(['see #work'])
     expect(texts(appendTagToContent('', 'a'))).toEqual(['#a'])
     expect(texts(appendTagToContent('line one\nline two', 'b'))).toEqual(['line one', 'line two', '#b'])
+  })
+})
+
+describe('projectTag', () => {
+  it('slugs project names into tags', () => {
+    expect(projectTag('Website refresh')).toBe('website-refresh')
+    expect(projectTag('  Q3 / Launch!! ')).toBe('q3-launch')
+    expect(projectTag('Café Ürün')).toBe('café-ürün')
+    expect(projectTag('---')).toBeNull()
   })
 })

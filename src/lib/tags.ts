@@ -211,3 +211,9 @@ export function appendTagToContent(content: string, tag: string): string {
   else blocks.push({ type: 'paragraph', content: [{ type: 'text', text: `#${clean}` }] })
   return JSON.stringify({ ...doc, content: blocks })
 }
+
+/** A project name as a tag: `Website refresh` → `website-refresh` (null when nothing tag-like is left). */
+export function projectTag(name: string): string | null {
+  const slug = name.toLowerCase().normalize('NFC').replace(/[^\p{L}\p{N}_]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 63).replace(/-+$/, '')
+  return slug && TAG_WORD.test(`#${slug}`) ? slug : null
+}
