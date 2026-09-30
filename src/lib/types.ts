@@ -88,6 +88,7 @@ export type Route =
   | { name: 'members' }
   | { name: 'inbox' }
   | { name: 'profile' }
+  | { name: 'admin' }
   | { name: 'settings' }
   | { name: 'notes'; noteId?: number | null; trash?: boolean }
 

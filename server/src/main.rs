@@ -36,9 +36,11 @@ mod pool;
 mod property_order;
 mod profile;
 mod realtime;
+mod s3;
 mod search;
 mod security;
 mod states;
+mod system;
 mod tasks;
 mod templates;
 mod transfer;
@@ -187,7 +189,11 @@ struct MemberRoleInput { role: String }
 #[derive(Deserialize)]
 struct LoginInput { email: String, password: String }
 #[derive(Serialize)]
-struct AuthOutput { member: Option<Member> }
+struct AuthOutput {
+    member: Option<Member>,
+    /// May open the instance admin page (`FOLIO_ADMIN_EMAILS`, else the first account).
+    #[serde(skip_serializing_if = "std::ops::Not::not")] instance_admin: bool,
+}
 #[derive(Deserialize)]
 struct RegisterInput { name: String, email: String, password: String, #[serde(default)] invite: Option<String> }
 #[derive(Deserialize)]
@@ -296,11 +302,14 @@ async fn login(State(state): State<AppState>, Extension(ClientIp(ip)): Extension
         let member = get_member(&db, id)?;
         let group_id: Option<i64> = db.query_row("SELECT group_id FROM group_members WHERE member_id=? ORDER BY group_id LIMIT 1", [member.id], |r| r.get(0)).optional()?;
         let token = security::create_session(&db, member.id, group_id)?;
-        Ok(([(header::SET_COOKIE, security::session_cookie(&token, &headers))], Json(AuthOutput { member: Some(member) })))
+        let instance_admin = system::is_admin(&db, member.id, &member.email);
+        Ok(([(header::SET_COOKIE, security::session_cookie(&token, &headers))], Json(AuthOutput { member: Some(member), instance_admin })))
     }).await
 }
 async fn me(State(state): State<AppState>, headers: HeaderMap) -> Json<AuthOutput> {
-    Json(AuthOutput { member: session_member(&state, &headers).ok() })
+    let member = session_member(&state, &headers).ok();
+    let instance_admin = member.as_ref().is_some_and(|m| reader(&state.db).is_ok_and(|db| system::is_admin(&db, m.id, &m.email)));
+    Json(AuthOutput { member, instance_admin })
 }
 async fn logout(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     if let Some(token) = cookie_token(&headers) {
@@ -347,7 +356,8 @@ async fn register(State(state): State<AppState>, Extension(ClientIp(ip)): Extens
         result?;
         let member = get_member(&db, db.last_insert_rowid())?;
         let token = security::create_session(&db, member.id, None)?;
-        Ok(([(header::SET_COOKIE, security::session_cookie(&token, &headers))], Json(AuthOutput { member: Some(member) })))
+        let instance_admin = system::is_admin(&db, member.id, &member.email);
+        Ok(([(header::SET_COOKIE, security::session_cookie(&token, &headers))], Json(AuthOutput { member: Some(member), instance_admin })))
     }).await
 }
 async fn groups(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<GroupsOutput> {
@@ -677,6 +687,8 @@ fn open_state_with(db_path: &str, demo: bool) -> Result<AppState, Box<dyn std::e
         // ever accumulates: delete the SQLite file + its WAL/SHM sidecars and empty the uploads
         // dir before opening anything. Never runs outside demo mode.
         wipe_for_demo(db_path, &upload_dir)?;
+    } else {
+        system::apply_pending_restore(db_path); // a restore parked by the admin page (system.rs)
     }
     let conn = Connection::open(db_path)?;
     pool::configure(&conn)?; // busy_timeout + foreign_keys (WAL is set in db::init)
@@ -827,6 +839,12 @@ fn build_app(state: AppState) -> Router {
         .route("/health", get(|| async { "ok" }))
         .route("/ready", get(ops::ready))
         .route("/admin/backup", post(backup::trigger))
+        // Instance admin page (system.rs): FOLIO_ADMIN_EMAILS / first account.
+        .route("/system/overview", get(system::overview))
+        .route("/system/backups", get(system::backups).post(system::backup_now))
+        .route("/system/backups/{file}", get(system::download))
+        .route("/system/backups/{file}/restore", post(system::restore_backup))
+        .route("/system/restore", post(system::restore_upload).layer(DefaultBodyLimit::max(system::MAX_RESTORE_BYTES + 64 * 1024)))
         .merge(transfer::routes()) // duplicate, templates, export/import
         .merge(mcp::token_routes()) // personal MCP tokens (mcp/tokens.rs)
         .merge(ai_settings::routes()) // workspace AI settings + model list

@@ -692,6 +692,16 @@ updated_at, updated_by)`. The key is write-only: it is stored as given (so it is
 - `POST /admin/backup` (signed in, **instance admin**: email in `FOLIO_ADMIN_EMAILS`, else the first
   account on the instance) → `{ file, bytes, pruned }`; writes `VACUUM INTO <backup dir>/folio-YYYYMMDD-HHMM.db`
   and prunes to `FOLIO_BACKUP_KEEP`. `403` for everyone else; `429` beyond 3 per burst / 1 per minute (instance-wide).
+- Instance admin page (`server/src/system.rs`, same instance-admin rule; `403` otherwise). `/auth/me`, login and
+  register return `instance_admin: true` for them (the app shows Profile → Admin, route `#/admin`).
+  - `GET /system/overview` → `{workspaces: {id, name, created_at, members, projects, tasks, notes}[], users: {id, name, email,
+    last_seen (unix s | null), admin, workspaces: {name, role}[]}[], database_bytes, backups: {interval_hours, keep, s3: {bucket, endpoint} | null, restore_pending}}`
+  - `GET /system/backups` → `{file, bytes, modified (unix s), pre_restore}[]`, newest first · `POST /system/backups` → like
+    `POST /admin/backup` (+ `uploaded` when S3 is configured) · `GET /system/backups/{file}` → the file (attachment)
+  - `POST /system/backups/{file}/restore` · `POST /system/restore` (multipart `file`, ≤ 512 MB) → `{restarting: true}`: the
+    file is checked (`400` with a reason otherwise), parked as `folio-restore-pending.db` and the server shuts down
+    gracefully; on the next start the current DB is saved as `backups/folio-pre-restore-<stamp>-<rand>.db` (never pruned)
+    and replaced. `400` on a demo instance.
 - Every response carries `x-request-id` (the incoming one is kept, else a UUID is generated).
 - During graceful shutdown websockets close with `1001 "server shutting down"` and new `/ws` upgrades get `503`.
 

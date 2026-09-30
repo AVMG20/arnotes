@@ -7,6 +7,9 @@
 //   FOLIO_ADMIN_EMAILS           comma-separated instance admins allowed to POST /api/admin/backup;
 //                                unset = the first account on the instance (lowest member id)
 //
+// Off-site: with FOLIO_BACKUP_S3_* set (s3.rs) every snapshot is also uploaded to an S3-compatible
+// bucket (Backblaze B2, R2, …); a failed upload is logged and never fails the local backup.
+//
 // Attachment files (`FOLIO_UPLOAD_DIR`, /data/uploads) are NOT inside the snapshot — back that
 // directory up alongside (see DEPLOY.md → "Backups and restore").
 use axum::{extract::State, http::{HeaderMap, StatusCode}, Json};
@@ -32,10 +35,15 @@ pub fn backup_dir(db_path: &Path) -> PathBuf {
     }
 }
 
-fn is_backup_name(name: &str) -> bool { name.starts_with("folio-") && name.ends_with(".db") }
+pub(crate) fn is_backup_name(name: &str) -> bool {
+    name.starts_with("folio-") && name.ends_with(".db") && name.len() <= 80
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.') && !name.contains("..")
+}
+/// Safety copies taken right before a restore (system.rs): listed, never pruned.
+pub(crate) fn is_pre_restore(name: &str) -> bool { name.starts_with("folio-pre-restore-") }
 
 /// Existing backups, oldest first.
-fn list_backups(dir: &Path) -> Vec<(PathBuf, SystemTime)> {
+pub(crate) fn list_backups(dir: &Path) -> Vec<(PathBuf, SystemTime)> {
     let mut files: Vec<(PathBuf, SystemTime)> = std::fs::read_dir(dir).into_iter().flatten().flatten()
         .filter(|e| is_backup_name(&e.file_name().to_string_lossy()) && e.file_type().is_ok_and(|t| t.is_file()))
         .map(|e| (e.path(), e.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH)))
@@ -45,7 +53,11 @@ fn list_backups(dir: &Path) -> Vec<(PathBuf, SystemTime)> {
 }
 
 #[derive(Serialize)]
-pub struct BackupInfo { pub file: String, pub bytes: u64, pub pruned: usize }
+pub struct BackupInfo {
+    pub file: String, pub bytes: u64, pub pruned: usize,
+    /// Off-site copy: `true` uploaded, `false` failed (see log); absent when S3 isn't configured.
+    #[serde(skip_serializing_if = "Option::is_none")] pub uploaded: Option<bool>,
+}
 
 /// Takes a snapshot now and prunes old ones. Blocking: call from `spawn_blocking`.
 pub fn run_backup(db: &Database) -> Result<BackupInfo, String> {
@@ -70,7 +82,8 @@ pub fn run_backup(db: &Database) -> Result<BackupInfo, String> {
     let keep = env_u64("FOLIO_BACKUP_KEEP", 7) as usize;
     let mut pruned = 0;
     if keep > 0 {
-        let files = list_backups(&dir);
+        let files: Vec<_> = list_backups(&dir).into_iter()
+            .filter(|(p, _)| !p.file_name().is_some_and(|n| is_pre_restore(&n.to_string_lossy()))).collect();
         for (path, _) in files.iter().take(files.len().saturating_sub(keep)) {
             match std::fs::remove_file(path) {
                 Ok(()) => pruned += 1,
@@ -80,11 +93,23 @@ pub fn run_backup(db: &Database) -> Result<BackupInfo, String> {
     }
     let file = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     tracing::info!(file = %target.display(), bytes, pruned, "database backup written");
-    Ok(BackupInfo { file, bytes, pruned })
+    Ok(BackupInfo { file, bytes, pruned, uploaded: None })
 }
 
-async fn backup_now(db: Db) -> Result<BackupInfo, String> {
-    tokio::task::spawn_blocking(move || run_backup(&db)).await.map_err(|e| e.to_string())?
+/// Local snapshot, then the off-site copy when configured.
+pub(crate) async fn backup_now(db: Db) -> Result<BackupInfo, String> {
+    let dir = backup_dir(db.path());
+    let mut info = tokio::task::spawn_blocking(move || run_backup(&db)).await.map_err(|e| e.to_string())??;
+    if let Some(target) = crate::s3::target() {
+        let uploaded = match tokio::fs::read(dir.join(&info.file)).await {
+            Ok(body) => crate::s3::upload(target, &info.file, body).await
+                .inspect(|key| tracing::info!(key = %key, "database backup uploaded to S3"))
+                .inspect_err(|e| tracing::error!(error = %e, file = %info.file, "S3 backup upload failed")),
+            Err(e) => { tracing::error!(error = %e, file = %info.file, "could not read backup for S3 upload"); Err(e.to_string()) }
+        };
+        info.uploaded = Some(uploaded.is_ok());
+    }
+    Ok(info)
 }
 
 /// Scheduled backups every FOLIO_BACKUP_INTERVAL_HOURS. The schedule survives restarts: the first
@@ -108,7 +133,7 @@ pub fn spawn_scheduler(db: Db) {
 }
 
 /// Instance operators: FOLIO_ADMIN_EMAILS, else the first account created on this instance.
-fn is_instance_admin(db: &Connection, member_id: i64, email: &str) -> rusqlite::Result<bool> {
+pub(crate) fn is_instance_admin(db: &Connection, member_id: i64, email: &str) -> rusqlite::Result<bool> {
     let configured: Vec<String> = env::var("FOLIO_ADMIN_EMAILS").unwrap_or_default()
         .split(',').map(crate::security::normalize_email).filter(|e| !e.is_empty()).collect();
     if !configured.is_empty() { return Ok(configured.iter().any(|e| *e == crate::security::normalize_email(email))); }

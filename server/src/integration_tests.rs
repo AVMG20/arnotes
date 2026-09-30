@@ -437,6 +437,75 @@ async fn admin_backup_writes_a_snapshot() {
 }
 
 #[tokio::test]
+async fn instance_admin_page_backups_and_restore() {
+    let t = &TestApp::new(242);
+    let first = t.member("Owner", "owner@system.example", None); // lowest id = instance admin
+    let other = t.member("Other", "other@system.example", None);
+    let (admin, user) = (t.session(first, None), t.session(other, None));
+    let g = t.group("Acme");
+    t.join(g, first, "Admin");
+    t.join(g, other, "Member");
+
+    // Only instance admins; /auth/me tells the app whether to show the Admin button.
+    assert_eq!(t.call("GET", "/api/system/overview", Some(&user), None).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(t.call("GET", "/api/system/backups", Some(&user), None).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(t.call("GET", "/api/system/overview", None, None).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(t.call("GET", "/api/auth/me", Some(&admin), None).await.body["instance_admin"], true);
+    assert!(t.call("GET", "/api/auth/me", Some(&user), None).await.body.get("instance_admin").is_none());
+
+    let res = t.call("GET", "/api/system/overview", Some(&admin), None).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    assert_eq!((res.body["workspaces"][0]["name"].as_str(), res.body["workspaces"][0]["members"].as_i64()), (Some("Acme"), Some(2)));
+    assert_eq!(res.body["users"].as_array().unwrap().len(), 2);
+    assert_eq!((res.body["users"][0]["admin"].as_bool(), res.body["users"][1]["workspaces"][0]["role"].as_str()), (Some(true), Some("Member")));
+
+    // Back up now, list, download.
+    let res = t.call("POST", "/api/system/backups", Some(&admin), None).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    let file = res.body["file"].as_str().unwrap().to_string();
+    let list = t.call("GET", "/api/system/backups", Some(&admin), None).await;
+    assert_eq!(list.body[0]["file"], file.as_str());
+    let dl = t.call("GET", &format!("/api/system/backups/{file}"), Some(&admin), None).await;
+    assert_eq!(dl.status, StatusCode::OK);
+    assert!(dl.headers.get("content-disposition").unwrap().to_str().unwrap().contains(&file));
+    assert!(dl.body.as_str().unwrap().starts_with("SQLite format 3"));
+    assert_eq!(t.call("GET", "/api/system/backups/..%2Ffolio.db", Some(&admin), None).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(t.call("GET", "/api/system/backups/folio.db", Some(&admin), None).await.status, StatusCode::NOT_FOUND);
+
+    // Uploads must be healthy Folio databases.
+    let upload = |bytes: Vec<u8>| {
+        let boundary = "folioboundary";
+        let mut body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"x.db\"\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes();
+        body.extend(bytes);
+        body.extend(format!("\r\n--{boundary}--\r\n").into_bytes());
+        Request::builder().method("POST").uri("/api/system/restore").header("host", "localhost:3001").header("cookie", &admin)
+            .header("content-type", format!("multipart/form-data; boundary={boundary}")).body(Body::from(body)).unwrap()
+    };
+    let res = t.send(&t.app, upload(b"not a database at all, sorry".to_vec())).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST, "{:?}", res.body);
+    let snapshot = std::fs::read(backup::backup_dir(t.state.db.path()).join(&file)).unwrap();
+    let res = t.send(&t.app, upload(snapshot)).await;
+    assert_eq!((res.status, res.body["restarting"].as_bool()), (StatusCode::OK, Some(true)), "a real backup is accepted: {:?}", res.body);
+
+    // Restore the snapshot: parked, applied on the next start; the data from after the backup is gone
+    // but kept in a pre-restore copy.
+    t.member("Later", "later@system.example", None);
+    let res = t.call("POST", &format!("/api/system/backups/{file}/restore"), Some(&user), None).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = t.call("POST", &format!("/api/system/backups/{file}/restore"), Some(&admin), None).await;
+    assert_eq!((res.status, res.body["restarting"].as_bool()), (StatusCode::OK, Some(true)), "{:?}", res.body);
+    let restarted = t.restart();
+    let res = t.send(&restarted, Request::builder().uri("/api/system/overview").header("host", "localhost:3001").header("cookie", &admin).body(Body::empty()).unwrap()).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    assert_eq!(res.body["users"].as_array().unwrap().len(), 2, "back to the snapshot");
+    let list = t.send(&restarted, Request::builder().uri("/api/system/backups").header("host", "localhost:3001").header("cookie", &admin).body(Body::empty()).unwrap()).await;
+    let pre: Vec<&Value> = list.body.as_array().unwrap().iter().filter(|b| b["pre_restore"] == true).collect();
+    assert_eq!(pre.len(), 1, "{:?}", list.body);
+    let copy = Connection::open(backup::backup_dir(t.state.db.path()).join(pre[0]["file"].as_str().unwrap())).unwrap();
+    assert_eq!(copy.query_row("SELECT COUNT(*) FROM members", [], |r| r.get::<_, i64>(0)).unwrap(), 3, "the replaced data is kept");
+}
+
+#[tokio::test]
 async fn readers_cannot_write() {
     let t = &TestApp::new(12);
     let err = t.state.read(|db| Ok(db.execute("INSERT INTO groups(name) VALUES('x')", [])?)).await;

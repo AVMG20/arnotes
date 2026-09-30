@@ -25,6 +25,7 @@ import TimelineView from '@/components/views/TimelineView.vue'
 import HomePage from '@/components/pages/HomePage.vue'
 import InboxPage from '@/components/pages/InboxPage.vue'
 import NotesPage from '@/components/notes/NotesPage.vue'
+import SystemAdminPage from '@/components/pages/SystemAdminPage.vue'
 import ProfilePage from '@/components/pages/ProfilePage.vue'
 import MembersPage from '@/components/pages/MembersPage.vue'
 import WorkspaceSettings from '@/components/pages/WorkspaceSettings.vue'
@@ -181,6 +182,7 @@ const currentView = computed(() => (route.value.name === 'project' ? views[route
           <InboxPage v-else-if="route.name === 'inbox' || route.name === 'my-tasks'" />
           <NotesPage v-else-if="route.name === 'notes' && isEmployee" />
           <ProfilePage v-else-if="route.name === 'profile'" />
+          <SystemAdminPage v-else-if="route.name === 'admin'" />
           <MembersPage v-else-if="route.name === 'members'" />
           <WorkspaceSettings v-else-if="route.name === 'settings'" />
           <HomePage v-else />

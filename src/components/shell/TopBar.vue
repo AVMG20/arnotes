@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import {
-  Bell, CalendarDays, ChevronRight, UserRound, Columns3, GanttChart, Home, Inbox, IterationCw, List, NotebookPen, PanelLeftOpen, Plus, Search, Settings, Settings2, Sheet, Users,
+  Bell, CalendarDays, ChevronRight, UserRound, Columns3, GanttChart, Home, Inbox, IterationCw, List, NotebookPen, PanelLeftOpen, Plus, Search, Settings, Settings2, Sheet, ShieldCheck, Users,
 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import ProjectIcon from '@/components/ProjectIcon.vue'
@@ -33,6 +33,7 @@ const pageMeta = computed(() => ({
   settings: { icon: Settings, label: 'Settings' },
   inbox: { icon: Bell, label: 'Inbox' },
   profile: { icon: UserRound, label: 'Profile' },
+  admin: { icon: ShieldCheck, label: 'Admin' },
   notes: { icon: NotebookPen, label: 'Notes' },
 }[route.value.name as 'home']))
 // People actually working in this project: online first, then busiest first.
@@ -100,7 +101,7 @@ const projectPeople = computed(() => {
     <template v-else-if="pageMeta">
       <span class="flex items-center gap-2 px-1.5 text-[13px] font-semibold"><component :is="pageMeta.icon" class="size-4 text-muted-foreground" />{{ pageMeta.label }}</span>
       <div class="flex-1" />
-      <Button v-if="canEdit && !['settings', 'profile', 'notes'].includes(route.name)" size="sm" class="h-7 gap-1 px-2.5 text-xs font-semibold" @click="newTask()"><Plus class="size-3.5" /> Task</Button>
+      <Button v-if="canEdit && !['settings', 'profile', 'notes', 'admin'].includes(route.name)" size="sm" class="h-7 gap-1 px-2.5 text-xs font-semibold" @click="newTask()"><Plus class="size-3.5" /> Task</Button>
     </template>
   </header>
 </template>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
-import { Check, LogOut, Monitor, Moon, Sun, X } from '@lucide/vue'
+import { Check, LogOut, Monitor, Moon, ShieldCheck, Sun, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import WorkspaceSelect from '@/components/WorkspaceSelect.vue'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
@@ -10,7 +10,7 @@ import { put } from '@/lib/api'
 import type { Member, MemberStatus } from '@/lib/types'
 import { PALETTE } from '@/lib/meta'
 import { cn } from '@/lib/utils'
-import { data, me, queueRefresh, signOut, themeMode } from '@/stores/workspace'
+import { data, instanceAdmin, me, navigate, queueRefresh, signOut, themeMode } from '@/stores/workspace'
 import type { ThemeMode } from '@/lib/theme'
 
 const THEMES: { id: ThemeMode; label: string; icon: typeof Sun }[] = [
@@ -138,7 +138,12 @@ const input = 'h-8 w-full rounded-md border bg-transparent px-2.5 text-[13px] ou
     <div v-if="me" class="mx-auto max-w-3xl space-y-8 px-6 py-6">
       <!-- Profile -->
       <section>
-        <h2 class="mb-3 text-[13px] font-semibold">Profile</h2>
+        <div class="mb-3 flex items-center justify-between gap-2">
+          <h2 class="text-[13px] font-semibold">Profile</h2>
+          <Button v-if="instanceAdmin" size="sm" variant="outline" class="h-7 gap-1.5 text-xs" title="Instance admin: workspaces, users and backups" @click="navigate({ name: 'admin' })">
+            <ShieldCheck class="size-3.5" /> Admin
+          </Button>
+        </div>
         <div class="divide-y rounded-lg border">
           <div class="flex items-center gap-3 p-3">
             <MemberAvatar :member="preview" :size="40" show-status />

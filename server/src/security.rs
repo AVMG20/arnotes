@@ -425,7 +425,8 @@ pub async fn api_guard(mut req: Request, next: Next) -> Response {
     if mutating {
         let content_type = req.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
             .map(|v| v.split(';').next().unwrap_or("").trim().to_ascii_lowercase()).unwrap_or_default();
-        let multipart_ok = content_type == "multipart/form-data" && req.uri().path().ends_with("/attachments");
+        let path = req.uri().path();
+        let multipart_ok = content_type == "multipart/form-data" && (path.ends_with("/attachments") || path == "/api/system/restore" || path == "/system/restore");
         if content_type != "application/json" && !multipart_ok {
             return json_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Content-Type must be application/json");
         }

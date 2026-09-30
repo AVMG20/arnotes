@@ -13,6 +13,8 @@ serde_json = "1"
 tower-http = { version = "0.6", features = ["fs", "catch-panic", "trace", "request-id", "util"] }
 tokio-util = { version = "0.7", features = ["io"] }
 sha2 = "0.10"
+# S3-compatible backup upload (s3.rs): AWS SigV4 signing
+hmac = "0.12"
 argon2 = "0.5"
 rand_core = { version = "0.6", features = ["getrandom"] }
 # DB access: reader connection pool (see pool.rs) + structured logging

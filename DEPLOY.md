@@ -128,6 +128,17 @@ serving requests:
 | `FOLIO_BACKUP_INTERVAL_HOURS` | `24` | hours between snapshots; `0` disables the schedule. The schedule survives restarts (first run when the newest snapshot is one interval old). |
 | `FOLIO_BACKUP_KEEP` | `7` | keep the N newest `folio-*.db` files; `0` = never prune |
 | `FOLIO_BACKUP_DIR` | `/data/backups` | target directory (default: `backups/` next to the DB) |
+| `FOLIO_BACKUP_S3_ENDPOINT` | – | off-site copy (all four `FOLIO_BACKUP_S3_*` below set = on): S3-compatible endpoint, e.g. `s3.eu-central-003.backblazeb2.com` (`https://` assumed) |
+| `FOLIO_BACKUP_S3_BUCKET` | – | bucket name (private) |
+| `FOLIO_BACKUP_S3_ACCESS_KEY_ID` | – | Backblaze: *keyID*; R2/AWS: access key id |
+| `FOLIO_BACKUP_S3_SECRET_ACCESS_KEY` | – | Backblaze: *applicationKey*; R2/AWS: secret access key |
+| `FOLIO_BACKUP_S3_REGION` | from endpoint | region for signing; `s3.<region>.…` endpoints give it, otherwise `auto` (R2) |
+| `FOLIO_BACKUP_S3_PREFIX` | `folio/` | key prefix: objects are `<prefix>folio-YYYYMMDD-HHMM.db` |
+
+Every snapshot (scheduled and `POST /api/admin/backup`) is also uploaded once to that bucket (3 tries, logged; a failed upload
+never fails the local backup). Folio never deletes remote copies: set a lifecycle rule on the bucket (Backblaze: *Lifecycle
+Settings* → keep prior versions / delete after N days). Only the database is copied; the `uploads` directory (attachments)
+is not yet (planned: step 2).
 | `FOLIO_ADMIN_EMAILS` | *(unset)* | comma-separated instance admins who may trigger a backup; unset = the first account created on the instance |
 
 Trigger one on demand (instance admin, signed in; rate limited):
@@ -150,6 +161,15 @@ docker run --rm -v folio-data:/data -v "$PWD":/backup debian:bookworm-slim \
 snapshots. Files missing on restore just 404; unreferenced files are removed at startup.
 
 ### Restore
+
+**From the app (easiest):** Profile → **Admin** (only for instance admins: the emails in `FOLIO_ADMIN_EMAILS`, or the
+first account when that is empty) lists the backups with *Download* and *Restore*, has *Back up now* and *Restore from
+file…* (upload a `.db`). Every restore asks for confirmation, checks the file (SQLite, `quick_check`, Folio tables), parks
+it as `/data/folio-restore-pending.db` and restarts the server; on start the current database is saved as
+`backups/folio-pre-restore-<stamp>.db` (listed, never pruned — restore it to undo) and the backup takes its place. The
+restart relies on `restart: unless-stopped` (both compose files). Restores are disabled on a demo instance.
+
+**By hand:**
 
 1. Stop the app (`docker compose stop folio`, or *Stop* in Coolify). Graceful shutdown checkpoints
    the WAL, so `/data/folio.db` is self-contained afterwards.

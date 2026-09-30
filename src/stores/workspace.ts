@@ -17,6 +17,8 @@ const empty = (): Workspace => ({ group: { id: 0, name: '', role: 'Member' }, pr
 
 export const data = shallowRef<Workspace>(empty())
 export const me = ref<Member | null>(null)
+/** May open the instance admin page (#/admin; server: FOLIO_ADMIN_EMAILS, else the first account). */
+export const instanceAdmin = ref(false)
 export const groups = ref<Group[]>([])
 export const authReady = ref(false)
 export const loading = ref(true)
@@ -50,6 +52,7 @@ function parseHash(): Route {
   if (parts[0] === 'settings') return { name: 'settings' }
   if (parts[0] === 'inbox') return { name: 'inbox' }
   if (parts[0] === 'profile') return { name: 'profile' }
+  if (parts[0] === 'admin') return { name: 'admin' }
   if (parts[0] === 'notes') {
     if (parts[1] === 'trash') return { name: 'notes', trash: true }
     const noteId = Number(parts[1])
@@ -199,8 +202,9 @@ export async function loadGroups() {
 }
 export async function boot() {
   try {
-    const session = await get<{ member: Member | null }>('/auth/me')
+    const session = await get<{ member: Member | null; instance_admin?: boolean }>('/auth/me')
     me.value = session.member
+    instanceAdmin.value = !!session.instance_admin
     if (session.member) await afterSignIn()
   } catch (e) { loadError.value = (e as Error).message }
   finally { authReady.value = true; loading.value = false }
@@ -211,22 +215,25 @@ async function afterSignIn() {
   connectRealtime()
 }
 export async function signIn(email: string, password: string) {
-  const session = await post<{ member: Member }>('/auth/login', { email, password })
+  const session = await post<{ member: Member; instance_admin?: boolean }>('/auth/login', { email, password })
   me.value = session.member
+  instanceAdmin.value = !!session.instance_admin
   await afterSignIn()
 }
 export async function register(name: string, email: string, password: string) {
   // Invite-only instances (FOLIO_ALLOW_SIGNUP=0) accept a registration that carries a valid invite token.
   let invite: string | null = null
   try { invite = sessionStorage.getItem('folio-invite') } catch { /* storage blocked */ }
-  const session = await post<{ member: Member }>('/auth/register', { name, email, password, invite })
+  const session = await post<{ member: Member; instance_admin?: boolean }>('/auth/register', { name, email, password, invite })
   me.value = session.member
+  instanceAdmin.value = !!session.instance_admin
   await afterSignIn()
 }
 export async function signOut() {
   await post('/auth/logout').catch(() => {})
   disconnectRealtime()
   me.value = null
+  instanceAdmin.value = false
   data.value = empty()
   peekTaskId.value = null
 }

@@ -85,6 +85,11 @@ pub async fn ready(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 /// Resolves on Ctrl+C or SIGTERM (`docker stop`), then asks open websockets to close.
+/// Asks the server to shut down gracefully so it restarts (Docker `restart: unless-stopped`);
+/// used after a database restore was parked (system.rs).
+pub fn request_restart() { RESTART.notify_one(); }
+static RESTART: std::sync::LazyLock<tokio::sync::Notify> = std::sync::LazyLock::new(tokio::sync::Notify::new);
+
 pub async fn shutdown_signal() {
     let ctrl_c = async { let _ = tokio::signal::ctrl_c().await; };
     #[cfg(unix)]
@@ -96,7 +101,7 @@ pub async fn shutdown_signal() {
     };
     #[cfg(not(unix))]
     let terminate = std::future::pending::<()>();
-    tokio::select! { _ = ctrl_c => {}, _ = terminate => {} }
+    tokio::select! { _ = ctrl_c => {}, _ = terminate => {}, _ = RESTART.notified() => tracing::warn!("restart requested (database restore)") }
     tracing::info!("shutdown signal received: draining connections");
     crate::realtime::begin_shutdown();
 }
