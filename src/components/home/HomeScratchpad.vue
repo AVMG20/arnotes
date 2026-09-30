@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
-import { Check, NotebookPen } from '@lucide/vue'
+import { Check } from '@lucide/vue'
 import RichEditor from '@/components/editor/RichEditor.vue'
 import { get, put } from '@/lib/api'
 import { data } from '@/stores/workspace'
@@ -57,25 +57,23 @@ onBeforeUnmount(() => { void flush(); clearTimeout(savedTimer) })
 </script>
 
 <template>
-  <section class="rounded-lg border bg-card">
-    <header class="flex h-9 items-center gap-2 border-b px-3">
-      <NotebookPen class="size-3.5 text-muted-foreground" />
-      <span class="text-[13px] font-semibold">Notes</span>
-      <span class="text-[11px] text-faint">only you</span>
+  <section>
+    <header class="mb-1.5 flex h-7 items-center gap-2">
+      <h2 class="text-sm font-semibold">Notes <span class="font-normal text-faint">· only you</span></h2>
       <span class="ml-auto flex items-center gap-1 text-[11px]" :class="state === 'error' ? 'text-destructive' : 'text-faint'" aria-live="polite">
         <template v-if="state === 'saving'">Saving…</template>
         <template v-else-if="state === 'saved'"><Check class="size-3" /> Saved</template>
         <template v-else-if="state === 'error'">Not saved</template>
       </span>
     </header>
-    <div class="home-scratchpad px-3 py-2">
+    <div class="home-scratchpad rounded-md bg-muted/30 px-2.5 py-1.5">
       <RichEditor v-if="loaded" preset="simple" label="Notes" placeholder="Jot something down…" :toolbar="false"
         :model-value="content" @update:model-value="onInput" @blur="flush" />
-      <p v-else class="py-2 text-xs text-faint">{{ state === 'error' ? 'Could not load your notes' : 'Loading…' }}</p>
+      <p v-else class="py-1 text-xs text-faint">{{ state === 'error' ? 'Could not load your notes' : 'Loading…' }}</p>
     </div>
   </section>
 </template>
 
 <style scoped>
-.home-scratchpad :deep(.rich-editor .ProseMirror) { font-size: 13px; line-height: 1.55; min-height: 4.5em; max-height: 320px; overflow-y: auto; }
+.home-scratchpad :deep(.rich-editor .ProseMirror) { font-size: 13px; line-height: 1.55; min-height: 3em; max-height: 320px; overflow-y: auto; }
 </style>

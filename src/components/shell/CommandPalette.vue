@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import {
-  ArrowRight, Check, ChevronDown, CornerDownLeft, FileText, FolderKanban, FolderPlus, Hash, Home, Bell, ListTodo, Loader2, MessageSquare, Moon,
+  ArrowRight, Check, ChevronDown, CornerDownLeft, FileText, FolderKanban, FolderPlus, Hash, Home, Bell, Loader2, MessageSquare, Moon,
   NotebookPen, Plus, Search, Settings, SquarePen, Sun, Users, X,
 } from '@lucide/vue'
 import type { Component } from 'vue'
@@ -105,7 +105,6 @@ const commands = computed<Item[]>(() => {
   list.push(
     { id: 'go-home', group: 'Go to', icon: Home, label: 'Home', hint: 'G H', run: run(() => navigate({ name: 'home' })) },
     { id: 'go-inbox', group: 'Go to', icon: Bell, label: 'Inbox', hint: 'G I', run: run(() => navigate({ name: 'inbox' })) },
-    { id: 'go-my', group: 'Go to', icon: ListTodo, label: 'My tasks', hint: 'G M', run: run(() => navigate({ name: 'my-tasks' })) },
     { id: 'go-members', group: 'Go to', icon: Users, label: 'Members', run: run(() => navigate({ name: 'members' })) },
     { id: 'go-settings', group: 'Go to', icon: Settings, label: 'Settings', run: run(() => navigate({ name: 'settings' })) },
   )

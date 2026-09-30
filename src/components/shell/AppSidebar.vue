@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import {
-  Bell, Check, ChevronsUpDown, Home, ListTodo, NotebookPen, UserRound, LogOut, Moon, PanelLeftClose, Plus, Search, Settings, SquarePen, Sun, Users,
+  Bell, Check, ChevronsUpDown, Home, NotebookPen, UserRound, LogOut, Moon, PanelLeftClose, Plus, Search, Settings, SquarePen, Sun, Users,
 } from '@lucide/vue'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -12,7 +12,6 @@ import { Input } from '@/components/ui/input'
 import SidebarProjects from '@/components/shell/SidebarProjects.vue'
 import ProjectDialog from '@/components/ProjectDialog.vue'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
-import { isClosed } from '@/lib/meta'
 import { unreadCount } from '@/stores/inbox'
 import { cn } from '@/lib/utils'
 import {
@@ -23,7 +22,6 @@ const emit = defineEmits<{ collapse: [] }>()
 const projectDialog = ref(false)
 const groupDialog = ref(false)
 const groupName = ref('')
-const myOpen = computed(() => data.value.tasks.filter(t => t.assignee_id === me.value?.id && !isClosed(t.status)).length)
 const inboxBadge = computed(() => unreadCount.value || 0)
 const isActive = (name: string) => route.value.name === name
 
@@ -86,10 +84,6 @@ const navActive = 'bg-sidebar-accent text-foreground font-medium'
         <button :class="cn(navItem, isActive('inbox') && navActive)" title="Inbox  G I" @click="navigate({ name: 'inbox' })">
           <Bell class="size-4" /> Inbox
           <span v-if="inboxBadge" class="ml-auto rounded bg-primary px-1.5 text-[11px] font-semibold tabular-nums text-primary-foreground">{{ inboxBadge > 99 ? '99+' : inboxBadge }}</span>
-        </button>
-        <button :class="cn(navItem, isActive('my-tasks') && navActive)" :title="`My tasks  G M · ${myOpen} open assigned to you`" @click="navigate({ name: 'my-tasks' })">
-          <ListTodo class="size-4" /> My tasks
-          <span v-if="myOpen" class="ml-auto text-[11px] tabular-nums text-faint">{{ myOpen }}</span>
         </button>
         <button v-if="isEmployee" :class="cn(navItem, isActive('notes') && navActive)" title="Notes  G N" @click="navigate({ name: 'notes' })"><NotebookPen class="size-4" /> Notes</button>
         <button :class="cn(navItem, isActive('members') && navActive)" @click="navigate({ name: 'members' })"><Users class="size-4" /> Members</button>

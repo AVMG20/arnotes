@@ -19,7 +19,7 @@ import {
  * notifications read; moving the selection doesn't (unless the panel is open — then it follows).
  * A row's "+N" pill lists the individual events under it.
  * Keys: j/k or ↑/↓ move, Enter/o open, e archive, r read/unread, Shift+R mark all read.
- * The Assigned / Mentioned / Created task lists live on My tasks (MyTasksPage.vue).
+ * No task-list tabs: my tasks are Home's My work (HomePage.vue).
  */
 const TABS: { value: InboxFilter; label: string }[] = [
   { value: 'unread', label: 'Unread' }, { value: 'all', label: 'All' },

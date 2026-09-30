@@ -24,7 +24,6 @@ import CalendarView from '@/components/views/CalendarView.vue'
 import TimelineView from '@/components/views/TimelineView.vue'
 import HomePage from '@/components/pages/HomePage.vue'
 import InboxPage from '@/components/pages/InboxPage.vue'
-import MyTasksPage from '@/components/pages/MyTasksPage.vue'
 import '@/stores/recentTasks' // keeps the "Jump back in" list (Home) as tasks open
 import NotesPage from '@/components/notes/NotesPage.vue'
 import SystemAdminPage from '@/components/pages/SystemAdminPage.vue'
@@ -117,7 +116,6 @@ function onKey(e: KeyboardEvent) {
   if (pendingG) {
     pendingG = false
     if (key === 'h') navigate({ name: 'home' })
-    else if (key === 'm') navigate({ name: 'my-tasks' })
     else if (key === 's') navigate({ name: 'settings' })
     else if (key === 'i') navigate({ name: 'inbox' })
     else if (key === 'n' && isEmployee.value) navigate({ name: 'notes' })
@@ -188,7 +186,6 @@ const currentView = computed(() => (route.value.name === 'project' ? views[route
           <ProjectSettings v-else-if="route.name === 'project-settings' && activeProject" :key="`s${activeProject.id}`" />
           <CyclesPage v-else-if="route.name === 'cycles' && activeProject" :key="`c${activeProject.id}`" />
           <InboxPage v-else-if="route.name === 'inbox'" />
-          <MyTasksPage v-else-if="route.name === 'my-tasks'" />
           <NotesPage v-else-if="route.name === 'notes' && isEmployee" />
           <ProfilePage v-else-if="route.name === 'profile'" />
           <SystemAdminPage v-else-if="route.name === 'admin'" />

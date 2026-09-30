@@ -16,7 +16,7 @@ import { canEditTask, data, deleteTask, editableProjects, member, memberHasAcces
 import { duplicateTask, requestMove, requestSaveTemplate } from '@/stores/transfer'
 
 const props = defineProps<{ task: Task }>()
-// Tasks can come from any project (My tasks): gate on the task's own project role.
+// Tasks can come from any project (Home, Inbox): gate on the task's own project role.
 const canEdit = computed(() => canEditTask(props.task))
 
 const assignees = computed(() => [

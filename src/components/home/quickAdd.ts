@@ -1,7 +1,7 @@
 import { computed, ref, watch } from 'vue'
 import { createTask, editableProjects, me } from '@/stores/workspace'
 
-/** "Add a task for me…" row (My tasks, Home): a project picker + title, creates a task assigned to me. */
+/** "Add a task for me…" row (Home My work): a project picker + title, creates a task assigned to me. */
 export function useQuickAdd() {
   const options = computed(() => editableProjects.value.map(p => ({ value: p.id, label: `${p.identifier} — ${p.name}` })))
   const projectId = ref<number | null>(null)

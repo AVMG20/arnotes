@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import {
-  Bell, CalendarDays, ChevronRight, UserRound, Columns3, GanttChart, Home, IterationCw, List, ListTodo, NotebookPen, PanelLeftOpen, Plus, Search, Settings, Settings2, Sheet, ShieldCheck, Users,
+  Bell, CalendarDays, ChevronRight, UserRound, Columns3, GanttChart, Home, IterationCw, List, NotebookPen, PanelLeftOpen, Plus, Search, Settings, Settings2, Sheet, ShieldCheck, Users,
 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import ProjectIcon from '@/components/ProjectIcon.vue'
@@ -28,7 +28,6 @@ const views: { id: ViewKind; label: string; icon: typeof List; key: string }[] =
 ]
 const pageMeta = computed(() => ({
   home: { icon: Home, label: 'Home' },
-  'my-tasks': { icon: ListTodo, label: 'My tasks' },
   members: { icon: Users, label: 'Members' },
   settings: { icon: Settings, label: 'Settings' },
   inbox: { icon: Bell, label: 'Inbox' },

@@ -37,7 +37,7 @@ export { dark, themeMode } from '@/lib/theme'  // light / dark / system: see lib
 function readPref(key: string, fallback: string) { try { return localStorage.getItem(key) ?? fallback } catch { return fallback } }
 function writePref(key: string, value: string) { try { localStorage.setItem(key, value) } catch { /* private mode */ } }
 
-// ---------- route (hash based: #/p/3/board, #/my-tasks, ...) ----------
+// ---------- route (hash based: #/p/3/board, #/inbox, ...) ----------
 export const route = ref<Route>(parseHash())
 function parseHash(): Route {
   const parts = location.hash.replace(/^#\/?/, '').split('?')[0].split('/').filter(Boolean)
@@ -48,7 +48,7 @@ function parseHash(): Route {
     const view = (['list', 'board', 'table', 'calendar', 'timeline'].includes(parts[2]) ? parts[2] : readPref('arnotes-view', 'list')) as ViewKind
     return { name: 'project', projectId, view }
   }
-  if (parts[0] === 'my-tasks') return { name: 'my-tasks' }
+  if (parts[0] === 'my-tasks') return { name: 'home' } // old My tasks links (the page is gone: Home's My work is the list)
   if (parts[0] === 'members') return { name: 'members' }
   if (parts[0] === 'settings') return { name: 'settings' }
   if (parts[0] === 'inbox') return { name: 'inbox' }
@@ -120,7 +120,7 @@ export function canEditProject(projectId: number | null | undefined) {
   return r !== null && ROLE_RANK[r] >= ROLE_RANK.editor
 }
 export const canAdminProject = (projectId: number | null | undefined) => projectRole(projectId) === 'admin'
-/** For panels showing tasks from any project (TaskPeek, My tasks, Home). */
+/** For panels showing tasks from any project (TaskPeek, Inbox, Home). */
 export const canEditTask = (task: { project_id: number } | null | undefined) => !!task && canEditProject(task.project_id)
 /** "Can edit in the current context": project routes → editor+ on the active project; elsewhere → workspace Admin/Member. */
 export const canEdit = computed(() => (activeProjectId.value != null ? canEditProject(activeProjectId.value) : isEmployee.value))

@@ -139,7 +139,7 @@ async function toggleDesktop(on: boolean) {
 // ---------- shortcuts ----------
 const SHORTCUTS: [string[], string][] = [
   [['C'], 'New task'], [['Ctrl', 'K'], 'Command palette'], [['/'], 'Search'], [['['], 'Toggle sidebar'],
-  [['G', 'H'], 'Go to Home'], [['G', 'I'], 'Go to Inbox'], [['G', 'M'], 'Go to My tasks'], [['G', 'S'], 'Go to Settings'],
+  [['G', 'H'], 'Go to Home'], [['G', 'I'], 'Go to Inbox'], [['G', 'S'], 'Go to Settings'],
   [['1–5'], 'Switch project view'], [['J', 'K'], 'Move in lists'], [['Enter'], 'Open task'], [['E'], 'Archive (inbox)'],
   [['R'], 'Read / unread (inbox)'], [['?'], 'All shortcuts'],
 ]

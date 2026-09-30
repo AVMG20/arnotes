@@ -88,7 +88,6 @@ export type ViewKind = 'list' | 'board' | 'table' | 'calendar' | 'timeline'
 export type GroupBy = 'status' | 'priority' | 'assignee' | 'label' | 'cycle' | 'none'
 export type Route =
   | { name: 'home' }
-  | { name: 'my-tasks' }
   | { name: 'project'; projectId: number; view: ViewKind }
   | { name: 'project-settings'; projectId: number; tab?: string }
   | { name: 'cycles'; projectId: number; cycleId?: number }

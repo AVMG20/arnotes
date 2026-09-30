@@ -26,11 +26,8 @@ export const notifications = shallowRef<InboxNotification[]>([])
 export const inboxFilter = ref<InboxFilter>(savedInboxFilter())
 export const showArchived = ref(false)
 export const inboxLoading = ref(false)
-/** Tasks I was ever mentioned in (incl. archived notifications) — the "Mentioned" tab. */
-export const mentionedTaskIds = shallowRef<Set<number>>(new Set())
 
 let listLoaded = false
-let mentionsLoaded = false
 
 function fail(e: unknown) { toast.error(e instanceof Error ? e.message : String(e)) }
 
@@ -55,14 +52,6 @@ export async function loadInbox() {
     unreadCount.value = result.unread
     listLoaded = true
   } catch (e) { if (mine === seq) fail(e) } finally { if (mine === seq) inboxLoading.value = false }
-}
-
-export async function loadMentionedTasks() {
-  try {
-    const result = await get<{ notifications: InboxNotification[] }>('/inbox?filter=mentions&archived=all')
-    mentionedTaskIds.value = new Set(result.notifications.map(n => n.task_id))
-    mentionsLoaded = true
-  } catch (e) { fail(e) }
 }
 
 /** Patches local items, then calls the endpoint; rolls back on failure. */
@@ -116,7 +105,7 @@ export function openInbox(filter?: InboxFilter) {
 // ---------- lifecycle & realtime ----------
 watch(() => [data.value.group.id, me.value?.id] as const, ([groupId, memberId], old) => {
   if (old && (old[0] !== groupId || old[1] !== memberId)) {
-    notifications.value = []; mentionedTaskIds.value = new Set(); listLoaded = false; mentionsLoaded = false; unreadCount.value = 0
+    notifications.value = []; listLoaded = false; unreadCount.value = 0
   }
   if (groupId && memberId) loadCount()
 }, { immediate: true })
@@ -128,10 +117,7 @@ onServerEvent(m => {
   const e = m as typeof m & { kind?: string; read_sync?: boolean }
   // Coalesce bursts; refresh whatever is loaded.
   clearTimeout(reloadTimer)
-  reloadTimer = setTimeout(() => {
-    if (listLoaded) loadInbox(); else loadCount()
-    if (mentionsLoaded && e.kind === 'mentioned') loadMentionedTasks()
-  }, 150)
+  reloadTimer = setTimeout(() => { if (listLoaded) loadInbox(); else loadCount() }, 150)
   if (e.read_sync || (e.kind !== 'mentioned' && e.kind !== 'assigned') || e.task_id == null || e.task_id === peekTaskId.value) return
   const taskId = e.task_id
   const actor = member(e.actor_id)?.name.split(' ')[0] ?? 'Someone'
