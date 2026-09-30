@@ -10,4 +10,10 @@ describe('bucketOf', () => {
     expect(bucketOf({ due_date: '2026-10-07' }, today)).toBe('week')
     expect(bucketOf({ due_date: '2026-10-08' }, today)).toBe('later')
   })
+  it('soonDays widens the today bucket (Home: today & tomorrow)', () => {
+    expect(bucketOf({ due_date: '2026-10-01' }, today)).toBe('week')
+    expect(bucketOf({ due_date: '2026-10-01' }, today, 1)).toBe('today')
+    expect(bucketOf({ due_date: '2026-10-02' }, today, 1)).toBe('week')
+    expect(bucketOf({ due_date: '2026-09-29' }, today, 1)).toBe('overdue')
+  })
 })

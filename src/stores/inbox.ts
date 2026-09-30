@@ -2,6 +2,7 @@ import { ref, shallowRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { get, post } from '@/lib/api'
 import type { InboxNotification } from '@/lib/types'
+import { mergeSticky } from '@/lib/inboxGroups'
 import { connected, data, me, member, navigate, peekTaskId, project, taskById } from '@/stores/workspace'
 import type { Task } from '@/lib/types'
 import { onServerEvent } from '@/stores/realtime'
@@ -12,11 +13,17 @@ import { onServerEvent } from '@/stores/realtime'
  * targeted `notification` websocket event). The list itself loads lazily (InboxPage).
  */
 export type InboxFilter = 'all' | 'unread' | 'mentions' | 'assigned'
-export type InboxTab = 'activity' | 'assigned' | 'mentioned' | 'created'
+export const INBOX_FILTERS: InboxFilter[] = ['unread', 'all', 'mentions', 'assigned']
+const FILTER_KEY = 'arnotes-inbox-filter'
+/** The Inbox page's remembered filter tab (default Unread). */
+export function savedInboxFilter(): InboxFilter {
+  try { const v = localStorage.getItem(FILTER_KEY) as InboxFilter; return INBOX_FILTERS.includes(v) ? v : 'unread' } catch { return 'unread' }
+}
+export function saveInboxFilter(v: InboxFilter) { try { localStorage.setItem(FILTER_KEY, v) } catch { /* private mode */ } }
 
 export const unreadCount = ref(0)
 export const notifications = shallowRef<InboxNotification[]>([])
-export const inboxFilter = ref<InboxFilter>('all')
+export const inboxFilter = ref<InboxFilter>(savedInboxFilter())
 export const showArchived = ref(false)
 export const inboxLoading = ref(false)
 /** Tasks I was ever mentioned in (incl. archived notifications) — the "Mentioned" tab. */
@@ -33,14 +40,18 @@ export async function loadCount() {
 }
 
 let seq = 0
+/** Unread tab: ids read in this session stay listed until the filter changes (see mergeSticky). */
+const sticky = new Set<number>()
+let lastQuery = ''
 export async function loadInbox() {
   const mine = ++seq
   inboxLoading.value = true
+  const q = `filter=${inboxFilter.value}&archived=${showArchived.value ? 1 : 0}`
+  if (q !== lastQuery) { sticky.clear(); lastQuery = q }
   try {
-    const q = `filter=${inboxFilter.value}&archived=${showArchived.value ? 1 : 0}`
     const result = await get<{ notifications: InboxNotification[]; unread: number }>(`/inbox?${q}`)
     if (mine !== seq) return
-    notifications.value = result.notifications
+    notifications.value = inboxFilter.value === 'unread' ? mergeSticky(notifications.value, result.notifications, sticky) : result.notifications
     unreadCount.value = result.unread
     listLoaded = true
   } catch (e) { if (mine === seq) fail(e) } finally { if (mine === seq) inboxLoading.value = false }
@@ -64,7 +75,11 @@ async function mutate(path: string, body: object, patch: (n: InboxNotification) 
 }
 const now = () => new Date().toISOString().slice(0, 19).replace('T', ' ')
 
-export const markRead = (ids: number[]) => ids.length
+export const markRead = (ids: number[]) => {
+  if (inboxFilter.value === 'unread') for (const id of ids) sticky.add(id)
+  return markReadNow(ids)
+}
+const markReadNow = (ids: number[]) => ids.length
   ? mutate('/inbox/read', { ids }, n => ({ ...n, read_at: n.read_at ?? now() }), ids) : Promise.resolve()
 export const markUnread = (ids: number[]) => ids.length
   ? mutate('/inbox/read', { ids, unread: true }, n => ({ ...n, read_at: null }), ids) : Promise.resolve()
@@ -92,9 +107,9 @@ export function describe(n: Pick<InboxNotification, 'kind' | 'actor_id' | 'sourc
 /** Live task data when the workspace has it (title/status may have changed since the snapshot). */
 export const liveTask = (n: InboxNotification): Task | InboxNotification['task'] => taskById.value.get(n.task_id) ?? n.task
 
-/** Navigates to the Inbox page on a given tab (InboxPage restores its tab from this preference). */
-export function openInbox(tab: InboxTab = 'activity') {
-  try { localStorage.setItem('arnotes-inbox-tab', tab) } catch { /* private mode */ }
+/** Navigates to the Inbox page, optionally on a filter tab. */
+export function openInbox(filter?: InboxFilter) {
+  if (filter) saveInboxFilter(filter)
   navigate({ name: 'inbox' })
 }
 

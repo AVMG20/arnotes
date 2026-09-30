@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import {
-  Bell, CalendarDays, ChevronRight, UserRound, Columns3, GanttChart, Home, Inbox, IterationCw, List, NotebookPen, PanelLeftOpen, Plus, Search, Settings, Settings2, Sheet, ShieldCheck, Users,
+  Bell, CalendarDays, ChevronRight, UserRound, Columns3, GanttChart, Home, IterationCw, List, ListTodo, NotebookPen, PanelLeftOpen, Plus, Search, Settings, Settings2, Sheet, ShieldCheck, Users,
 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import ProjectIcon from '@/components/ProjectIcon.vue'
@@ -28,7 +28,7 @@ const views: { id: ViewKind; label: string; icon: typeof List; key: string }[] =
 ]
 const pageMeta = computed(() => ({
   home: { icon: Home, label: 'Home' },
-  'my-tasks': { icon: Inbox, label: 'My tasks' },
+  'my-tasks': { icon: ListTodo, label: 'My tasks' },
   members: { icon: Users, label: 'Members' },
   settings: { icon: Settings, label: 'Settings' },
   inbox: { icon: Bell, label: 'Inbox' },
@@ -36,6 +36,8 @@ const pageMeta = computed(() => ({
   admin: { icon: ShieldCheck, label: 'Admin' },
   notes: { icon: NotebookPen, label: 'Notes' },
 }[route.value.name as 'home']))
+/** Home shows the date next to its title (no page header). */
+const today = new Intl.DateTimeFormat('en', { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date())
 // People actually working in this project: online first, then busiest first.
 const projectPeople = computed(() => {
   const counts = new Map<number, number>()
@@ -100,6 +102,7 @@ const projectPeople = computed(() => {
     <!-- Workspace pages -->
     <template v-else-if="pageMeta">
       <span class="flex items-center gap-2 px-1.5 text-[13px] font-semibold"><component :is="pageMeta.icon" class="size-4 text-muted-foreground" />{{ pageMeta.label }}</span>
+      <span v-if="route.name === 'home'" class="truncate text-xs text-faint">{{ today }}</span>
       <div class="flex-1" />
       <Button v-if="canEdit && !['settings', 'profile', 'notes', 'admin'].includes(route.name)" size="sm" class="h-7 gap-1 px-2.5 text-xs font-semibold" @click="newTask()"><Plus class="size-3.5" /> Task</Button>
     </template>

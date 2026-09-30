@@ -38,6 +38,7 @@ mod property_order;
 mod profile;
 mod realtime;
 mod s3;
+mod scratchpad;
 mod search;
 mod security;
 mod states;
@@ -710,6 +711,7 @@ fn open_state_with(db_path: &str, demo: bool) -> Result<AppState, Box<dyn std::e
     templates::init_schema(&conn)?; // task templates (transfer.rs)
     ai_settings::init_schema(&conn)?; // per-workspace AI key/model/prompt
     mcp::init_schema(&conn)?; // personal MCP tokens (mcp/tokens.rs)
+    scratchpad::init_schema(&conn)?; // personal Home scratchpad per member + workspace
     search::init_schema(&conn)?; // search change-log triggers (last: they reference the columns above)
     attachments::startup_sweep(&conn);
     tracing::info!(dir = %upload_dir.display(), "attachments directory");
@@ -837,6 +839,7 @@ fn build_app(state: AppState) -> Router {
         .route("/inbox/unarchive", post(inbox::unarchive))
         .route("/me", get(profile::get_me).put(profile::update_me))
         .route("/me/password", axum::routing::put(profile::change_password))
+        .route("/me/scratchpad", get(scratchpad::get).put(scratchpad::put))
         .route("/health", get(|| async { "ok" }))
         .route("/ready", get(ops::ready))
         .route("/admin/backup", post(backup::trigger))

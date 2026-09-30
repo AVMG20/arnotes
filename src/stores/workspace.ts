@@ -47,7 +47,7 @@ function parseHash(): Route {
     const view = (['list', 'board', 'table', 'calendar', 'timeline'].includes(parts[2]) ? parts[2] : readPref('arnotes-view', 'list')) as ViewKind
     return { name: 'project', projectId, view }
   }
-  if (parts[0] === 'my-tasks') return { name: 'inbox' } // My tasks lives inside the Inbox now
+  if (parts[0] === 'my-tasks') return { name: 'my-tasks' }
   if (parts[0] === 'members') return { name: 'members' }
   if (parts[0] === 'settings') return { name: 'settings' }
   if (parts[0] === 'inbox') return { name: 'inbox' }
