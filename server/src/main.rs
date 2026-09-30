@@ -826,7 +826,8 @@ fn build_app(state: AppState) -> Router {
         .with_state(state.clone())
         // 1 MB JSON bodies; routes that need more (uploads) set their own DefaultBodyLimit.
         .layer(DefaultBodyLimit::max(1024 * 1024))
-        .layer(axum::middleware::from_fn_with_state(state, security::write_rate_limit)) // per-member write limit (after api_guard)
+        .layer(axum::middleware::from_fn_with_state(state.clone(), security::write_rate_limit)) // per-member write limit (after api_guard)
+        .layer(axum::middleware::from_fn_with_state(state, security::require_session)) // 401 unless signed in (public routes excepted)
         .layer(axum::middleware::from_fn(security::api_guard));
     let static_dir = env::var("STATIC_DIR").unwrap_or_else(|_| "../dist".into());
     let app = Router::new()

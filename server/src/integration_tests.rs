@@ -1010,3 +1010,31 @@ mod note_comments_tests;
 mod ai_settings_tests;
 // Per-project property order (property_order.rs).
 mod property_order_tests;
+
+// Security audit: anonymous callers get 401 everywhere except the public routes — even with a
+// malformed body (the session check runs before body parsing), and even for routes whose
+// handler would otherwise fail validation first.
+#[tokio::test]
+async fn anonymous_requests_are_rejected_everywhere() {
+    let t = &TestApp::new(205);
+    let (_group, _admin, cookie, project) = t.workspace("anon").await;
+    let task = t.task(&cookie, project, "Secret task").await["id"].as_i64().unwrap();
+    let routes: &[(&str, String)] = &[
+        ("GET", "/api/workspace".into()), ("GET", "/api/groups".into()), ("GET", "/api/me".into()), ("GET", "/api/inbox".into()),
+        ("GET", "/api/notes".into()), ("GET", "/api/notes/1".into()), ("GET", "/api/notes/tags".into()), ("GET", "/api/search?q=secret".into()),
+        ("GET", format!("/api/tasks/{task}/activity")), ("GET", format!("/api/tasks/{task}/attachments")), ("GET", format!("/api/tasks/{task}/private-description")),
+        ("GET", "/api/attachments/1".into()), ("GET", "/api/note-attachments/1".into()), ("GET", format!("/api/projects/{project}/export?format=json")),
+        ("GET", "/api/projects/archived".into()), ("GET", "/api/mcp/tokens".into()), ("GET", "/api/workspace/ai".into()), ("GET", "/api/ai/config".into()),
+        ("POST", "/api/projects".into()), ("PUT", format!("/api/projects/{project}")), ("PATCH", format!("/api/tasks/{task}")),
+        ("POST", "/api/tasks".into()), ("DELETE", format!("/api/tasks/{task}")), ("POST", "/api/groups".into()), ("POST", "/api/notes".into()),
+    ];
+    for (method, uri) in routes {
+        let res = t.call(method, uri, None, if *method == "GET" { None } else { Some(json!({"bogus": true})) }).await;
+        assert_eq!(res.status, StatusCode::UNAUTHORIZED, "{method} {uri} must require a session");
+    }
+    for uri in ["/api/auth/config", "/api/auth/me", "/api/health", "/api/ready"] {
+        assert_eq!(t.call("GET", uri, None, None).await.status, StatusCode::OK, "{uri} stays public");
+    }
+    let res = t.call("GET", "/api/invites/not-a-real-token", None, None).await;
+    assert_ne!(res.status, StatusCode::UNAUTHORIZED, "invite lookups stay public");
+}

@@ -321,6 +321,20 @@ pub async fn write_rate_limit(State(state): State<crate::AppState>, req: Request
     next.run(req).await
 }
 
+/// Defence in depth: every `/api` route needs a valid session unless it is on this public list, so a
+/// handler that forgets its own auth check still can't serve data to anonymous callers. Handlers keep
+/// their own checks (workspace membership, project roles) — this only rejects "not signed in".
+pub async fn require_session(State(state): State<crate::AppState>, req: Request, next: Next) -> Response {
+    let path = req.uri().path();
+    let path = path.strip_prefix("/api").unwrap_or(path);
+    let public = matches!(path, "/auth/config" | "/auth/register" | "/auth/login" | "/auth/logout" | "/auth/me" | "/health" | "/ready" | "/ws")
+        || (path.starts_with("/invites/") && !path.ends_with("/accept"));
+    if !public {
+        if let Err(e) = crate::session_info(&state, req.headers()) { return e.into_response(); }
+    }
+    next.run(req).await
+}
+
 /// `PUT /me/password`, on top of the generic write limit.
 pub fn check_password_change_rate(db: &crate::Db, member_id: i64) -> Result<(), ApiError> {
     limiter().hit(&format!("password:{}:{member_id}", db.path().display()), PASSWORD_BURST, PASSWORD_PER_SEC)
