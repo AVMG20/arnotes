@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { toast } from 'vue-sonner'
-import { CornerDownRight, ExternalLink, Hash, Link2, Trash2 } from '@lucide/vue'
+import { ArrowRightLeft, Copy, CornerDownRight, ExternalLink, Hash, LayoutTemplate, Link2, Trash2 } from '@lucide/vue'
 import {
   ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator,
   ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger,
@@ -12,7 +12,8 @@ import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import type { Task } from '@/lib/types'
 import { PRIORITIES, taskKey } from '@/lib/meta'
 import { statesFor } from '@/stores/states'
-import { canEditTask, data, deleteTask, member, memberHasAccess, newTask, peekTaskId, project, taskUrl, updateTask } from '@/stores/workspace'
+import { canEditTask, data, deleteTask, editableProjects, member, memberHasAccess, newTask, peekTaskId, project, taskUrl, updateTask } from '@/stores/workspace'
+import { duplicateTask, requestMove, requestSaveTemplate } from '@/stores/transfer'
 
 const props = defineProps<{ task: Task }>()
 // Tasks can come from any project (My tasks): gate on the task's own project role.
@@ -67,6 +68,9 @@ function copyId() {
       <ContextMenuItem :disabled="!canEdit" @select="newTask({ project_id: task.project_id, parent_id: task.id, status: 'todo' })">
         <CornerDownRight class="size-3.5" /> Add subtask
       </ContextMenuItem>
+      <ContextMenuItem :disabled="!canEdit" @select="duplicateTask(task.id)"><Copy class="size-3.5" /> Duplicate</ContextMenuItem>
+      <ContextMenuItem :disabled="!canEdit || editableProjects.length < 2" @select="requestMove([task.id])"><ArrowRightLeft class="size-3.5" /> Move to project…</ContextMenuItem>
+      <ContextMenuItem :disabled="!canEdit" @select="requestSaveTemplate(task.id)"><LayoutTemplate class="size-3.5" /> Save as template…</ContextMenuItem>
       <ContextMenuSeparator />
       <ContextMenuItem variant="destructive" :disabled="!canEdit" @select="deleteTask(task.id)">
         <Trash2 class="size-3.5" /> Delete

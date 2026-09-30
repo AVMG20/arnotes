@@ -468,3 +468,6 @@ async fn demo_start_wipes_pre_existing_data() {
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK, "seeded demo account can sign in after the wipe+reseed");
 }
+
+// Move / duplicate, templates, export / import (own file to keep this one merge-friendly).
+mod transfer_tests;

@@ -9,6 +9,7 @@ import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import FilterMenu from '@/components/views/FilterMenu.vue'
 import DisplayMenu from '@/components/views/DisplayMenu.vue'
 import SavedViewsMenu from '@/components/views/SavedViewsMenu.vue'
+import NewTaskButton from '@/components/shell/NewTaskButton.vue'
 import type { ViewKind } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { activeProject, canEdit, data, filters, navigate, newTask, openProject, route } from '@/stores/workspace'
@@ -73,7 +74,7 @@ const projectPeople = computed(() => {
       <div class="hidden items-center -space-x-1.5 xl:flex">
         <MemberAvatar v-for="m in projectPeople.slice(0, 4)" :key="m.id" :member="m" :size="22" presence class="ring-2 ring-background" />
       </div>
-      <Button v-if="canEdit" size="sm" class="h-7 gap-1 px-2.5 text-xs font-semibold" @click="newTask()"><Plus class="size-3.5" /> Task</Button>
+      <NewTaskButton v-if="canEdit" :project-id="activeProject.id" />
     </template>
 
     <!-- Project settings -->

@@ -11,6 +11,7 @@ import { PRIORITIES, STATE_CATEGORIES } from '@/lib/meta'
 import { statesFor } from '@/stores/states'
 import type { TaskPatch } from '@/lib/types'
 import { activeProjectId, canEdit, data, deleteTasks, editableProjects, memberHasAccess, taskById, updateTask } from '@/stores/workspace'
+import { requestMove } from '@/stores/transfer'
 import { clearSelection, selectedIds } from './selection'
 
 const count = computed(() => selectedIds.value.size)
@@ -19,7 +20,7 @@ const sharedProject = computed(() => { const ps = new Set([...selectedIds.value]
 const bulkStates = computed(() => statesFor(sharedProject.value))
 const ids = computed(() => [...selectedIds.value])
 const assignees = computed(() => data.value.members.filter(m => m.role !== 'Client' && memberHasAccess(m.id, activeProjectId.value)))
-const moveTargets = computed(() => editableProjects.value.filter(p => p.id !== activeProjectId.value))
+const canMove = computed(() => editableProjects.value.some(p => p.id !== activeProjectId.value))
 
 function summary(verb: string) {
   return `${verb} ${ids.value.length} task${ids.value.length === 1 ? '' : 's'}`
@@ -117,16 +118,7 @@ async function handleDelete() {
         <button type="button" class="chip chip-ghost shrink-0"><CalendarDays class="size-3.5" /> Due date</button>
       </DatePicker>
 
-      <DropdownMenu v-if="moveTargets.length">
-        <DropdownMenuTrigger as-child>
-          <button type="button" class="chip chip-ghost shrink-0"><ArrowRightLeft class="size-3.5" /> Move to</button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="center" class="w-48">
-          <DropdownMenuItem v-for="p in moveTargets" :key="p.id" @select="applyBulk({ project_id: p.id }, 'Moved')">
-            {{ p.name }}
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <button v-if="canMove" type="button" class="chip chip-ghost shrink-0" @click="requestMove(ids)"><ArrowRightLeft class="size-3.5" /> Move to project…</button>
 
       <div class="mx-0.5 h-5 w-px shrink-0 bg-border" />
       <button type="button" class="chip chip-ghost shrink-0" :class="confirmDelete ? 'border-destructive/50 text-destructive' : ''" @click="handleDelete">

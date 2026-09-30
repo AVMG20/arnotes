@@ -35,15 +35,15 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 - [x] Saved views / custom filters per user (name, filters, grouping, layout), shareable — follow-ups: sidebar list of shared views, reorder
 - [ ] Global search endpoint (server-side full text over titles, descriptions, comments — SQLite FTS5)
 - [~] Archive projects & tasks (instead of delete), trash with restore — tasks done (soft delete, Project settings → Trash, 30-day purge); projects todo
-- [ ] Task templates and project templates
-- [ ] Drag task between projects; move/duplicate task actions
+- [~] Task templates and project templates — task templates done (per project: save from a task or Project settings → Templates, "New task from template" from the + Task arrow, sub-tasks, due-in-N-days); project templates todo
+- [~] Drag task between projects; move/duplicate task actions — move/duplicate done (context menu, task panel, bulk "Move to project…", API `POST /tasks/{id}/duplicate`); drag & drop between projects todo
 - [ ] Workload view (per member, per week) and a Portfolio/overview across projects
 - [ ] Project updates/status posts (on track / at risk / off track) — Asana "Status updates"
 - [ ] Time tracking (optional)
 - [x] Emoji reactions on comments; edit own comments; threaded replies
 - [x] Task watchers/subscribers (explicit follow/unfollow, feeds the inbox)
 - [~] Undo toast for destructive/bulk actions (Ctrl+Z) — task delete + bulk delete done (toast + Ctrl/Cmd+Z); undo for bulk field edits todo
-- [ ] Import (CSV, Asana/Trello JSON) and export (CSV/JSON)
+- [~] Import (CSV, Asana/Trello JSON) and export (CSV/JSON) — project export CSV/JSON and CSV import (preview + column mapping + dry run) done in Project settings → Import / Export; Asana/Trello JSON import and sub-task/parent import todo
 
 ## 3. Collaboration & notifications (L)
 - [ ] Email notifications (SMTP env config) with digest & per-user preferences
