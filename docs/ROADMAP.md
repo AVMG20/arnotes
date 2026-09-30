@@ -94,7 +94,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 Contract: `docs/NOTES_SPEC.md`.
 - [x] Notes backend (U): `server/src/notes.rs` — schema + FTS5 index, server-side `#tag` extraction, visibility/edit rules (private/workspace/project), trash/restore/purge (30-day auto purge), note attachments, audience-scoped realtime `note` events — backend agent
 - [x] AI proxy (U): `server/src/ai.rs` — OpenAI-compatible streaming `/api/ai/stream` (16 actions) + validated `/api/ai/json` (tags / tasks / title), `/api/ai/config`; employees only, per-member rate limit — backend agent
-- [x] AI: per-workspace OpenRouter key + model picker + editable "Improve" prompt (Workspace settings → AI, `ai_settings.rs`); env config is the fallback (U)
+- [x] AI: per-workspace OpenRouter key + model picker + editable "Improve" prompt (Workspace settings → AI, `ai_settings.rs`); no server-wide env fallback, no key = AI off (U)
 - [ ] AI: per-workspace usage limits / cost tracking (L) — deliberately not built (user: "no need to track usage and cost")
 - [ ] AI: encrypt stored workspace keys at rest (needs a server secret) (L)
 - [x] Notes: delete orphaned note attachments (files no longer referenced by any stored text for > 24 h; hourly, two-phase `unreferenced_since`) — follow-ups agent
