@@ -94,6 +94,11 @@ interface BlockRange { parent: PMNode; first: number; last: number; start: numbe
 
 function selectedBlocks(state: EditorState): BlockRange | null {
   const { $from, $to } = state.selection
+  // A node-selected list item (block handle) moves within its own list.
+  if (state.selection instanceof NodeSelection && LIST_ITEMS.has(state.selection.node.type.name)) {
+    const index = $from.index()
+    return { parent: $from.parent, first: index, last: index, start: $from.pos, end: $from.pos + state.selection.node.nodeSize }
+  }
   if ($from.depth === 0) {
     const first = $from.index(0)
     const last = Math.max(first, $to.indexAfter(0) - 1)
@@ -136,7 +141,22 @@ export function duplicateBlocks(editor: Editor): boolean {
   return true
 }
 
-/** Selects the top-level block at `pos` as a node, so block commands (move, duplicate) apply to all of it. */
+/** The deepest list item on the line at `clientY` inside the list at `listPos`, or null. */
+export function listItemAt(view: EditorView, listPos: number, clientY: number): number | null {
+  const list = view.state.doc.nodeAt(listPos)
+  if (!list || !['bulletList', 'orderedList', 'taskList'].includes(list.type.name)) return null
+  // The line's far end resolves to the innermost textblock on that line, whatever the indentation.
+  const box = view.dom.getBoundingClientRect()
+  const hit = view.posAtCoords({ left: box.right - 4, top: clientY }) ?? view.posAtCoords({ left: box.left + 8, top: clientY })
+  if (!hit) return null
+  const $pos = view.state.doc.resolve(hit.pos)
+  for (let depth = $pos.depth; depth > 0; depth--) {
+    if (LIST_ITEMS.has($pos.node(depth).type.name) && $pos.before(depth) > listPos && $pos.before(depth) < listPos + list.nodeSize) return $pos.before(depth)
+  }
+  return null
+}
+
+/** Selects the block (top-level node or list item) at `pos` as a node, so block commands (move, duplicate) apply to all of it. */
 export function selectBlockAt(editor: Editor, pos: number) {
   if (!editor.state.doc.nodeAt(pos)) return
   editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, pos)))
@@ -148,7 +168,7 @@ export function blockMarkdownAt(editor: Editor, pos: number) {
 }
 
 export const BLOCK_LABELS: Record<string, string> = {
-  paragraph: 'Text', blockquote: 'Quote', bulletList: 'Bulleted list', orderedList: 'Numbered list', taskList: 'Checklist',
+  paragraph: 'Text', listItem: 'List item', taskItem: 'Checklist item', blockquote: 'Quote', bulletList: 'Bulleted list', orderedList: 'Numbered list', taskList: 'Checklist',
   codeBlock: 'Code block', table: 'Table', image: 'Image', horizontalRule: 'Divider',
 }
 export function blockLabel(node: PMNode | null | undefined) {

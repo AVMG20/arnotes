@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// The handle beside the top-level block under the pointer (full preset): "+" adds a block below
+// The handle beside the block under the pointer (full preset) — a top-level block, or the individual
+// list / checklist item (moves within its list), placed at that item's indentation: "+" adds a block below
 // (opening the "/" menu), the grip drags the block anywhere in the document or, on click, opens the
 // block menu (turn into / duplicate / copy as Markdown / move / delete).
 import { onBeforeUnmount, onMounted, ref } from 'vue'
@@ -15,7 +16,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuShortcut,
   DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { blockLabel, blockMarkdownAt, duplicateBlocks, moveBlocks, selectBlockAt, topLevelBlockAt } from '@/lib/editor/plugins'
+import { blockLabel, blockMarkdownAt, duplicateBlocks, LIST_ITEMS, listItemAt, moveBlocks, selectBlockAt, topLevelBlockAt } from '@/lib/editor/plugins'
 
 const props = defineProps<{ editor: Editor; root: HTMLElement | undefined }>()
 
@@ -33,8 +34,9 @@ function locate(clientX: number, clientY: number) {
   const content = view.dom.getBoundingClientRect()
   const x = Math.min(Math.max(clientX, content.left + 8), content.right - 8)
   if (clientY < content.top || clientY > content.bottom) return
-  const pos = topLevelBlockAt(view, x, clientY)
-  if (pos == null) return
+  const top = topLevelBlockAt(view, x, clientY)
+  if (top == null) return
+  const pos = listItemAt(view, top, clientY) ?? top
   const dom = view.nodeDOM(pos)
   if (!(dom instanceof HTMLElement)) return
   const node = view.state.doc.nodeAt(pos)
@@ -43,12 +45,17 @@ function locate(clientX: number, clientY: number) {
   const style = getComputedStyle(dom)
   const lineHeight = Number.parseFloat(style.lineHeight) || 22
   const firstLine = Math.min(rect.height, lineHeight)
+  const item = !!node && LIST_ITEMS.has(node.type.name)
+  // List items: sit just left of the bullet / number (checkboxes are inside the item).
+  const left = item
+    ? rect.left - host.left - 48 - (node!.type.name === 'taskItem' ? 4 : 18)
+    : content.left - host.left + Number.parseFloat(getComputedStyle(view.dom).paddingLeft || '0') - 48
   target.value = {
     pos,
     top: rect.top - host.top + Number.parseFloat(style.paddingTop || '0') + (firstLine - 24) / 2,
-    left: content.left - host.left + Number.parseFloat(getComputedStyle(view.dom).paddingLeft || '0') - 48,
+    left,
     label: blockLabel(node),
-    text: !!node && (node.isTextblock || ['bulletList', 'orderedList', 'taskList', 'blockquote'].includes(node.type.name)),
+    text: !!node && !item && (node.isTextblock || ['bulletList', 'orderedList', 'taskList', 'blockquote'].includes(node.type.name)),
   }
 }
 function onMove(e: MouseEvent) {
@@ -80,6 +87,12 @@ function addBelow() {
   const node = t ? props.editor.state.doc.nodeAt(t.pos) : null
   if (!t || !node) return
   const at = t.pos + node.nodeSize
+  if (LIST_ITEMS.has(node.type.name)) {
+    // A new sibling item right below (unchecked for checklists).
+    const attrs = node.type.name === 'taskItem' ? { checked: false } : undefined
+    props.editor.chain().insertContentAt(at, { type: node.type.name, attrs, content: [{ type: 'paragraph' }] }).setTextSelection(at + 2).focus().run()
+    return
+  }
   props.editor.chain().insertContentAt(at, { type: 'paragraph', content: [{ type: 'text', text: '/' }] }).setTextSelection(at + 2).focus().run()
 }
 
@@ -153,7 +166,7 @@ function onMenu(open: boolean) {
 
 <template>
   <div v-if="target" class="block-handle" :style="{ top: `${target.top}px`, left: `${target.left}px` }" data-rich-popup contenteditable="false">
-    <button type="button" class="tb-btn size-6!" title="Add a block below" aria-label="Add a block below" @mousedown.prevent @click="addBelow">
+    <button type="button" class="tb-btn size-6!" :title="target.label.endsWith('item') ? 'Add an item below' : 'Add a block below'" :aria-label="target.label.endsWith('item') ? 'Add an item below' : 'Add a block below'" @mousedown.prevent @click="addBelow">
       <Plus class="size-3.5" />
     </button>
     <DropdownMenu :modal="false" @update:open="onMenu">
