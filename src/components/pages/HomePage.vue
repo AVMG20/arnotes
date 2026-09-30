@@ -64,11 +64,14 @@ function openNeed(g: TaskGroup<InboxNotification>) {
 }
 
 // ---------- in review: open review-category tasks I'm assigned to, created, or follow (inbox updates) ----------
+// Last updated first; the first REVIEW_LIMIT show, "+ N more" expands the rest in place (no separate page).
+const REVIEW_LIMIT = 5
 const followed = computed(() => new Set(notifications.value.map(n => n.task_id)))
 const inReview = computed(() => data.value.tasks
   .filter(t => t.status === 'in_review' && (t.assignee_id === me.value?.id || t.created_by === me.value?.id || followed.value.has(t.id)))
-  .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-  .slice(0, 6))
+  .sort((a, b) => b.updated_at.localeCompare(a.updated_at)))
+const reviewExpanded = ref(false)
+const reviewShown = computed(() => (reviewExpanded.value ? inReview.value : inReview.value.slice(0, REVIEW_LIMIT)))
 </script>
 
 <template>
@@ -126,7 +129,11 @@ const inReview = computed(() => data.value.tasks
           <header class="mb-1.5 flex h-7 items-center">
             <h2 class="text-sm font-semibold">In review <span class="ml-1.5 font-normal text-faint">{{ inReview.length }}</span></h2>
           </header>
-          <HomeTaskRow v-for="t in inReview" :key="t.id" :task="t" />
+          <HomeTaskRow v-for="t in reviewShown" :key="t.id" :task="t" />
+          <button v-if="inReview.length > REVIEW_LIMIT" type="button" class="flex h-8 w-full items-center border-t px-1.5 text-xs text-muted-foreground hover:text-foreground"
+            @click="reviewExpanded = !reviewExpanded">
+            {{ reviewExpanded ? 'Show less' : `+ ${inReview.length - REVIEW_LIMIT} more in review` }}
+          </button>
         </section>
 
         <HomeScratchpad />
