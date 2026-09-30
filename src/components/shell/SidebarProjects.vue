@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Sidebar project lists: "Favorites" (hidden when empty) above "Projects". Per-user order and
 // favourites (server project_prefs.rs). Rows are dragged with native HTML5 drag: inside a list to
-// reorder, between the lists to (un)favourite at the drop position. The star on a row toggles it.
+// reorder, between the lists to (un)favourite at the drop position (once there is a Favorites list). The star on a row toggles it.
 import { computed, ref } from 'vue'
 import { Lock, Plus, Settings2, Star } from '@lucide/vue'
 import ProjectIcon from '@/components/ProjectIcon.vue'
@@ -38,7 +38,7 @@ let starting: number | null = null
 const dragged = () => dragId.value ?? starting
 function onDragStart(e: DragEvent, id: number) {
   if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(id)) }
-  // Not in this event: changing the layout (the Favorites drop zone appears) while the browser is still
+  // Not in this event: re-rendering the dragged row (its dimmed style) while the browser is still
   // starting the drag can cancel it.
   starting = id
   setTimeout(() => { if (starting === id) dragId.value = id }, 0)
@@ -70,8 +70,9 @@ const lineBelow = (list: SidebarList, id: number) => hint.value?.list === list &
 </script>
 
 <template>
-  <!-- Favorites: only when there are some (or while dragging, so a project can be dropped in) -->
-  <div v-if="lists.favorites.length || dragId != null" @dragover="onListDragOver($event, 'favorites')" @drop.prevent="onDrop">
+  <!-- Favorites: only when there are some. No empty drop zone while dragging (it shifted the whole list
+       mid-drag); the first favourite comes from the star. -->
+  <div v-if="lists.favorites.length" @dragover="onListDragOver($event, 'favorites')" @drop.prevent="onDrop">
     <div class="flex h-7 items-center px-2"><span class="section-label">Favorites</span></div>
     <div class="space-y-px">
       <template v-for="p in lists.favorites" :key="p.id">
@@ -91,7 +92,6 @@ const lineBelow = (list: SidebarList, id: number) => hint.value?.list === list &
             title="Project settings" @click="navigate({ name: 'project-settings', projectId: p.id })"><Settings2 class="size-3.5" /></button>
         </div>
       </template>
-      <div v-if="!lists.favorites.length" :class="cn('flex h-8 items-center justify-center rounded-md border border-dashed text-[12px] text-faint', hint?.list === 'favorites' && 'border-primary text-foreground')">Drop here to favorite</div>
     </div>
   </div>
 
