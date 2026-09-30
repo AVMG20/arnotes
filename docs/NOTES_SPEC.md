@@ -44,8 +44,8 @@ Endpoints (all JSON, same auth/CSRF as the rest; see `docs/API.md` once written)
 
 AI (`server/src/ai.rs`), OpenAI-compatible chat completions. **Since 2026-09-30 configured per workspace**: an Admin's
 OpenRouter key + model + "Improve" prompt (Workspace settings → AI, `server/src/ai_settings.rs`, API in `docs/API.md` →
-"Workspace AI settings"), falling back to env `FOLIO_AI_API_KEY`, `FOLIO_AI_BASE_URL` (default `https://openrouter.ai/api/v1`),
-`FOLIO_AI_MODEL` (default `openai/gpt-4o-mini`). The UI only uses `improve` (system prompt = the workspace's improve prompt,
+"Workspace AI settings"); no key = AI off for that workspace (the server-wide `FOLIO_AI_*` fallback was removed
+on 2026-09-30). The UI only uses `improve` (system prompt = the workspace's improve prompt,
 user message = the selected text as Markdown); the other actions below remain server-side for API clients / tests:
 - `GET /api/ai/config` → `{enabled: bool, model: string|null}`
 - `POST /api/ai/stream {action, text?, context?, instruction?, language?}` → `text/plain; charset=utf-8` chunked stream of **markdown** deltas

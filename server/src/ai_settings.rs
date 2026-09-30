@@ -1,7 +1,7 @@
 //! Per-workspace AI settings (API in `docs/API.md` → "Workspace AI"): an OpenRouter API key, the
 //! model, the reasoning level and the editor's "Improve" prompt. Workspace Admins only. The key is write-only: reads
 //! return `has_key` + a `…abcd` hint, never the key. Resolution per request lives in `ai.rs`
-//! (`AiConfig::resolve`: workspace key → env config → disabled).
+//! (`AiConfig::resolve`: workspace key → disabled).
 //!
 //! * `GET /workspace/ai`, `PUT /workspace/ai {api_key?: string|null, model?: string|null, reasoning?: string|null, improve_prompt?: string|null}`
 //! * `GET /workspace/ai/models?q=` — OpenRouter's public model list (`GET {base}/models`), proxied
@@ -81,12 +81,12 @@ pub struct SettingsOutput {
     /// What requests use right now (null when AI is disabled).
     effective_model: Option<String>,
     default_model: &'static str,
-    /// OpenRouter reasoning effort (`minimal`…`xhigh`); null = off (the default). Applies to both keys.
+    /// OpenRouter reasoning effort (`minimal`…`xhigh`); null = off (the default).
     reasoning: Option<String>,
     reasoning_levels: [&'static str; 5],
     improve_prompt: String,
     default_improve_prompt: &'static str,
-    /// `workspace` (own key) | `env` (server key) | `none` (disabled).
+    /// `workspace` (own key) | `none` (disabled).
     source: &'static str,
 }
 
@@ -102,7 +102,7 @@ fn output(state: &AppState, ws: &WorkspaceAi) -> SettingsOutput {
         reasoning_levels: REASONING_LEVELS,
         improve_prompt: ws.improve_prompt.clone().unwrap_or_else(|| ai::DEFAULT_IMPROVE_PROMPT.into()),
         default_improve_prompt: ai::DEFAULT_IMPROVE_PROMPT,
-        source: resolved.map(|r| r.source).unwrap_or("none"),
+        source: if resolved.is_some() { "workspace" } else { "none" },
     }
 }
 

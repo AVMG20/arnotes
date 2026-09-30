@@ -1,6 +1,6 @@
 // Integration tests for workspace AI settings (ai_settings.rs) and per-workspace resolution in
 // ai.rs: admin-only writes, the key is never returned, workspaces are isolated, the improve action
-// uses the workspace prompt, env fallback, and the cached model list (fake upstream, no network).
+// uses the workspace prompt, no key = disabled, and the cached model list (fake upstream, no network).
 use super::*;
 use std::sync::{Arc, Mutex};
 
@@ -77,7 +77,7 @@ async fn workspace_ai_settings_are_admin_only_and_never_return_the_key() {
 }
 
 #[tokio::test]
-async fn workspace_key_wins_over_env_and_improve_uses_the_workspace_prompt() {
+async fn workspace_key_enables_ai_and_improve_uses_the_workspace_prompt() {
     let t = &TestApp::new(131);
     let group_a = t.group("A");
     let group_b = t.group("B");
@@ -117,7 +117,7 @@ async fn workspace_key_wins_over_env_and_improve_uses_the_workspace_prompt() {
     tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
     let base = format!("http://{addr}/v1");
     let mut state = t.state.clone();
-    state.ai = ai::AiConfig::for_tests(Some(("sk-env", &base, "env/model")), &base);
+    state.ai = ai::AiConfig::for_tests(&base);
     let app = build_app(state);
     let send = |method: &str, uri: &str, cookie: &str, body: Option<Value>| {
         let mut b = Request::builder().method(method).uri(uri).header("host", "localhost:3001").header("cookie", cookie);
@@ -126,24 +126,29 @@ async fn workspace_key_wins_over_env_and_improve_uses_the_workspace_prompt() {
     };
     let improve = json!({"action": "improve", "text": "hello wrld", "context": "The whole note"});
 
-    // Env fallback (no workspace key yet), default improve prompt.
+    // No workspace key: disabled (there is no server-wide key).
     let res = t.send(&app, send("GET", "/api/workspace/ai", &admin, None)).await;
-    assert_eq!((res.body["source"].as_str(), res.body["effective_model"].as_str()), (Some("env"), Some("env/model")));
+    assert_eq!((res.body["source"].as_str(), res.body["effective_model"].clone()), (Some("none"), Value::Null));
+    assert_eq!(t.send(&app, send("POST", "/api/ai/stream", &member, Some(improve.clone()))).await.status, StatusCode::SERVICE_UNAVAILABLE);
+
+    // Workspace key, default model and improve prompt.
+    let res = t.send(&app, send("PUT", "/api/workspace/ai", &admin, Some(json!({"api_key": KEY})))).await;
+    assert_eq!((res.status, res.body["source"].as_str()), (StatusCode::OK, Some("workspace")));
+    let cfg = t.send(&app, send("GET", "/api/ai/config", &member, None)).await;
+    assert_eq!(cfg.body, json!({"enabled": true, "model": ai::DEFAULT_MODEL}));
     let res = t.send(&app, send("POST", "/api/ai/stream", &member, Some(improve.clone()))).await;
     assert_eq!((res.status, res.body.clone()), (StatusCode::OK, Value::String("Hello world".into())));
     {
         let seen = seen.lock().unwrap();
         let (auth, body) = seen.last().unwrap();
-        assert_eq!((auth.as_str(), body["model"].as_str()), ("Bearer sk-env", Some("env/model")));
+        assert_eq!((auth.clone(), body["model"].as_str()), (format!("Bearer {KEY}"), Some(ai::DEFAULT_MODEL)));
         assert_eq!(body["reasoning"], json!({"enabled": false}), "reasoning off for rewrites");
         assert_eq!(body["messages"], json!([{"role":"system","content": ai::DEFAULT_IMPROVE_PROMPT}, {"role":"user","content":"hello wrld"}]));
     }
 
-    // Workspace key + custom prompt (model left at the default).
-    let res = t.send(&app, send("PUT", "/api/workspace/ai", &admin, Some(json!({"api_key": KEY, "improve_prompt": "Talk like a pirate:"})))).await;
-    assert_eq!((res.status, res.body["source"].as_str()), (StatusCode::OK, Some("workspace")));
-    let cfg = t.send(&app, send("GET", "/api/ai/config", &member, None)).await;
-    assert_eq!(cfg.body, json!({"enabled": true, "model": ai::DEFAULT_MODEL}));
+    // Custom prompt.
+    let res = t.send(&app, send("PUT", "/api/workspace/ai", &admin, Some(json!({"improve_prompt": "Talk like a pirate:"})))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
     let res = t.send(&app, send("POST", "/api/ai/stream", &member, Some(improve.clone()))).await;
     assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
     {
@@ -182,15 +187,8 @@ async fn workspace_key_wins_over_env_and_improve_uses_the_workspace_prompt() {
     let res = t.send(&app, send("PUT", "/api/workspace/ai", &admin, Some(json!({"reasoning": "off"})))).await;
     assert_eq!((res.status, res.body["reasoning"].clone()), (StatusCode::OK, Value::Null));
 
-    // The other workspace still uses the env key and the default prompt.
-    let res = t.send(&app, send("POST", "/api/ai/stream", &admin_b, Some(improve))).await;
-    assert_eq!(res.status, StatusCode::OK);
-    {
-        let seen = seen.lock().unwrap();
-        let (auth, body) = seen.last().unwrap();
-        assert_eq!(auth, "Bearer sk-env");
-        assert_eq!(body["messages"][0]["content"], ai::DEFAULT_IMPROVE_PROMPT);
-    }
+    // The other workspace has no key of its own: still disabled.
+    assert_eq!(t.send(&app, send("POST", "/api/ai/stream", &admin_b, Some(improve))).await.status, StatusCode::SERVICE_UNAVAILABLE);
 
     // Model list: filtered, sorted, invalid ids dropped, fetched once (cached).
     let res = t.send(&app, send("GET", "/api/workspace/ai/models", &admin, None)).await;

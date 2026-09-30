@@ -43,7 +43,9 @@ const collapsed = ref(readCollapsed())
 function readCollapsed() { try { return localStorage.getItem('folio-sidebar') === 'collapsed' } catch { return false } }
 watch(collapsed, v => { try { localStorage.setItem('folio-sidebar', v ? 'collapsed' : 'open') } catch { /* ignore */ } })
 const mobileNav = ref(false)
-// Logged-out visitors see the landing page; `#/login` (or a pending invite) shows the sign-in form.
+// Logged-out visitors: the landing page exists only on the public demo (FOLIO_DEMO=1), where `#/login`
+// (or a pending invite) opens the sign-in form; a real instance goes straight to sign-in. null = not known yet.
+const demo = ref<boolean | null>(null)
 const wantsLogin = ref(location.hash.startsWith('#/login'))
 window.addEventListener('hashchange', () => { wantsLogin.value = location.hash.startsWith('#/login') })
 const shortcutsOpen = ref(false)
@@ -128,7 +130,10 @@ function onKey(e: KeyboardEvent) {
     openProject(activeProject.value.id, (['list', 'board', 'table', 'calendar', 'timeline'] as const)[Number(key) - 1])
   }
 }
-onMounted(() => { window.addEventListener('keydown', onKey); void readInvite(); void boot() })
+onMounted(() => {
+  window.addEventListener('keydown', onKey); void readInvite(); void boot()
+  get<{ demo: boolean }>('/auth/config').then(c => { demo.value = c.demo }, () => { demo.value = false })
+})
 onUnmounted(() => window.removeEventListener('keydown', onKey))
 
 const currentView = computed(() => (route.value.name === 'project' ? views[route.value.view] : null))
@@ -138,10 +143,10 @@ const currentView = computed(() => (route.value.name === 'project' ? views[route
   <TooltipProvider :delay-duration="300">
     <Toaster :theme="dark ? 'dark' : 'light'" position="bottom-right" rich-colors close-button />
 
-    <div v-if="!authReady" class="grid h-full place-items-center bg-sidebar text-muted-foreground"><Loader2 class="size-5 animate-spin" /></div>
+    <div v-if="!authReady || (!me && demo === null)" class="grid h-full place-items-center bg-sidebar text-muted-foreground"><Loader2 class="size-5 animate-spin" /></div>
     <template v-else-if="!me">
-      <div v-if="wantsLogin || inviteGroup" class="relative h-full">
-        <a href="#/" class="absolute top-4 left-4 z-10 text-xs text-muted-foreground hover:text-foreground">← Back to home</a>
+      <div v-if="wantsLogin || inviteGroup || !demo" class="relative h-full">
+        <a v-if="demo" href="#/" class="absolute top-4 left-4 z-10 text-xs text-muted-foreground hover:text-foreground">← Back to home</a>
         <AuthScreen :invite-group="inviteGroup" />
       </div>
       <LandingPage v-else />

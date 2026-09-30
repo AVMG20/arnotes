@@ -24,20 +24,14 @@ services:
       DATABASE_URL: /data/folio.db
       PORT: 3000
       STATIC_DIR: /app/dist
-      # Security settings — see DEPLOY.md "Production checklist".
-      FOLIO_SECURE_COOKIE: ${FOLIO_SECURE_COOKIE:-1}
+      # Security settings — see DEPLOY.md "Production checklist". The Dockerfile sets FOLIO_SECURE_COOKIE=1.
+      # Trusted proxy hops: 1 = one reverse proxy; 2 = e.g. Cloudflare (proxied) in front of it.
       FOLIO_TRUST_PROXY: ${FOLIO_TRUST_PROXY:-1}
       FOLIO_ORIGIN: ${FOLIO_ORIGIN:-}
       FOLIO_ALLOW_SIGNUP: ${FOLIO_ALLOW_SIGNUP:-1}
       # Demo instance is OFF by default. Set to 1 for a throwaway public demo: wipes and reseeds
       # the database (and uploads) on every start/deploy. Local dev: FOLIO_DEMO=1 cargo run.
       FOLIO_DEMO: ${FOLIO_DEMO:-0}
-      # Task attachments are stored next to the DB in /data/uploads (same volume);
-      # override with FOLIO_UPLOAD_DIR. Per-file size limit in MB:
-      FOLIO_MAX_UPLOAD_MB: ${FOLIO_MAX_UPLOAD_MB:-25}
-      # Logging: RUST_LOG filter; FOLIO_LOG_JSON=1 for JSON lines.
-      RUST_LOG: ${RUST_LOG:-info}
-      FOLIO_LOG_JSON: ${FOLIO_LOG_JSON:-0}
       # Online SQLite backups into /data/backups (VACUUM INTO). 0 disables the schedule.
       FOLIO_BACKUP_INTERVAL_HOURS: ${FOLIO_BACKUP_INTERVAL_HOURS:-24}
       FOLIO_BACKUP_KEEP: ${FOLIO_BACKUP_KEEP:-7}
@@ -48,12 +42,8 @@ services:
       FOLIO_BACKUP_S3_SECRET_ACCESS_KEY: ${FOLIO_BACKUP_S3_SECRET_ACCESS_KEY:-}
       FOLIO_BACKUP_S3_REGION: ${FOLIO_BACKUP_S3_REGION:-}
       FOLIO_BACKUP_S3_PREFIX: ${FOLIO_BACKUP_S3_PREFIX:-}
-      # Who may POST /api/admin/backup (default: the first account on the instance).
+      # Who may open the instance admin page (#/admin); empty = the first account on the instance.
       FOLIO_ADMIN_EMAILS: ${FOLIO_ADMIN_EMAILS:-}
-      # Optional AI writing assistant (any OpenAI-compatible API). Empty key = disabled.
-      FOLIO_AI_API_KEY: ${FOLIO_AI_API_KEY:-}
-      FOLIO_AI_BASE_URL: ${FOLIO_AI_BASE_URL:-https://openrouter.ai/api/v1}
-      FOLIO_AI_MODEL: ${FOLIO_AI_MODEL:-openai/gpt-4o-mini}
     volumes:
       - folio-data:/data
     # The server needs no Linux capabilities (unprivileged port 3000, non-root user).

@@ -1,11 +1,9 @@
 //! AI writing assistant: a thin proxy to an OpenAI-compatible chat-completions API
 //! (`docs/NOTES_SPEC.md` §2, API in `docs/API.md` → "AI").
 //!
-//! * Config is resolved **per request and per workspace**: a workspace OpenRouter key (+ model),
-//!   stored by Admins through `ai_settings.rs` (`/workspace/ai`), wins; otherwise the server-wide
-//!   env config — `FOLIO_AI_API_KEY` (unset = no fallback), `FOLIO_AI_BASE_URL` (default
-//!   `https://openrouter.ai/api/v1`), `FOLIO_AI_MODEL` (default `openai/gpt-4o-mini`); otherwise AI
-//!   is disabled for that workspace.
+//! * Config is resolved **per request and per workspace**: the workspace's OpenRouter key (+ model,
+//!   default `openai/gpt-4o-mini`), stored by Admins through `ai_settings.rs` (`/workspace/ai`).
+//!   No key = AI is disabled for that workspace (there is no server-wide key).
 //! * `POST /ai/stream` streams only the content deltas of the upstream SSE response as a chunked
 //!   `text/plain` body (Markdown). `improve` uses the workspace's improve prompt (or the default)
 //!   as the system prompt with the selected text as the user message. `POST /ai/json` asks for
@@ -47,11 +45,7 @@ const MAX_UPSTREAM_BYTES: usize = 1024 * 1024;
 // Config
 // ---------------------------------------------------------------------------------------------
 
-/// Server-wide fallback from `FOLIO_AI_*`.
-struct EnvSettings { api_key: String, base_url: String, model: String }
-
 pub struct Inner {
-    env: Option<EnvSettings>,
     /// Where workspace (OpenRouter) keys are sent and the model list comes from.
     workspace_base: String,
     client: Option<reqwest::Client>,
@@ -64,45 +58,32 @@ pub struct Inner {
 pub struct AiConfig(Arc<Inner>);
 
 /// The upstream one request goes to.
-pub struct Resolved { api_key: String, base_url: String, pub model: String, pub source: &'static str, reasoning: Option<String> }
+pub struct Resolved { api_key: String, base_url: String, pub model: String, reasoning: Option<String> }
 
 impl AiConfig {
-    pub fn from_env() -> Self {
-        let var = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-        let env = var("FOLIO_AI_API_KEY").map(|key| (key, var("FOLIO_AI_BASE_URL").unwrap_or_else(|| DEFAULT_BASE_URL.into()), var("FOLIO_AI_MODEL").unwrap_or_else(|| DEFAULT_MODEL.into())));
-        Self::build(env, DEFAULT_BASE_URL)
-    }
+    pub fn new() -> Self { Self::build(DEFAULT_BASE_URL) }
 
-    /// Env-style config (tests).
+    /// Tests: workspace keys and the model list go to `workspace_base`.
     #[cfg(test)]
-    pub fn new(api_key: String, base_url: &str, model: &str) -> Self { Self::build(Some((api_key, base_url.into(), model.into())), DEFAULT_BASE_URL) }
+    pub fn for_tests(workspace_base: &str) -> Self { Self::build(workspace_base) }
 
-    /// Tests: optional env fallback `(key, base, model)`; workspace keys and the model list go to `workspace_base`.
-    #[cfg(test)]
-    pub fn for_tests(env: Option<(&str, &str, &str)>, workspace_base: &str) -> Self {
-        Self::build(env.map(|(k, b, m)| (k.to_string(), b.to_string(), m.to_string())), workspace_base)
-    }
-
-    fn build(env: Option<(String, String, String)>, workspace_base: &str) -> Self {
+    fn build(workspace_base: &str) -> Self {
         let client = reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT).timeout(TOTAL_TIMEOUT)
             .user_agent(concat!("Folio/", env!("CARGO_PKG_VERSION"))).build()
             .inspect_err(|e| tracing::error!(error = %e, "AI client could not be built; AI disabled")).ok();
-        let env = env.map(|(api_key, base_url, model)| EnvSettings { api_key, base_url: base_url.trim_end_matches('/').to_string(), model });
-        Self(Arc::new(Inner { env, workspace_base: workspace_base.trim_end_matches('/').to_string(), client, models: Default::default() }))
+        Self(Arc::new(Inner { workspace_base: workspace_base.trim_end_matches('/').to_string(), client, models: Default::default() }))
     }
 
     pub(crate) fn client(&self) -> Option<&reqwest::Client> { self.0.client.as_ref() }
     pub(crate) fn inner(&self) -> &Inner { &self.0 }
     pub(crate) fn workspace_base(&self) -> &str { &self.0.workspace_base }
 
-    /// Workspace key (+ its model or the default) → env config → disabled.
+    /// Workspace key (+ its model or the default) → disabled.
     pub fn resolve(&self, ws: &WorkspaceAi) -> Option<Resolved> {
         self.0.client.as_ref()?;
-        if let Some(key) = ws.api_key.as_deref() {
-            let model = ws.model.clone().unwrap_or_else(|| DEFAULT_MODEL.into());
-            return Some(Resolved { api_key: key.into(), base_url: self.0.workspace_base.clone(), model, source: "workspace", reasoning: ws.reasoning.clone() });
-        }
-        self.0.env.as_ref().map(|e| Resolved { api_key: e.api_key.clone(), base_url: e.base_url.clone(), model: e.model.clone(), source: "env", reasoning: ws.reasoning.clone() })
+        let key = ws.api_key.as_deref()?;
+        let model = ws.model.clone().unwrap_or_else(|| DEFAULT_MODEL.into());
+        Some(Resolved { api_key: key.into(), base_url: self.0.workspace_base.clone(), model, reasoning: ws.reasoning.clone() })
     }
 }
 
@@ -333,9 +314,9 @@ async fn check_status(s: &Resolved, resp: reqwest::Response) -> Result<reqwest::
     let detail = read_capped(resp, 16 * 1024).await.ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .and_then(|v| v.pointer("/error/message").or_else(|| v.get("message")).and_then(Value::as_str).map(|m| m.chars().take(200).collect::<String>()));
-    tracing::warn!(status = status.as_u16(), model = %s.model, source = s.source, "AI provider returned an error");
+    tracing::warn!(status = status.as_u16(), model = %s.model, "AI provider returned an error");
     let message = match status.as_u16() {
-        401 | 403 => if s.source == "workspace" { "The AI provider rejected the workspace's API key".to_string() } else { "The AI provider rejected the server's API key".to_string() },
+        401 | 403 => "The AI provider rejected the workspace's API key".to_string(),
         429 => "The AI provider is rate limiting requests. Try again in a moment.".to_string(),
         _ => detail.map(|d| format!("AI request failed: {d}")).unwrap_or_else(|| format!("AI request failed ({status})")),
     };

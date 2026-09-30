@@ -9,7 +9,7 @@ The Rust server stores the workspace in SQLite and serves the built Vue app. Run
 | Employee | `olivia@folio.team` | `folio-demo` |
 | Client | `client@folio.team` | `folio-demo` |
 
-Set `FOLIO_DEMO_PASSWORD` before first startup to replace the seeded password. Existing members from older databases with no password get this password during migration. Registration and admin-created members require passwords of at least eight characters. Use HTTPS in production and set `FOLIO_SECURE_COOKIE=1`. Sessions are stored in the `sessions` table (SHA-256 of the token only) with a 7-day sliding idle timeout and a 30-day absolute lifetime, so they survive restarts. Security-related env vars (`FOLIO_TRUST_PROXY`, `FOLIO_ORIGIN`, `FOLIO_ALLOW_SIGNUP`, …) are documented in `../DEPLOY.md` and `src/security.rs`.
+The demo accounts only exist on a demo instance (`FOLIO_DEMO=1`, wiped and reseeded on every start). Registration and admin-created members require passwords of at least eight characters. Use HTTPS in production and set `FOLIO_SECURE_COOKIE=1`. Sessions are stored in the `sessions` table (SHA-256 of the token only) with a 7-day sliding idle timeout and a 30-day absolute lifetime, so they survive restarts. Security-related env vars (`FOLIO_TRUST_PROXY`, `FOLIO_ORIGIN`, `FOLIO_ALLOW_SIGNUP`, …) are documented in `../DEPLOY.md` and `src/security.rs`.
 
 ## API
 

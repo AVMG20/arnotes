@@ -2,7 +2,6 @@
 // shutdown.
 //
 //   RUST_LOG        tracing filter (default `info`), e.g. `folio_server=debug,tower_http=info`
-//   FOLIO_LOG_JSON  1 = one JSON object per line (for log shippers); default human-readable text
 //
 // Access log: one `request` event per HTTP request with method, path (secrets in invite paths
 // redacted, no query string), status, latency and `request_id` (`x-request-id`, taken from the
@@ -25,12 +24,10 @@ use tracing::Span;
 use crate::AppState;
 
 pub fn init_logging() {
-    use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter, Layer};
+    use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let json = std::env::var("FOLIO_LOG_JSON").is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"));
     let ansi = std::io::IsTerminal::is_terminal(&std::io::stdout()); // no colour codes in docker logs
     let stdout = fmt::layer().with_target(false).with_ansi(ansi);
-    let stdout = if json { stdout.json().flatten_event(true).with_current_span(true).with_span_list(false).boxed() } else { stdout.boxed() };
     // Same lines also go to an in-memory buffer for the admin page (logbuf.rs).
     let _ = tracing_subscriber::registry().with(filter).with(stdout).with(crate::logbuf::BufferLayer).try_init();
 }

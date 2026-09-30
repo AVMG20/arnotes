@@ -25,8 +25,6 @@ fn init_env() {
         std::env::set_var("FOLIO_DEMO", "0");
         std::env::set_var("FOLIO_BACKUP_DIR", base.join("backups"));
         std::env::set_var("STATIC_DIR", &statics);
-        // AI is injected per test (`AppState::ai`), never taken from the developer's shell.
-        std::env::remove_var("FOLIO_AI_API_KEY");
     });
 }
 
@@ -890,7 +888,8 @@ async fn ai_proxies_an_openai_compatible_upstream() {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
     let mut state = t.state.clone();
-    state.ai = ai::AiConfig::new("sk-test".into(), &format!("http://{addr}/v1/"), "test/model");
+    state.ai = ai::AiConfig::for_tests(&format!("http://{addr}/v1/"));
+    t.exec(|db| db.execute("INSERT INTO group_ai_settings(group_id, api_key, model) VALUES(?, 'sk-test', 'test/model')", [group]).unwrap());
     let app = build_app(state);
     let call = |uri: &str, body: Value| Request::builder().method("POST").uri(uri).header("host", "localhost:3001").header("cookie", &cookie)
         .header("content-type", "application/json").body(Body::from(body.to_string())).unwrap();

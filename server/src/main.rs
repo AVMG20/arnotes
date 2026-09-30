@@ -64,7 +64,7 @@ struct AppState {
     /// process-wide env var, since tests run concurrently). Gates `demo_enabled` in `/auth/config`
     /// and whether `POST /auth/demo` exists at all (404 when off).
     demo_enabled: bool,
-    /// AI proxy config (ai.rs): `FOLIO_AI_*` fallback + workspace keys (ai_settings.rs); tests may swap it.
+    /// AI proxy config (ai.rs) for workspace keys (ai_settings.rs); tests may swap it.
     ai: ai::AiConfig,
     /// In-memory search index (search/mod.rs), kept in sync through the `search_changes` log.
     search: search::Search,
@@ -724,7 +724,7 @@ fn open_state_with(db_path: &str, demo: bool) -> Result<AppState, Box<dyn std::e
     let readers = env::var("FOLIO_DB_READERS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(8);
     let db = pool::Database::new(conn, db_path, readers)?;
     let search = search::Search::start(&db);
-    Ok(AppState { db, events, demo_enabled: demo, ai: ai::AiConfig::from_env(), search })
+    Ok(AppState { db, events, demo_enabled: demo, ai: ai::AiConfig::new(), search })
 }
 
 /// Deletes the SQLite file (+ `-wal`/`-shm` sidecars) and empties the uploads directory, so a demo
@@ -870,7 +870,7 @@ fn build_app(state: AppState) -> Router {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    ops::init_logging(); // RUST_LOG, FOLIO_LOG_JSON=1
+    ops::init_logging(); // RUST_LOG
     let db_path = env::var("DATABASE_URL").unwrap_or_else(|_| "folio.db".into());
     let state = open_state(&db_path).inspect_err(|e| tracing::error!(error = %e, "startup failed"))?;
     spawn_background(&state);

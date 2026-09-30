@@ -21,7 +21,7 @@ interface AiSettings {
   reasoning_levels: string[]
   improve_prompt: string
   default_improve_prompt: string
-  source: 'workspace' | 'env' | 'none'
+  source: 'workspace' | 'none'
 }
 /** Prices: USD per 1M input (prompt) / output (completion) tokens; null = unknown or variable. */
 interface ModelInfo { id: string; name: string; context_length: number | null; input_price: number | null; output_price: number | null }
@@ -92,7 +92,7 @@ function cancelReplace() {
 async function removeKey() {
   const ok = await confirmDialog({
     title: 'Remove the OpenRouter key?',
-    description: settings.value?.source === 'workspace' ? 'AI falls back to the server’s key if one is configured, otherwise it is turned off for this workspace.' : undefined,
+    description: 'AI will be turned off for this workspace.',
     confirmLabel: 'Remove key',
   })
   if (ok) await save({ api_key: null })
@@ -103,7 +103,6 @@ const status = computed(() => {
   const s = settings.value
   if (!s) return null
   if (s.source === 'workspace') return { tone: 'ok', text: `AI enabled via the workspace key · ${s.effective_model}` }
-  if (s.source === 'env') return { tone: 'ok', text: `AI enabled via the server’s key · ${s.effective_model}` }
   return { tone: 'off', text: 'AI is disabled — add an OpenRouter key to enable it' }
 })
 
@@ -257,7 +256,6 @@ function contextLabel(n: number | null | undefined) {
                 <p v-if="models.length" class="border-t px-3 py-1.5 text-[11px] text-faint">Prices in USD per 1M tokens (input · output), from OpenRouter.</p>
               </PopoverContent>
             </Popover>
-            <p v-if="settings.source === 'env' && !settings.has_key" class="mt-1 text-[11px] text-faint">The model applies once a workspace key is set; the server key uses its own model.</p>
           </div>
 
           <!-- Reasoning -->

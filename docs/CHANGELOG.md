@@ -15,6 +15,10 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-09-30 — Fewer env vars; real instances skip the landing page
+- [deploy] Removed the server-wide AI fallback (`FOLIO_AI_API_KEY` / `_BASE_URL` / `_MODEL`): AI is configured per workspace only (Settings → AI); no key = off. `/workspace/ai` `source` is now `workspace | none`. Removed `FOLIO_LOG_JSON` (and the `json` feature of `tracing-subscriber`) and the `FOLIO_ALLOWED_ORIGINS` alias of `FOLIO_ORIGIN`. Both compose files no longer list `RUST_LOG`, `FOLIO_SECURE_COOKIE`, `FOLIO_MAX_UPLOAD_MB` (Dockerfile/code defaults still apply; add a line to the compose file to override) — so Coolify only shows sign-up, trusted proxy hops (`2` behind proxied Cloudflare), admin emails, backups/S3 and demo. `FOLIO_SEED_DEMO` / `FOLIO_DEMO_PASSWORD` were already dead (replaced by `FOLIO_DEMO`); delete them from Coolify. — `ai.rs`, `ai_settings.rs`, `ops.rs`, `security.rs`, `WorkspaceAiSettings.vue`, `docker-compose*.yml`, `DEPLOY.md`
+- [feature] The marketing landing page is shown only on a demo instance (`/auth/config` `demo`); elsewhere logged-out visitors land on sign-in directly, logged-in users on Home. — `App.vue`
+
 ### 2026-09-30 — Logs on the admin page
 - [feature] New `server/src/logbuf.rs`: a `tracing` layer next to the stdout formatter (ops.rs `init_logging` now builds a registry: EnvFilter + stdout (plain/JSON) + buffer) keeps the last 2000 lines in memory (level, message, span + event fields, e.g. method/path/request_id/status). `GET /api/system/logs` (instance admins) filters by minimum level and text, pages with `before`, and returns error/warning counts. Admin page → **Logs**: All · Warnings & errors (default) · Errors, search, refresh, load older; error/warning count badges. Lost on restart by design (Docker logs are the full record). — `logbuf.rs`, `ops.rs`, `system.rs`, `SystemAdminPage.vue`
 

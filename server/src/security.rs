@@ -50,9 +50,7 @@ pub fn config() -> &'static Config {
             Some("true") | Some("yes") | Some("on") => 1,
             Some(n) => n.parse().unwrap_or(1),
         };
-        // FOLIO_ALLOWED_ORIGINS is accepted as an alias (used by the realtime module).
-        let origins = format!("{},{}", env::var("FOLIO_ORIGIN").unwrap_or_default(), env::var("FOLIO_ALLOWED_ORIGINS").unwrap_or_default());
-        let allowed_origins = origins.split(',')
+        let allowed_origins = env::var("FOLIO_ORIGIN").unwrap_or_default().split(',')
             .map(normalize_origin).filter(|o| !o.is_empty()).collect();
         let allow_signup = flag("FOLIO_ALLOW_SIGNUP").map(|v| !matches!(v.as_str(), "0" | "false" | "no" | "off")).unwrap_or(true);
         Config { secure_cookie, trust_proxy_hops, allowed_origins, allow_signup }

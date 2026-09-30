@@ -8,7 +8,8 @@
 # Coolify magic variables used below:
 #   SERVICE_FQDN_FOLIO_3000  → Coolify generates a domain and routes it (HTTPS + WebSockets) to port 3000
 #   SERVICE_FQDN_FOLIO       → that public URL (https://…), used as the allowed Origin
-# Everything else has production-safe defaults and can be overridden in Coolify's "Environment Variables" tab.
+# Everything else has production-safe defaults (Dockerfile: Secure cookie; 25 MB uploads; RUST_LOG=info) and can be overridden in Coolify's "Environment Variables" tab.
+# AI keys are set per workspace (Settings → AI), not here.
 
 services:
   folio:
@@ -26,9 +27,7 @@ services:
       - PORT=3000
       - DATABASE_URL=/data/folio.db
       - STATIC_DIR=/app/dist
-      - RUST_LOG=${RUST_LOG:-info}
-      # Security: Coolify terminates HTTPS in Traefik (one trusted proxy hop).
-      - FOLIO_SECURE_COOKIE=${FOLIO_SECURE_COOKIE:-1}
+      # Trusted proxy hops: 1 = Coolify's Traefik only; 2 = Cloudflare (proxied, orange cloud) in front of it.
       - FOLIO_TRUST_PROXY=${FOLIO_TRUST_PROXY:-1}
       # Sign-up: leave on until you've created your own account + workspace, then set to 0
       # (invite links keep working when sign-up is off).
@@ -36,8 +35,6 @@ services:
       # Demo instance — set to 1 for a public demo: wipes and reseeds the database (and uploads)
       # on every deploy. Keep 0 (default) in production.
       - FOLIO_DEMO=${FOLIO_DEMO:-0}
-      # Attachments (stored in /data/uploads on the same volume).
-      - FOLIO_MAX_UPLOAD_MB=${FOLIO_MAX_UPLOAD_MB:-25}
       # Automatic SQLite backups into /data/backups (0 disables).
       - FOLIO_BACKUP_INTERVAL_HOURS=${FOLIO_BACKUP_INTERVAL_HOURS:-24}
       - FOLIO_BACKUP_KEEP=${FOLIO_BACKUP_KEEP:-7}
@@ -49,12 +46,8 @@ services:
       - FOLIO_BACKUP_S3_SECRET_ACCESS_KEY=${FOLIO_BACKUP_S3_SECRET_ACCESS_KEY:-}
       - FOLIO_BACKUP_S3_REGION=${FOLIO_BACKUP_S3_REGION:-}
       - FOLIO_BACKUP_S3_PREFIX=${FOLIO_BACKUP_S3_PREFIX:-}
+      # Who may open the instance admin page (#/admin); empty = the first account on the instance.
       - FOLIO_ADMIN_EMAILS=${FOLIO_ADMIN_EMAILS:-}
-      - FOLIO_LOG_JSON=${FOLIO_LOG_JSON:-0}
-      # Optional AI writing assistant (any OpenAI-compatible API). Empty key = disabled.
-      - FOLIO_AI_API_KEY=${FOLIO_AI_API_KEY:-}
-      - FOLIO_AI_BASE_URL=${FOLIO_AI_BASE_URL:-https://openrouter.ai/api/v1}
-      - FOLIO_AI_MODEL=${FOLIO_AI_MODEL:-openai/gpt-4o-mini}
     volumes:
       # Database, uploads and backups. Back this volume up (Coolify → Storages).
       - folio-data:/data

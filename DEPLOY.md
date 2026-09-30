@@ -23,7 +23,7 @@ Checklist after the first deploy:
 - Coolify → *Storages* shows the `folio-data` volume (database, uploads, `/data/backups`). Add it to your server backups.
 - `https://<domain>/api/health` returns `ok` and `/api/ready` returns `ready` (DB reachable).
 - Leave `FOLIO_DEMO=0` (default). Only set `1` on a throwaway demo instance — see "Demo instance" below.
-- If you put Cloudflare (proxied) in front of Coolify, set `FOLIO_TRUST_PROXY=2`.
+- If you put Cloudflare (proxied, orange cloud) in front of Coolify, set `FOLIO_TRUST_PROXY=2`.
 
 The generic `docker-compose.yml` below also works on Coolify (and locally); the Coolify file just
 pre-wires the domain/origin and production defaults.
@@ -37,15 +37,17 @@ pre-wires the domain/origin and production defaults.
    wires up its Traefik proxy automatically — HTTPS and WebSocket upgrades
    (used by `/api/ws`) work out of the box, no extra config needed.
 3. Set environment variables on the resource as needed (all optional, sane
-   defaults shown):
+   defaults shown). Only variables listed under `environment:` in the compose
+   file reach the container; for the ones marked *(not in compose)*, add a line
+   there to change the default:
    - `FOLIO_DEMO` — `0` (default in Docker) starts with an empty database and
      never seeds or touches existing data. `1` makes this a demo instance —
      see "Demo instance" below. Never enable it on an instance with real data.
-   - `FOLIO_SECURE_COOKIE` — `1` (default) marks the session cookie `Secure`
+   - `FOLIO_SECURE_COOKIE` *(not in compose)* — `1` (Dockerfile default) marks the session cookie `Secure`
      and sends HSTS, which requires HTTPS. Keep this at `1` behind Coolify's
      proxy. (Unset = auto: secure when the trusted proxy reports
      `X-Forwarded-Proto: https`.)
-   - `FOLIO_TRUST_PROXY` — `1` (default in Docker) = one reverse proxy
+   - `FOLIO_TRUST_PROXY` — `1` (default) = one reverse proxy
      (Traefik) in front; its `X-Forwarded-For`/`-Host`/`-Proto` are trusted for
      rate limiting and Origin checks. Use `2` if there is another proxy (e.g.
      Cloudflare) in front of Traefik, `0` if the container is exposed directly.
@@ -56,27 +58,21 @@ pre-wires the domain/origin and production defaults.
    - `FOLIO_ALLOW_SIGNUP` — `1` (default) allows public registration; `0`
      makes the instance invite-only (people can still register through an
      invite link).
-   - `FOLIO_MAX_UPLOAD_MB` — per-file limit for task and note attachments, default `25`.
+   - `FOLIO_MAX_UPLOAD_MB` *(not in compose)* — per-file limit for task and note attachments, default `25`.
      If you put another proxy in front with its own body-size limit (e.g. nginx
      `client_max_body_size`), raise it to at least this value + 1 MB.
-   - `FOLIO_UPLOAD_DIR` — where attachment files are stored. Defaults to
+   - `FOLIO_UPLOAD_DIR` *(not in compose)* — where attachment files are stored. Defaults to
      `uploads/` next to the database, i.e. `/data/uploads` on the same volume.
+   - `FOLIO_ADMIN_EMAILS` — comma-separated emails that may open the instance
+     admin page (`#/admin`); empty = the first account created on the instance.
    - AI writing assistant (optional, off by default; "Improve" on selected text in
-     notes, task descriptions and comments). Workspace Admins normally add their own
-     **OpenRouter key and model under Workspace settings → AI** — no server config
-     needed (the server must be able to reach `https://openrouter.ai`; the key is
-     stored in the database, so it is also in backups). The env vars below are the
-     server-wide **fallback** for workspaces without their own key: any
-     OpenAI-compatible chat-completions API. Only workspace Admins/Members can use
-     AI; prompts and keys are never logged. Each member gets 30 requests/minute.
-     - `FOLIO_AI_API_KEY` — API key; unset/empty = no fallback (AI stays off for
-       workspaces without their own key; the UI hides it).
-     - `FOLIO_AI_BASE_URL` — default `https://openrouter.ai/api/v1` (e.g.
-       `https://api.openai.com/v1`, or a local Ollama/LM Studio `/v1` endpoint).
-     - `FOLIO_AI_MODEL` — default `openai/gpt-4o-mini` (OpenRouter naming; use e.g.
-       `gpt-4o-mini` with OpenAI directly).
-     If a reverse proxy buffers responses, make sure `/api/ai/stream` is not
-     buffered (Folio sends `X-Accel-Buffering: no` for nginx).
+     notes, task descriptions and comments) has **no env config**: workspace Admins
+     add an **OpenRouter key and model under Workspace settings → AI** (the server
+     must be able to reach `https://openrouter.ai`; the key is stored in the
+     database, so it is also in backups). A workspace without a key has no AI. Only
+     workspace Admins/Members can use AI; prompts and keys are never logged. Each
+     member gets 30 requests/minute. If a reverse proxy buffers responses, make sure
+     `/api/ai/stream` is not buffered (Folio sends `X-Accel-Buffering: no` for nginx).
 4. Deploy. Coolify builds the image from the root `Dockerfile` and starts the
    `folio` service with a named volume (`folio-data`) mounted at `/data`.
 
@@ -190,7 +186,7 @@ restart relies on `restart: unless-stopped` (both compose files). Restores are d
 - `GET /api/ready` → `200 ready` when the database answers a query, `503` otherwise or while
   shutting down. Used by the Docker `HEALTHCHECK` and both compose files.
 - Logs are structured (`tracing`): `RUST_LOG` sets the filter (default `info`, e.g.
-  `RUST_LOG=folio_server=debug,info`); `FOLIO_LOG_JSON=1` emits one JSON object per line. Every
+  `RUST_LOG=folio_server=debug,info`; not in the compose files — add it there to change it). Every
   request is logged once with method, path (invite tokens redacted, no query strings, no headers or
   cookies), status, latency and a request id (`x-request-id`: taken from the proxy/client or
   generated, echoed on the response). Health/ready probes are not logged.

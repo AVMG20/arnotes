@@ -123,7 +123,8 @@ interface ProjectMember { project_id: number; member_id: number; role: ProjectRo
 
 - `GET /auth/config` → `{signup_enabled: boolean, demo: boolean}` (public; `signup_enabled` is
   `false` when `FOLIO_ALLOW_SIGNUP=0`; `demo` is `true` when `FOLIO_DEMO=1` — the frontend uses it
-  to show the "preview the demo" links on the sign-in screen).
+  to show the landing page (`#/`) and the "preview the demo" links on the sign-in screen; without it logged-out
+  visitors go straight to sign-in).
 - `POST /auth/register {name,email,password, invite?}` → `{member}` (+cookie). New users have no group yet.
   `invite` = invite token (`{id}.{secret}` from the `/invite/{token}` link). Required when sign-up is
   disabled (`403 "Sign-up is invite only"` / `"This invite link is invalid or expired"` / `"This invite
@@ -641,8 +642,8 @@ on create/update, `{type:'note_comment', note_id, id, deleted: true}` on delete.
 
 ## AI (`server/src/ai.rs`, `server/src/ai_settings.rs`)
 OpenAI-compatible chat completions proxy, configured **per workspace**: the workspace's own OpenRouter key (+ model,
-default `openai/gpt-4o-mini`) set by an Admin under Workspace settings → AI; otherwise the server-wide env config
-(`FOLIO_AI_API_KEY`, `FOLIO_AI_BASE_URL`, `FOLIO_AI_MODEL`; see DEPLOY.md); otherwise AI is off for that workspace.
+default `openai/gpt-4o-mini`) set by an Admin under Workspace settings → AI; without one AI is off for that workspace
+(there is no server-wide key).
 `stream`/`json` are for workspace Admins/Members only (`403` for Clients), answer `503 {error}` when nothing is configured and
 are rate limited per member (30 burst, 1 per 2 s → `429`). `text`/`context` are capped at 24k characters, `instruction` at 2k.
 Upstream failures → `502 {error}` (`429` when the provider rate limits). Prompts, replies and keys are never logged.
@@ -672,14 +673,14 @@ clients and tests.
 Workspace **Admins** only (`403` for Members/Clients). Table `group_ai_settings(group_id PK, api_key, model, reasoning, improve_prompt,
 updated_at, updated_by)`. The key is write-only: it is stored as given (so it is also in backups) and never returned or logged.
 - `GET /workspace/ai` → `{has_key, key_hint: "…abcd" | null, model: string | null, effective_model: string | null,
-  default_model, reasoning: string | null, reasoning_levels: string[], improve_prompt, default_improve_prompt, source: "workspace" | "env" | "none"}` (`improve_prompt` is the
+  default_model, reasoning: string | null, reasoning_levels: string[], improve_prompt, default_improve_prompt, source: "workspace" | "none"}` (`improve_prompt` is the
   effective one; `effective_model` is what requests use now, null when AI is off).
 - `PUT /workspace/ai {api_key?, model?, reasoning?, improve_prompt?}` → same shape. A missing field is unchanged; `api_key: null` / `""`
   removes the key, `model: null` / `""` = default, `reasoning: null` / `"off"` = off (default) or one of `minimal | low | medium | high | xhigh`, `improve_prompt: null` / `""` (or the default text) = default. Validation
   (`400`): key ≤ 200 printable ASCII characters without spaces, model id `^[a-z0-9._-]+/[A-Za-z0-9._:-]+$`, prompt ≤ 4000
   characters. Reasoning is sent to the provider as OpenRouter's `reasoning`: off → `{enabled: false}` (retried as
   `{effort: "low", exclude: true}` for models that always reason, then without the parameter), a level →
-  `{effort, exclude: true}` (then without); it applies to the server key too.
+  `{effort, exclude: true}` (then without).
   Emits `{type: "ai_config_changed", group_id, actor_id}` to employees (clients refetch `/ai/config`).
 - `GET /workspace/ai/models?q=` → `[{id, name, context_length: number | null, input_price: number | null, output_price: number | null}]` (prices in USD per 1M prompt / completion tokens from OpenRouter's `pricing`; `null` = missing or variable, e.g. `openrouter/auto`): OpenRouter's public model list
   (`GET https://openrouter.ai/api/v1/models`, no key needed), cached in memory for 1 h, invalid ids dropped, sorted by
