@@ -262,10 +262,19 @@ impl Engine {
             }
             // Meilisearch-like: documents matching every word; when none do, the best partial ones.
             candidates.retain(|c| c.3 == best_matched);
-            // A task key (`WR-12`) jumps straight to that task.
-            if let Some(&slot) = self.keys.get(&q.text.trim().to_lowercase()) {
-                if let Some(c) = candidates.iter_mut().find(|c| c.0 == slot) { c.1 = f64::MAX; c.2 = 0; }
-            }
+            // A task key (`WR-12`) jumps straight to that task; a leading number (`105`, `105 login`) is
+            // usually a task number too, so the tasks numbered 105 (any project) go first.
+            let text = q.text.trim().to_lowercase();
+            let first = text.split_whitespace().next().unwrap_or_default();
+            let pinned: Vec<u32> = match self.keys.get(&text) {
+                Some(&slot) => vec![slot],
+                None if first.bytes().all(|b| b.is_ascii_digit()) && !first.is_empty() => {
+                    let suffix = format!("-{first}");
+                    self.keys.iter().filter(|(k, _)| k.ends_with(&suffix)).map(|(_, &slot)| slot).collect()
+                }
+                None => Vec::new(),
+            };
+            for c in candidates.iter_mut().filter(|c| pinned.contains(&c.0)) { c.1 = f64::MAX; c.2 = 0; }
         }
 
         for c in &candidates {
@@ -447,6 +456,22 @@ mod tests {
         e.remove(Kind::Task, 3);
         assert_eq!(e.search(&q("garage"), &all, false).total, 0);
         assert_eq!(e.len(), 3);
+    }
+
+    #[test]
+    fn leading_number_favours_that_task_number() {
+        let mut e = sample();
+        // Title/body mentions of 12 and prefix matches (120) must not outrank the task numbered 12.
+        e.upsert(doc(Kind::Task, 4, "Buy 12 tiles", "12 12 12"));
+        e.upsert(doc(Kind::Task, 120, "Other", ""));
+        e.upsert(DocInput { key: "HOME-12".into(), project_id: Some(2), ..doc(Kind::Task, 50, "Garden 12", "") });
+        let r = e.search(&q("12"), &all, false);
+        let first: HashSet<i64> = ids(&e, &r)[..2].iter().copied().collect();
+        assert_eq!(first, HashSet::from([12, 50]));
+        // Further words still have to match.
+        assert_eq!(ids(&e, &e.search(&q("12 garden"), &all, false)), [50]);
+        // A number that isn't a task: normal ranking.
+        assert!(!ids(&e, &e.search(&q("9"), &all, false)).contains(&12));
     }
 
     #[test]

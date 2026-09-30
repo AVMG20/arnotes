@@ -103,7 +103,7 @@ async fn workspace_key_wins_over_env_and_improve_uses_the_workspace_prompt() {
             async move {
                 *count.lock().unwrap() += 1;
                 Json(json!({"data": [
-                    {"id": "openai/gpt-4o-mini", "name": "OpenAI: GPT-4o-mini", "context_length": 128000},
+                    {"id": "openai/gpt-4o-mini", "name": "OpenAI: GPT-4o-mini", "context_length": 128000, "pricing": {"prompt": "0.00000015", "completion": "0.0000006"}},
                     {"id": "anthropic/claude-3.5-sonnet", "name": "Anthropic: Claude 3.5 Sonnet", "context_length": 200000},
                     {"id": "bad id", "name": "Bad"},
                 ]}))
@@ -166,8 +166,8 @@ async fn workspace_key_wins_over_env_and_improve_uses_the_workspace_prompt() {
     let res = t.send(&app, send("GET", "/api/workspace/ai/models", &admin, None)).await;
     assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
     assert_eq!(res.body, json!([
-        {"id": "anthropic/claude-3.5-sonnet", "name": "Anthropic: Claude 3.5 Sonnet", "context_length": 200000},
-        {"id": "openai/gpt-4o-mini", "name": "OpenAI: GPT-4o-mini", "context_length": 128000},
+        {"id": "anthropic/claude-3.5-sonnet", "name": "Anthropic: Claude 3.5 Sonnet", "context_length": 200000, "input_price": null, "output_price": null},
+        {"id": "openai/gpt-4o-mini", "name": "OpenAI: GPT-4o-mini", "context_length": 128000, "input_price": 0.15, "output_price": 0.6},
     ]));
     let res = t.send(&app, send("GET", "/api/workspace/ai/models?q=MINI%20openai", &admin, None)).await;
     assert_eq!(res.body.as_array().unwrap().len(), 1);

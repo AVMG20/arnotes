@@ -246,16 +246,32 @@ pub fn on_comment_deleted(db: &Connection, comment_id: i64) {
     if let Err(e) = db.execute("DELETE FROM notifications WHERE comment_id=?", [comment_id]) { tracing::error!(error = %e, "notification error"); }
 }
 
-/// Lazily creates `due_soon` notifications (due today or tomorrow, open, assigned to the member).
-/// One per task and due date. Runs on inbox reads.
+/// Lazily creates `due_soon` reminders for open tasks assigned to the member, one per day stage
+/// (`source`): `tomorrow` (due tomorrow), `today` (due today), `overdue` (past due, up to a week back
+/// so old backlogs don't flood the inbox). A new stage replaces the task's earlier reminder, so the
+/// inbox holds at most one per task. Runs on inbox reads.
+/// No reminder on the day the member set the due date themselves (they just picked it); the next
+/// day's stage still arrives. Who set it: the latest "set due date" event, else the task's creator.
 fn generate_due_soon(db: &Connection, member_id: i64, group_id: i64) -> rusqlite::Result<()> {
     db.execute(
-        "INSERT INTO notifications(member_id,group_id,task_id,project_id,actor_id,kind,snippet)
-         SELECT ?1, p.group_id, t.id, t.project_id, NULL, 'due_soon', t.due_date
-         FROM tasks t JOIN projects p ON p.id=t.project_id
-         WHERE p.group_id=?2 AND p.archived_at IS NULL AND t.assignee_id=?1 AND t.deleted_at IS NULL AND t.status NOT IN ('done','cancelled')
-           AND t.due_date IS NOT NULL AND t.due_date>=date('now') AND t.due_date<=date('now','+1 day')
-           AND NOT EXISTS(SELECT 1 FROM notifications n WHERE n.member_id=?1 AND n.task_id=t.id AND n.kind='due_soon' AND n.snippet=t.due_date)",
+        "INSERT INTO notifications(member_id,group_id,task_id,project_id,actor_id,kind,source,snippet)
+         SELECT ?1, x.group_id, x.id, x.project_id, NULL, 'due_soon', x.stage, x.due_date FROM (
+           SELECT p.group_id, t.id, t.project_id, t.due_date,
+                  CASE WHEN t.due_date>date('now') THEN 'tomorrow' WHEN t.due_date=date('now') THEN 'today' ELSE 'overdue' END AS stage,
+                  CASE WHEN ev.id IS NULL THEN t.created_by IS ?1 AND date(t.created_at)=date('now')
+                       ELSE ev.member_id IS ?1 AND date(ev.created_at)=date('now') END AS set_by_me_today
+           FROM tasks t JOIN projects p ON p.id=t.project_id
+           LEFT JOIN task_updates ev ON ev.id=(SELECT MAX(u.id) FROM task_updates u WHERE u.task_id=t.id AND u.kind='event' AND u.content LIKE 'set due date to %')
+           WHERE p.group_id=?2 AND p.archived_at IS NULL AND t.assignee_id=?1 AND t.deleted_at IS NULL AND t.status NOT IN ('done','cancelled')
+             AND t.due_date IS NOT NULL AND t.due_date>=date('now','-7 day') AND t.due_date<=date('now','+1 day')
+         ) x
+         WHERE NOT COALESCE(x.set_by_me_today, 0)
+           AND NOT EXISTS(SELECT 1 FROM notifications n WHERE n.member_id=?1 AND n.task_id=x.id AND n.kind='due_soon' AND n.snippet=x.due_date AND n.source=x.stage)",
+        params![member_id, group_id],
+    )?;
+    db.execute(
+        "DELETE FROM notifications WHERE member_id=?1 AND group_id=?2 AND kind='due_soon'
+           AND EXISTS(SELECT 1 FROM notifications n WHERE n.member_id=?1 AND n.task_id=notifications.task_id AND n.kind='due_soon' AND n.id>notifications.id)",
         params![member_id, group_id],
     )?;
     Ok(())

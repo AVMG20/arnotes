@@ -1,23 +1,26 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch, type Component } from 'vue'
-import { ChevronsUpDown, Hash, NotebookText, Pin, Search, Trash2, Users } from '@lucide/vue'
+import { ChevronsUpDown, FolderKanban, Hash, NotebookText, Pin, Search, Trash2, Users } from '@lucide/vue'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import ProjectIcon from '@/components/ProjectIcon.vue'
 import { parseQuery, tagColor } from '@/lib/tags'
-import type { NoteSummary } from '@/lib/types'
+import type { NoteSummary, Project } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import type { NotesScope } from '@/stores/notes'
+import { data } from '@/stores/workspace'
 
 /**
- * One dropdown for everything that used to be a sidebar: views (All / Shared / Pinned / Trash)
- * and every tag with its count. Picking a tag makes it the query's only `#tag` token, so the
- * search box stays the single source of truth for tag filters.
+ * One dropdown for everything that used to be a sidebar: views (All / Shared / Pinned / Trash),
+ * projects (notes shared with that project) and every tag with its count. Picking a tag makes it
+ * the query's only `#tag` token, so the search box stays the single source of truth for tag filters.
  */
 const props = defineProps<{ notes: NoteSummary[]; trash: boolean; trashCount?: number }>()
 const scope = defineModel<NotesScope>('scope', { required: true })
 const query = defineModel<string>('query', { required: true })
 const emit = defineEmits<{ trash: []; leaveTrash: [] }>()
 
-interface Entry { key: string; label: string; icon: Component; color?: string; count?: number; select: () => void }
+/** `label` shows on the trigger, `name` in the list (and is what the search matches). */
+interface Entry { key: string; label: string; name: string; icon: Component; project?: Project; color?: string; count?: number; select: () => void }
 
 const parsed = computed(() => parseQuery(query.value))
 const activeTag = computed(() => (parsed.value.tags.length === 1 ? parsed.value.tags[0] : null))
@@ -42,20 +45,30 @@ function pickTag(tag: string) {
   if (props.trash) emit('leaveTrash')
 }
 
+const view = (key: NotesScope | 'trash', label: string, icon: Component, count: number | undefined, select: () => void): Entry =>
+  ({ key, label, name: label, icon, count, select })
 const views = computed<Entry[]>(() => [
-  { key: 'all', label: 'All notes', icon: NotebookText, count: props.notes.length, select: () => pickView('all') },
-  { key: 'shared', label: 'Shared', icon: Users, count: props.notes.filter(n => n.visibility !== 'private').length, select: () => pickView('shared') },
-  { key: 'pinned', label: 'Pinned', icon: Pin, count: props.notes.filter(n => n.pinned).length, select: () => pickView('pinned') },
-  { key: 'trash', label: 'Trash', icon: Trash2, count: props.trashCount, select: () => emit('trash') },
+  view('all', 'All notes', NotebookText, props.notes.length, () => pickView('all')),
+  view('shared', 'Shared', Users, props.notes.filter(n => n.visibility !== 'private').length, () => pickView('shared')),
+  view('pinned', 'Pinned', Pin, props.notes.filter(n => n.pinned).length, () => pickView('pinned')),
+  view('trash', 'Trash', Trash2, props.trashCount, () => emit('trash')),
 ])
-const tags = computed<Entry[]>(() => tagCounts.value.map(([tag, count]) => ({
-  key: `#${tag}`, label: `#${tag}`, icon: Hash, color: tagColor(tag), count, select: () => pickTag(tag),
-})))
+// Every project I can see, the ones with notes first (by count), then in sidebar order.
+const projects = computed<Entry[]>(() => {
+  const counts = new Map<number, number>()
+  for (const n of props.notes) if (n.visibility === 'project' && n.project_id != null) counts.set(n.project_id, (counts.get(n.project_id) ?? 0) + 1)
+  return data.value.projects
+    .map((p, i) => ({ p, i, count: counts.get(p.id) ?? 0 }))
+    .sort((a, b) => b.count - a.count || a.i - b.i)
+    .map(({ p, count }) => ({ key: `project:${p.id}`, label: p.name, name: p.name, icon: FolderKanban, project: p, count, select: () => pickView(`project:${p.id}`) }))
+})
+const tagEntry = (tag: string, count: number): Entry => ({ key: `#${tag}`, label: `#${tag}`, name: tag, icon: Hash, color: tagColor(tag), count, select: () => pickTag(tag) })
+const tags = computed<Entry[]>(() => tagCounts.value.map(([tag, count]) => tagEntry(tag, count)))
 
 const current = computed(() => {
   if (props.trash) return views.value[3]
-  if (activeTag.value) return tags.value.find(t => t.key === `#${activeTag.value}`) ?? { key: `#${activeTag.value}`, label: `#${activeTag.value}`, icon: Hash, color: tagColor(activeTag.value), count: 0, select: () => {} }
-  return views.value.find(v => v.key === scope.value) ?? views.value[0]
+  if (activeTag.value) return tags.value.find(t => t.key === `#${activeTag.value}`) ?? tagEntry(activeTag.value, 0)
+  return [...views.value, ...projects.value].find(v => v.key === scope.value) ?? views.value[0]
 })
 
 // ---------- popover + filter + keyboard ----------
@@ -64,9 +77,13 @@ const filter = ref('')
 const index = ref(0)
 const input = ref<HTMLInputElement>()
 const needle = computed(() => filter.value.trim().toLowerCase().replace(/^#/, ''))
-const shownViews = computed(() => views.value.filter(v => !needle.value || v.label.toLowerCase().includes(needle.value)))
-const shownTags = computed(() => tags.value.filter(t => !needle.value || t.label.slice(1).includes(needle.value)))
-const flat = computed(() => [...shownViews.value, ...shownTags.value])
+const matches = (e: Entry) => !needle.value || e.name.toLowerCase().includes(needle.value)
+const sections = computed(() => [
+  { label: 'Views', entries: views.value.filter(matches) },
+  { label: 'Projects', entries: projects.value.filter(matches) },
+  { label: 'Tags', entries: tags.value.filter(matches) },
+].filter(s => s.entries.length))
+const flat = computed(() => sections.value.flatMap(s => s.entries))
 watch(open, v => { if (v) { filter.value = ''; index.value = Math.max(0, flat.value.findIndex(e => e.key === current.value.key)); nextTick(() => input.value?.focus()) } })
 watch(filter, () => { index.value = 0 })
 
@@ -89,9 +106,10 @@ const isActive = (entry: Entry) => flat.value[index.value]?.key === entry.key
 <template>
   <Popover v-model:open="open">
     <PopoverTrigger as-child>
-      <button class="flex h-9 w-full items-center gap-2 rounded-lg border bg-muted/40 px-2 text-left transition-colors hover:bg-accent" aria-label="Choose view or tag">
+      <button class="flex h-9 w-full items-center gap-2 rounded-lg border bg-muted/40 px-2 text-left transition-colors hover:bg-accent" aria-label="Choose view, project or tag">
         <span class="grid size-6 shrink-0 place-items-center rounded-md bg-background/60" :style="current.color ? { color: current.color } : undefined">
-          <component :is="current.icon" class="size-3.5" />
+          <ProjectIcon v-if="current.project" :project="current.project" :size="14" />
+          <component :is="current.icon" v-else class="size-3.5" />
         </span>
         <span class="min-w-0 flex-1 truncate text-[13px] font-medium">{{ current.label }}</span>
         <span v-if="current.count" class="text-[11px] tabular-nums text-faint">{{ current.count }}</span>
@@ -101,29 +119,20 @@ const isActive = (entry: Entry) => flat.value[index.value]?.key === entry.key
     <PopoverContent align="start" class="w-(--reka-popover-trigger-width) min-w-64 p-0">
       <label class="flex h-9 items-center gap-2 border-b px-2.5">
         <Search class="size-3.5 text-faint" />
-        <input ref="input" v-model="filter" placeholder="Search views or tags…" aria-label="Search views or tags" spellcheck="false"
+        <input ref="input" v-model="filter" placeholder="Search views, projects or tags…" aria-label="Search views, projects or tags" spellcheck="false"
           class="min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-faint" @keydown="onKeydown" />
       </label>
-      <div class="max-h-80 overflow-y-auto p-1" role="listbox" aria-label="Views and tags">
-        <template v-if="shownViews.length">
-          <div class="section-label px-2 pt-1.5 pb-1">Views</div>
-          <button v-for="v in shownViews" :key="v.key" role="option" :aria-selected="current.key === v.key" :data-notes-view-active="isActive(v) || undefined"
-            :class="cn('menu-item w-full', isActive(v) && 'bg-accent text-foreground', current.key === v.key && 'font-medium')"
-            @mouseenter="index = flat.indexOf(v)" @click="choose(v)">
-            <component :is="v.icon" class="size-3.5 text-muted-foreground" />
-            <span class="flex-1 truncate text-left">{{ v.label }}</span>
-            <span v-if="v.count" class="text-[11px] tabular-nums text-faint">{{ v.count }}</span>
-          </button>
-        </template>
-        <div v-if="shownViews.length && shownTags.length" class="my-1 border-t" />
-        <template v-if="shownTags.length">
-          <div class="section-label px-2 pt-1.5 pb-1">Tags</div>
-          <button v-for="t in shownTags" :key="t.key" role="option" :aria-selected="current.key === t.key" :data-notes-view-active="isActive(t) || undefined"
-            :class="cn('menu-item w-full', isActive(t) && 'bg-accent text-foreground', current.key === t.key && 'font-medium')"
-            @mouseenter="index = flat.indexOf(t)" @click="choose(t)">
-            <Hash class="size-3.5" :style="{ color: t.color }" />
-            <span class="flex-1 truncate text-left">{{ t.label.slice(1) }}</span>
-            <span class="text-[11px] tabular-nums text-faint">{{ t.count }}</span>
+      <div class="max-h-80 overflow-y-auto p-1" role="listbox" aria-label="Views, projects and tags">
+        <template v-for="(section, si) in sections" :key="section.label">
+          <div v-if="si" class="my-1 border-t" />
+          <div class="section-label px-2 pt-1.5 pb-1">{{ section.label }}</div>
+          <button v-for="e in section.entries" :key="e.key" role="option" :aria-selected="current.key === e.key" :data-notes-view-active="isActive(e) || undefined"
+            :class="cn('menu-item w-full', isActive(e) && 'bg-accent text-foreground', current.key === e.key && 'font-medium')"
+            @mouseenter="index = flat.indexOf(e)" @click="choose(e)">
+            <ProjectIcon v-if="e.project" :project="e.project" :size="14" />
+            <component :is="e.icon" v-else :class="cn('size-3.5', !e.color && 'text-muted-foreground')" :style="e.color ? { color: e.color } : undefined" />
+            <span class="flex-1 truncate text-left">{{ e.name }}</span>
+            <span v-if="e.count" class="text-[11px] tabular-nums text-faint">{{ e.count }}</span>
           </button>
         </template>
         <p v-if="!flat.length" class="px-2 py-3 text-center text-xs text-faint">Nothing matches</p>

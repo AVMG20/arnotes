@@ -20,7 +20,8 @@ interface AiSettings {
   default_improve_prompt: string
   source: 'workspace' | 'env' | 'none'
 }
-interface ModelInfo { id: string; name: string; context_length: number | null }
+/** Prices: USD per 1M input (prompt) / output (completion) tokens; null = unknown or variable. */
+interface ModelInfo { id: string; name: string; context_length: number | null; input_price: number | null; output_price: number | null }
 
 const settings = ref<AiSettings | null>(null)
 const loadError = ref('')
@@ -133,9 +134,9 @@ const MODEL_ID = /^[a-z0-9._-]+\/[A-Za-z0-9._:-]+$/
 /** Rows: "Default", the matches, and a typed id that isn't in the list. */
 const rows = computed(() => {
   const q = query.value.trim()
-  const out: { id: string | null; name: string; context?: number | null; custom?: boolean }[] = []
+  const out: { id: string | null; name: string; context?: number | null; price?: string; custom?: boolean }[] = []
   if (!q) out.push({ id: null, name: `Default (${settings.value?.default_model ?? 'openai/gpt-4o-mini'})` })
-  for (const m of models.value) out.push({ id: m.id, name: m.name, context: m.context_length })
+  for (const m of models.value) out.push({ id: m.id, name: m.name, context: m.context_length, price: priceLabel(m) })
   if (q && MODEL_ID.test(q) && !models.value.some(m => m.id === q)) out.push({ id: q, name: `Use “${q}”`, custom: true })
   return out
 })
@@ -155,6 +156,14 @@ function onSearchKey(e: KeyboardEvent) {
     const row = rows.value[Math.min(active.value, n - 1)]
     if (row) pick(row.id)
   }
+}
+const usd = (n: number) => `$${n < 0.1 ? +n.toPrecision(2) : +n.toFixed(2)}`
+/** "$0.15 in · $0.60 out" (per 1M tokens), "Free", or '' when OpenRouter gives no fixed price. */
+function priceLabel(m: ModelInfo) {
+  const { input_price: i, output_price: o } = m
+  if (i == null && o == null) return ''
+  if (i === 0 && o === 0) return 'Free'
+  return [i != null && `${usd(i)} in`, o != null && `${usd(o)} out`].filter(Boolean).join(' · ')
 }
 function contextLabel(n: number | null | undefined) {
   if (!n) return ''
@@ -226,10 +235,14 @@ function contextLabel(n: number | null | undefined) {
                       <span class="block truncate text-[13px] text-foreground">{{ row.name }}</span>
                       <span v-if="row.id && !row.custom" class="block truncate font-mono text-[11px] text-faint">{{ row.id }}</span>
                     </span>
-                    <span v-if="row.context" class="shrink-0 text-[11px] text-faint tabular-nums">{{ contextLabel(row.context) }}</span>
+                    <span v-if="row.price || row.context" class="shrink-0 text-right text-[11px] text-faint tabular-nums">
+                      <span v-if="row.price" class="block text-muted-foreground" title="USD per 1M tokens (input · output)">{{ row.price }}</span>
+                      <span v-if="row.context" class="block">{{ contextLabel(row.context) }}</span>
+                    </span>
                   </button>
                   <p v-if="!modelsLoading && !modelsError && !models.length && query.trim()" class="px-2 py-3 text-center text-xs text-faint">No models match “{{ query.trim() }}”</p>
                 </div>
+                <p v-if="models.length" class="border-t px-3 py-1.5 text-[11px] text-faint">Prices in USD per 1M tokens (input · output), from OpenRouter.</p>
               </PopoverContent>
             </Popover>
             <p v-if="settings.source === 'env' && !settings.has_key" class="mt-1 text-[11px] text-faint">The model applies once a workspace key is set; the server key uses its own model.</p>

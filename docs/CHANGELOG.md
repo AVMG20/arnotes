@@ -15,6 +15,19 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-09-30 — Due reminders per day (tomorrow → today → overdue), none the day I set the date
+- [inbox] `due_soon` reminders now follow the day: `source` = `tomorrow` (due tomorrow), `today` (due today), `overdue` (past due, open; only for dates up to 7 days back so old backlogs don't flood the inbox). One per task + due date + stage; a new stage replaces the task's earlier reminder (at most one per task, unread again). No reminder on the day the assignee set the due date themselves (setter = latest "set due date to …" event, else the creator of a task created with the date) — the next day's stage still arrives, so setting "tomorrow" gives "Due today" tomorrow and "Overdue" the day after if still open. Labels come from `source` (older rows: from the date). Test: `due_reminders_skip_the_day_i_set_the_date_and_follow_the_stages`. — `inbox.rs`, `stores/inbox.ts`
+
+### 2026-09-30 — AI model picker shows prices
+- [feature] `GET /workspace/ai/models` returns `input_price` / `output_price` (USD per 1M tokens, parsed from OpenRouter's per-token `pricing.prompt` / `pricing.completion`; negative = variable → `null`). The Workspace settings → AI model picker shows "$0.15 in · $0.60 out" (or "Free") above the context size, with a footer explaining the unit. — `ai_settings.rs`, `WorkspaceAiSettings.vue`
+
+### 2026-09-30 — Search: a leading number finds that task number
+- [search] A query starting with a number (`105`, `105 login`) is treated like a task key without the project prefix: every visible task numbered 105 (any project) is pinned to the top, like `ST-105` already was; the other words still have to match. Title/body mentions of 105 and prefix matches (`1050`) follow. Test: `leading_number_favours_that_task_number`. — `server/src/search/engine.rs`
+
+### 2026-09-30 — Notes: project sharing back + Projects filter
+- [ux] Visibility picker offers **Project** again (submenu of the projects I can edit, "everyone with access, incl. clients") next to Private and Workspace; picking the checked project again unshares the note (private) — reverses the "Private + Workspace only" simplification: project notes are the only way to share a note with Clients, and they give the Projects filter something to show. — `NoteVisibilityMenu.vue`
+- [ux] The notes view picker has a **Projects** section (every visible project, the ones with notes first, with counts); picking one shows the notes shared with that project (`NotesScope` `project:{id}`, remembered like the other views, falls back to All notes when the project is gone). New notes created in a project view are shared with that project when I can edit it, else private. — `NotesViewPicker.vue`, `NotesPage.vue`, `NotesList.vue`, `stores/notes.ts`
+
 ### 2026-09-30 — Security audit: access control
 - [security] Black-box audit against a demo instance (anonymous caller, a user with their own workspace, a workspace Member, a Client): no data leaked across workspaces or projects — tasks, projects, notes (private + workspace), comments, attachments, note attachments, search, export, trash, templates, groups/invites and admin endpoints all answered 401/403/404 as expected; Members and Clients could not escalate (role changes, workspace AI settings, Cycles toggle, rename, backup, project grants).
 - [security] Defence in depth: new `security::require_session` layer on `/api` rejects every request without a valid session (401) unless the route is public (`/auth/config|register|login|logout|me`, `/health`, `/ready`, `/ws` (checks on upgrade), `GET /invites/{token}`). Before, auth lived only in each handler, so anonymous requests with a malformed body got 422 from body parsing before the handler's check (no data exposed, but a future handler forgetting its check would have been open). Test: `anonymous_requests_are_rejected_everywhere`. — `security.rs`, `main.rs`, `integration_tests.rs`

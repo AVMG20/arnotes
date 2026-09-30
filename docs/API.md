@@ -65,7 +65,7 @@ interface Member {
 }
 type NotificationKind = 'assigned' | 'mentioned' | 'commented' | 'status_changed' | 'due_soon'
 interface Notification {
-  id: number; kind: NotificationKind; source: '' | 'comment' | 'description'   // where a mention happened
+  id: number; kind: NotificationKind; source: '' | 'comment' | 'description' | 'tomorrow' | 'today' | 'overdue'   // where a mention happened; due_soon: the stage
   task_id: number; project_id: number; actor_id: number | null; comment_id: number | null
   snippet: string            // plain text (mentions as "@Name"), ≤160 chars; status_changed: "To do → Done"; due_soon: due date
   created_at: string; read_at: string | null; archived_at: string | null
@@ -262,7 +262,7 @@ mentioned > assigned > status_changed > commented):
 - `commented` — comment on a task you **watch** (watchers.rs: creator, assignee, commenters, mentioned people and explicit followers are subscribed; creator/assignee count unless they unsubscribed), or a reply to your comment (always).
 - `status_changed` — status change of a task you watch (same rule).
 - Editing a comment notifies only mentions added by the edit.
-- `due_soon` — generated lazily on inbox reads for your open tasks due today/tomorrow (once per due date).
+- `due_soon` — generated lazily on inbox reads for your open tasks, one per day stage in `source`: `tomorrow`, `today`, `overdue` (due up to 7 days ago). A new stage replaces the task's earlier reminder. None on the day you set the due date yourself (the next day's stage still comes).
 `commented`/`status_changed` collapse into your existing unread, unarchived one for the same task.
 Deleting a comment deletes its notifications; deleting a task cascades.
 Reads re-check access against the task's *current* project (losing access hides notifications).
@@ -551,7 +551,7 @@ interface SearchResponse { hits: SearchHit[]; total: number; counts: Partial<Rec
 - **Matching**: lowercase + diacritics folding (`é`→`e`, `ß`→`ss`), split on non letters/digits. Every word must match
   (when no document matches all words, the documents matching the most words are returned). The last word also matches as a
   prefix; with `fuzzy=auto` (default) words of ≥ 4 chars allow 1 typo, ≥ 8 chars 2 typos (the last word also against term
-  prefixes: `plumbn` → `plumbing`). `fuzzy=off` = exact/prefix only. A query that is a task key (`WR-12`) puts that task first.
+  prefixes: `plumbn` → `plumbing`). `fuzzy=off` = exact/prefix only. A query that is a task key (`WR-12`) puts that task first; a query starting with a number (`105`, `105 login`) puts the tasks numbered 105 (any project, still matching the other words) first.
 - **Ranking**: fewer typos first, then BM25 with field boosts (title 3 · key 2.5 · tags 2 · body 1 · state/assignee/author
   0.5; comments ×0.8), a small recency boost, then `updated_at`.
 - **Filters**: `types` (default all), `project_id` (everything outside that project is dropped, incl. workspace/private
@@ -677,7 +677,7 @@ updated_at, updated_by)`. The key is write-only: it is stored as given (so it is
   removes the key, `model: null` / `""` = default, `improve_prompt: null` / `""` (or the default text) = default. Validation
   (`400`): key ≤ 200 printable ASCII characters without spaces, model id `^[a-z0-9._-]+/[A-Za-z0-9._:-]+$`, prompt ≤ 4000
   characters. Emits `{type: "ai_config_changed", group_id, actor_id}` to employees (clients refetch `/ai/config`).
-- `GET /workspace/ai/models?q=` → `[{id, name, context_length: number | null}]`: OpenRouter's public model list
+- `GET /workspace/ai/models?q=` → `[{id, name, context_length: number | null, input_price: number | null, output_price: number | null}]` (prices in USD per 1M prompt / completion tokens from OpenRouter's `pricing`; `null` = missing or variable, e.g. `openrouter/auto`): OpenRouter's public model list
   (`GET https://openrouter.ai/api/v1/models`, no key needed), cached in memory for 1 h, invalid ids dropped, sorted by
   name; every whitespace-separated term of `q` must match the id or name (case-insensitive); ≤ 100 results. `502` when
   OpenRouter can't be reached.

@@ -363,6 +363,63 @@ async fn mentions_notify_the_inbox() {
 }
 
 #[tokio::test]
+async fn due_reminders_skip_the_day_i_set_the_date_and_follow_the_stages() {
+    let t = &TestApp::new(241);
+    let (group, admin, admin_cookie, project) = t.workspace("duesoon").await;
+    let bob = t.member("Bob", "bob@duesoon.example", None);
+    t.join(group, bob, "Member");
+    t.grant(project, bob, "editor");
+    let bob_cookie = t.session(bob, Some(group));
+    let day = |offset: i64| -> String { t.exec(|db| db.query_row("SELECT date('now', ?1 || ' day')", [offset.to_string()], |r| r.get(0)).unwrap()) };
+    let patch = |cookie: &str, task: i64, body: serde_json::Value| (cookie.to_string(), format!("/api/tasks/{task}"), body);
+    let mut steps = Vec::new();
+    // Someone else sets tomorrow → "tomorrow" reminder right away.
+    let theirs = t.task(&admin_cookie, project, "Theirs").await["id"].as_i64().unwrap();
+    steps.push(patch(&admin_cookie, theirs, json!({"assignee_id": bob, "due_date": day(1)})));
+    // I set tomorrow myself → nothing today.
+    let mine = t.task(&admin_cookie, project, "Mine").await["id"].as_i64().unwrap();
+    steps.push(patch(&admin_cookie, mine, json!({"assignee_id": bob})));
+    steps.push(patch(&bob_cookie, mine, json!({"due_date": day(1)})));
+    // I set it myself yesterday, due today → "today".
+    let yesterday = t.task(&admin_cookie, project, "Yesterday").await["id"].as_i64().unwrap();
+    steps.push(patch(&admin_cookie, yesterday, json!({"assignee_id": bob})));
+    steps.push(patch(&bob_cookie, yesterday, json!({"due_date": day(0)})));
+    // Due two days ago, set by someone else → "overdue"; a month ago → too old, nothing.
+    let late = t.task(&admin_cookie, project, "Late").await["id"].as_i64().unwrap();
+    steps.push(patch(&admin_cookie, late, json!({"assignee_id": bob, "due_date": day(-2)})));
+    let ancient = t.task(&admin_cookie, project, "Ancient").await["id"].as_i64().unwrap();
+    steps.push(patch(&admin_cookie, ancient, json!({"assignee_id": bob, "due_date": day(-30)})));
+    for (cookie, path, body) in steps {
+        let res = t.call("PATCH", &path, Some(&cookie), Some(body)).await;
+        assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    }
+    t.exec(|db| db.execute("UPDATE task_updates SET created_at=datetime('now','-1 day') WHERE task_id=? AND content LIKE 'set due date to %'", [yesterday]).unwrap());
+    // Created by me with a date today and assigned to me → nothing today.
+    let created = t.call("POST", "/api/tasks", Some(&admin_cookie), Some(json!({"project_id": project, "title": "Created", "assignee_id": admin, "due_date": day(0)}))).await;
+    assert_eq!(created.status, StatusCode::OK, "{:?}", created.body);
+
+    let reminders = |cookie: &str| {
+        let cookie = cookie.to_string();
+        async move {
+            let body = t.call("GET", "/api/inbox", Some(&cookie), None).await.body;
+            let mut out: Vec<(i64, String)> = body["notifications"].as_array().unwrap().iter().filter(|n| n["kind"] == "due_soon")
+                .map(|n| (n["task_id"].as_i64().unwrap(), n["source"].as_str().unwrap().to_string())).collect();
+            out.sort();
+            out
+        }
+    };
+    let expected = |v: &[(i64, &str)]| { let mut v: Vec<_> = v.iter().map(|(id, s)| (*id, s.to_string())).collect(); v.sort(); v };
+    assert_eq!(reminders(&bob_cookie).await, expected(&[(theirs, "tomorrow"), (yesterday, "today"), (late, "overdue")]));
+    assert!(reminders(&admin_cookie).await.is_empty());
+
+    // The next day: my own date now reminds me, and "tomorrow" becomes "today" (replacing, not adding).
+    t.exec(|db| db.execute("UPDATE task_updates SET created_at=datetime(created_at,'-1 day') WHERE task_id IN (?1,?2)", [mine, theirs]).unwrap());
+    t.exec(|db| db.execute("UPDATE tasks SET due_date=date('now') WHERE id IN (?1,?2)", [mine, theirs]).unwrap());
+    assert_eq!(reminders(&bob_cookie).await, expected(&[(mine, "today"), (theirs, "today"), (yesterday, "today"), (late, "overdue")]));
+    assert_eq!(reminders(&bob_cookie).await.len(), 4, "no duplicates on the next read");
+}
+
+#[tokio::test]
 async fn admin_backup_writes_a_snapshot() {
     let t = &TestApp::new(11);
     let first = t.member("Owner", "owner@backup.example", None); // lowest id = instance admin

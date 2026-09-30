@@ -11,7 +11,7 @@ export interface Member {
 }
 export type NotificationKind = 'assigned' | 'mentioned' | 'commented' | 'status_changed' | 'due_soon'
 export interface InboxNotification {
-  id: number; kind: NotificationKind; source: '' | 'comment' | 'description'
+  id: number; kind: NotificationKind; source: '' | 'comment' | 'description' | 'tomorrow' | 'today' | 'overdue'
   task_id: number; project_id: number; actor_id: number | null; comment_id: number | null
   snippet: string; created_at: string; read_at: string | null; archived_at: string | null
   task: { id: number; project_id: number; seq: number; title: string; status: Status; priority: Priority; identifier: string; state_id?: number | null }

@@ -13,8 +13,10 @@ import { onServerEvent } from '@/stores/realtime'
  * Realtime `note` events patch the list and are re-published on `remoteNote` so the open editor
  * can decide whether to reload (it doesn't while I'm editing).
  */
-/** List view: all notes · shared (visible to others) · pinned. Trash is its own route. */
-export type NotesScope = 'all' | 'shared' | 'pinned'
+/** List view: all notes · shared (visible to others) · pinned · shared with one project. Trash is its own route. */
+export type NotesScope = 'all' | 'shared' | 'pinned' | `project:${number}`
+/** The project of a `project:{id}` scope, else null. */
+export const scopeProjectId = (scope: NotesScope) => (scope.startsWith('project:') ? Number(scope.slice(8)) : null)
 
 export const notes = shallowRef<NoteSummary[]>([])
 export const notesLoaded = ref(false)
@@ -22,7 +24,7 @@ export const notesLoading = ref(false)
 /** Search box (kept across navigation): `#tag` tokens + free text. */
 export const notesQuery = ref('')
 const storedScope = readPref('folio-notes-scope', 'all')
-export const notesScope = ref<NotesScope>(storedScope === 'shared' || storedScope === 'pinned' ? storedScope : 'all')
+export const notesScope = ref<NotesScope>(storedScope === 'shared' || storedScope === 'pinned' || /^project:\d+$/.test(storedScope) ? storedScope as NotesScope : 'all')
 watch(notesScope, v => writePref('folio-notes-scope', v))
 
 export const trash = shallowRef<NoteSummary[]>([])

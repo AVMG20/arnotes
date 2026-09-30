@@ -83,7 +83,9 @@ export function describe(n: Pick<InboxNotification, 'kind' | 'actor_id' | 'sourc
     case 'assigned': return `${who} assigned you`
     case 'commented': return `${who} commented`
     case 'status_changed': return `${who} changed the status`
-    case 'due_soon': return n.snippet && n.snippet <= new Date().toLocaleDateString('en-CA') ? 'Due today' : 'Due tomorrow'
+    // `source` = the reminder's stage (server inbox.rs); older reminders have none and use the date.
+    case 'due_soon': return n.source === 'overdue' ? 'Overdue' : n.source === 'today' ? 'Due today' : n.source === 'tomorrow' ? 'Due tomorrow'
+      : n.snippet && n.snippet <= new Date().toLocaleDateString('en-CA') ? 'Due today' : 'Due tomorrow'
   }
 }
 

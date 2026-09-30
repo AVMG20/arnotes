@@ -6,18 +6,18 @@ import NoteEditor from '@/components/notes/NoteEditor.vue'
 import NotesTrash from '@/components/notes/NotesTrash.vue'
 import { appendTagToContent, expandTagToken, matchesTagRequirements, matchesText, parseQuery } from '@/lib/tags'
 import type { NoteSearchHit, NoteSummary, NoteVisibility } from '@/lib/types'
-import { isEmployee, navigate, peekTaskId, route } from '@/stores/workspace'
+import { canEditProject, isEmployee, navigate, peekTaskId, project, route } from '@/stores/workspace'
 import {
   compareNotes, ensureNotes, knownTags, newNote, notes, notesLoaded, notesLoading, notesQuery, notesScope,
-  searchNotes, trash,
+  scopeProjectId, searchNotes, trash,
 } from '@/stores/notes'
 
 /*
- * Notes (knowledge base): list · editor. Views (All / Shared / Pinned / Trash) and tags live in one
- * dropdown above the list (NotesViewPicker). Routes `#/notes`, `#/notes/{id}`, `#/notes/trash`.
+ * Notes (knowledge base): list · editor. Views (All / Shared / Pinned / Trash), projects and tags live
+ * in one dropdown above the list (NotesViewPicker). Routes `#/notes`, `#/notes/{id}`, `#/notes/trash`.
  * The search box is the filter: `#tag` tokens (prefix-expanding, all must match) + free text
  * (client-side over title/excerpt/tags, merged with server search). Notes are private by default
- * and can be shared with the workspace. Narrow screens show one pane at a time (list ↔ editor).
+ * and can be shared with the workspace or with one project. Narrow screens show one pane at a time (list ↔ editor).
  * Keys: c new note · / search · ↑/↓ or j/k move through the list.
  */
 const noteId = computed(() => (route.value.name === 'notes' ? route.value.noteId ?? null : null))
@@ -34,9 +34,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 const parsed = computed(() => parseQuery(notesQuery.value))
 const requirements = computed(() => parsed.value.tags.map(t => expandTagToken(t, knownTags.value)))
 const matchedTags = computed(() => new Set(requirements.value.flat()))
+const scopeProject = computed(() => scopeProjectId(notesScope.value))
+// A remembered project that is gone (deleted, archived, other workspace) falls back to All notes.
+watch(scopeProject, id => { if (id != null && !project(id)) notesScope.value = 'all' }, { immediate: true })
 function inScope(n: NoteSummary) {
   if (notesScope.value === 'shared') return n.visibility !== 'private'
   if (notesScope.value === 'pinned') return n.pinned
+  if (scopeProject.value != null) return n.visibility === 'project' && n.project_id === scopeProject.value
   return true
 }
 const scoped = computed(() => notes.value.filter(inScope))
@@ -111,13 +115,15 @@ function afterDelete() {
 function backToList() { navigate({ name: 'notes', noteId: null }) }
 
 async function create() {
-  // New notes are private, except in the Shared view; exact #tags of the query are carried over.
+  // New notes are private, except in the Shared view (workspace) and a project view (that project, when
+  // I can edit it); exact #tags of the query are carried over.
   const tags = parsed.value.tags.filter(t => knownTags.value.includes(t))
   const content = tags.reduce((doc, tag) => appendTagToContent(doc, tag), '')
-  const visibility: NoteVisibility = notesScope.value === 'shared' && isEmployee.value ? 'workspace' : 'private'
+  const projectId = scopeProject.value != null && canEditProject(scopeProject.value) ? scopeProject.value : null
+  const visibility: NoteVisibility = projectId != null ? 'project' : notesScope.value === 'shared' && isEmployee.value ? 'workspace' : 'private'
   notesQuery.value = tags.length ? `${tags.map(t => `#${t}`).join(' ')} ` : ''
-  if (notesScope.value === 'pinned') notesScope.value = 'all'
-  await newNote({ content: tags.length ? content : undefined, visibility, project_id: null })
+  if (notesScope.value === 'pinned' || (scopeProject.value != null && projectId == null)) notesScope.value = 'all'
+  await newNote({ content: tags.length ? content : undefined, visibility, project_id: projectId })
 }
 
 function showTrash() { navigate({ name: 'notes', trash: true }) }

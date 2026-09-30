@@ -176,16 +176,29 @@ pub async fn put_settings(State(state): State<AppState>, headers: HeaderMap, Jso
 // Model list
 // ---------------------------------------------------------------------------------------------
 
+/// `input_price` / `output_price`: USD per 1M prompt / completion tokens (None = unknown or variable).
 #[derive(Serialize, Clone, Debug, PartialEq)]
-pub struct ModelInfo { pub id: String, pub name: String, pub context_length: Option<u64> }
+pub struct ModelInfo { pub id: String, pub name: String, pub context_length: Option<u64>, pub input_price: Option<f64>, pub output_price: Option<f64> }
 
-/// OpenRouter's `{data: [{id, name, context_length, …}]}` → valid ids, sorted by name.
+/// OpenRouter's per-token USD price (`"0.00000015"`, sometimes a number; `-1` = variable, e.g.
+/// `openrouter/auto`) → USD per 1M tokens, rounded to hide float noise.
+fn per_million(v: Option<&Value>) -> Option<f64> {
+    let v = v?;
+    let per_token = v.as_str().and_then(|s| s.trim().parse::<f64>().ok()).or_else(|| v.as_f64())?;
+    (per_token.is_finite() && per_token >= 0.0).then(|| (per_token * 1e6 * 1e4).round() / 1e4)
+}
+
+/// OpenRouter's `{data: [{id, name, context_length, pricing: {prompt, completion}, …}]}` → valid ids, sorted by name.
 pub fn parse_models(body: &Value) -> Vec<ModelInfo> {
     let mut out: Vec<ModelInfo> = body.get("data").and_then(Value::as_array).into_iter().flatten().filter_map(|m| {
         let id = m.get("id")?.as_str()?.trim();
         if !valid_model(id) { return None; }
         let name = m.get("name").and_then(Value::as_str).map(|n| n.trim().chars().take(120).collect::<String>()).filter(|n| !n.is_empty()).unwrap_or_else(|| id.to_string());
-        Some(ModelInfo { id: id.to_string(), name, context_length: m.get("context_length").and_then(Value::as_u64) })
+        let pricing = m.get("pricing");
+        Some(ModelInfo {
+            id: id.to_string(), name, context_length: m.get("context_length").and_then(Value::as_u64),
+            input_price: per_million(pricing.and_then(|p| p.get("prompt"))), output_price: per_million(pricing.and_then(|p| p.get("completion"))),
+        })
     }).collect();
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
     out.dedup_by(|a, b| a.id == b.id);
@@ -226,7 +239,7 @@ async fn fetch_models(state: &AppState) -> Result<Arc<Vec<ModelInfo>>, ApiError>
 #[derive(Deserialize)]
 pub struct ModelsQuery { #[serde(default)] q: Option<String> }
 
-/// `GET /workspace/ai/models?q=` (Admins) → `[{id, name, context_length}]` (≤ 100, sorted by name).
+/// `GET /workspace/ai/models?q=` (Admins) → `[{id, name, context_length, input_price, output_price}]` (≤ 100, sorted by name).
 pub async fn models(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<ModelsQuery>) -> ApiResult<Vec<ModelInfo>> {
     require_admin(&state, &headers).await?;
     let q: String = query.q.unwrap_or_default().chars().take(100).collect();
@@ -241,10 +254,10 @@ mod tests {
     #[test]
     fn parses_filters_and_sorts_models() {
         let body = json!({"data": [
-            {"id": "openai/gpt-4o-mini", "name": "OpenAI: GPT-4o-mini", "context_length": 128000},
-            {"id": "anthropic/claude-3.5-sonnet:beta", "name": "Anthropic: Claude 3.5 Sonnet (self-moderated)", "context_length": 200000},
+            {"id": "openai/gpt-4o-mini", "name": "OpenAI: GPT-4o-mini", "context_length": 128000, "pricing": {"prompt": "0.00000015", "completion": "0.0000006"}},
+            {"id": "anthropic/claude-3.5-sonnet:beta", "name": "Anthropic: Claude 3.5 Sonnet (self-moderated)", "context_length": 200000, "pricing": {"prompt": 0.000003, "completion": "-1"}},
             {"id": "not a model", "name": "Broken"},
-            {"id": "meta-llama/llama-3.1-8b-instruct:free", "context_length": "x"},
+            {"id": "meta-llama/llama-3.1-8b-instruct:free", "context_length": "x", "pricing": {"prompt": "0", "completion": "junk"}},
             {"name": "no id"},
             {"id": "openai/gpt-4o-mini", "name": "OpenAI: GPT-4o-mini"},
         ]});
@@ -252,6 +265,9 @@ mod tests {
         assert_eq!(list.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["anthropic/claude-3.5-sonnet:beta", "meta-llama/llama-3.1-8b-instruct:free", "openai/gpt-4o-mini"]);
         assert_eq!(list[1].name, "meta-llama/llama-3.1-8b-instruct:free", "name falls back to the id");
         assert_eq!(list[1].context_length, None);
+        assert_eq!((list[2].input_price, list[2].output_price), (Some(0.15), Some(0.6)), "per token → per 1M tokens");
+        assert_eq!((list[0].input_price, list[0].output_price), (Some(3.0), None), "numbers accepted, -1 = variable");
+        assert_eq!((list[1].input_price, list[1].output_price), (Some(0.0), None), "free, unparsable");
         assert_eq!(filter_models(&list, "GPT mini").len(), 1);
         assert_eq!(filter_models(&list, "anthropic sonnet")[0].context_length, Some(200000));
         assert_eq!(filter_models(&list, "").len(), 3);
