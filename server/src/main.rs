@@ -32,6 +32,7 @@ mod ops;
 mod pool;
 mod profile;
 mod realtime;
+mod search;
 mod security;
 mod states;
 mod tasks;
@@ -58,6 +59,8 @@ struct AppState {
     demo_enabled: bool,
     /// AI proxy config (ai.rs), from `FOLIO_AI_*` at startup; tests may swap it.
     ai: ai::AiConfig,
+    /// In-memory search index (search/mod.rs), kept in sync through the `search_changes` log.
+    search: search::Search,
 }
 
 impl AppState {
@@ -667,6 +670,7 @@ fn open_state_with(db_path: &str, demo: bool) -> Result<AppState, Box<dyn std::e
     notes::init_schema(&conn)?; // before the attachment sweep: it knows note attachment files too
     cycles::init_schema(&conn)?; // cycles + estimates (tasks.cycle_id/estimate, projects.estimate_scale)
     templates::init_schema(&conn)?; // task templates (transfer.rs)
+    search::init_schema(&conn)?; // search change-log triggers (last: they reference the columns above)
     attachments::startup_sweep(&conn);
     tracing::info!(dir = %upload_dir.display(), "attachments directory");
     let _ = dummy_password_hash();
@@ -679,7 +683,8 @@ fn open_state_with(db_path: &str, demo: bool) -> Result<AppState, Box<dyn std::e
     let (events, _) = broadcast::channel(1024);
     let readers = env::var("FOLIO_DB_READERS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(8);
     let db = pool::Database::new(conn, db_path, readers)?;
-    Ok(AppState { db, events, demo_enabled: demo, ai: ai::AiConfig::from_env() })
+    let search = search::Search::start(&db);
+    Ok(AppState { db, events, demo_enabled: demo, ai: ai::AiConfig::from_env(), search })
 }
 
 /// Deletes the SQLite file (+ `-wal`/`-shm` sidecars) and empties the uploads directory, so a demo
@@ -770,6 +775,7 @@ fn build_app(state: AppState) -> Router {
         .route("/notes", get(notes::list).post(notes::create))
         .route("/notes/tags", get(notes::tags))
         .route("/notes/search", get(notes::search))
+        .route("/search", get(search::search))
         .route("/notes/trash", get(notes::trash))
         .route("/notes/{id}", get(notes::get).patch(notes::patch).delete(notes::soft_delete))
         .route("/notes/{id}/restore", post(notes::restore))

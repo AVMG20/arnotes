@@ -47,7 +47,7 @@ function inScope(n: NoteSummary) {
 }
 const scoped = computed(() => notes.value.filter(inScope))
 
-// Server full-text search (content beyond the excerpt), merged with local matches.
+// Server search (global engine: content beyond the excerpt, typo tolerant), merged with local matches.
 const serverHits = shallowRef(new Map<number, NoteSearchHit>())
 const searching = ref(false)
 let searchTimer: ReturnType<typeof setTimeout> | undefined
@@ -55,7 +55,7 @@ let searchSeq = 0
 watch(() => parsed.value.text.trim(), text => {
   clearTimeout(searchTimer)
   const seq = ++searchSeq
-  if (text.length < 3) { serverHits.value = new Map(); searching.value = false; return }
+  if (text.length < 2) { serverHits.value = new Map(); searching.value = false; return }
   searching.value = true
   searchTimer = setTimeout(async () => {
     try {
@@ -63,12 +63,12 @@ watch(() => parsed.value.text.trim(), text => {
       if (seq === searchSeq) serverHits.value = new Map(hits.map(h => [h.id, h]))
     } catch { if (seq === searchSeq) serverHits.value = new Map() } // local matching still works
     finally { if (seq === searchSeq) searching.value = false }
-  }, 200)
+  }, 150)
 })
 
 const rows = computed<NoteRow[]>(() => {
   const text = parsed.value.text.trim()
-  const hits = text.length >= 3 ? serverHits.value : new Map<number, NoteSearchHit>()
+  const hits = text.length >= 2 ? serverHits.value : new Map<number, NoteSearchHit>()
   const out: NoteRow[] = []
   for (const note of scoped.value) {
     if (pinnedOnly.value && !note.pinned) continue
@@ -77,7 +77,9 @@ const rows = computed<NoteRow[]>(() => {
     if (!hit && !matchesText(`${note.title} ${note.excerpt} ${note.tags.map(t => `#${t}`).join(' ')}`, text)) continue
     out.push({ note, snippet: hit?.snippet || undefined })
   }
-  return out.sort((a, b) => compareNotes(a.note, b.note))
+  // While searching, the server's ranking (relevance, typos) leads; local-only matches follow.
+  const rank = new Map([...hits.keys()].map((id, i) => [id, i]))
+  return out.sort((a, b) => ((rank.get(a.note.id) ?? Infinity) - (rank.get(b.note.id) ?? Infinity)) || compareNotes(a.note, b.note))
 })
 
 // ---------- navigation ----------

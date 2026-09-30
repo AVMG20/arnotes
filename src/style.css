@@ -230,3 +230,7 @@
 /* Property strips on rows/cards/cells: borderless chips until hovered (less visual noise). */
 .props-quiet .chip:not(:hover) { border-color: transparent; }
 .props-quiet .chip { padding-inline: 5px; }
+
+/* Global search (CommandPalette.vue): highlighted matches + "jump to comment" flash. */
+.search-mark { border-radius: 2px; background: color-mix(in oklab, var(--primary) 26%, transparent); color: var(--foreground); }
+.search-flash { border-radius: 8px; box-shadow: 0 0 0 2px color-mix(in oklab, var(--primary) 55%, transparent); transition: box-shadow .3s; }

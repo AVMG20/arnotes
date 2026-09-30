@@ -15,6 +15,65 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-09-30 — Global search engine
+- [backend] **`server/src/search/`**: a small Meilisearch/MiniSearch-style engine in plain Rust (no new crates). `text.rs`
+  (tokenizer with lowercase + Latin diacritics folding and byte offsets, TipTap JSON → plain text, bounded Levenshtein),
+  `engine.rs` (inverted index `BTreeMap<term, {doc → tf per field}>`, per-field BM25 with boosts title 3 · key 2.5 · tags 2 ·
+  body 1 · meta 0.5, comments ×0.8, prefix expansion of the last word (≤ 64 terms, shortest first), fuzzy expansion by a
+  vocabulary scan with length pruning (1 typo ≥ 4 chars, 2 ≥ 8; last word also against term prefixes), ranking = typos ↑,
+  score ↓ (small recency boost), `updated_at` ↓; all words required, falling back to the best partial matches when nothing
+  matches every word; task key lookup `WR-12`; highlights as `{text, match}` segments + a ~160-char snippet around the
+  densest cluster of matches), `mod.rs` (service, loaders, API). `GET /api/search` (API.md → "Search"), 60 burst / 10 per s
+  per member.
+- [decision] **Engine: hand-rolled, not tantivy.** Measured tantivy 0.26 in a scratch crate: +126 crates (incl. the
+  `zstd-sys` C build) and ~120 CPU-seconds of release compile, i.e. roughly a minute or more extra per Docker build on a
+  2-core Coolify box, for a corpus (one team's tasks/comments/notes) that fits in a few MB of RAM. Hand-rolling also gives
+  exactly the semantics we want (prefix + typo on the last word, exact before fuzzy, highlights of fuzzy/prefix hits, cheap
+  per-query auth filtering), which tantivy's query parser and snippet generator don't do together. Revisit if a workspace
+  ever grows past ~1M documents.
+- [decision] **Index sync via a change log, not handler hooks.** `search::init_schema` (runs last in `open_state_with`)
+  creates `search_changes(seq, kind, ref_id, at)` + `search_v1_*` triggers on tasks (content columns, `deleted_at`,
+  `project_id`), `task_labels`, comments, notes, projects (name/description; identifier → reindex its tasks' keys), labels
+  (rename), members (rename) and `project_states` (rename). So every write path (trash/restore/purge, move/duplicate/import
+  in transfer.rs, FK cascades, future endpoints) is indexed without touching its handler; main.rs only gained the module, an
+  `AppState::search` field, one `init_schema` line and the route. A `search-indexer` thread applies new rows every 200 ms and
+  rebuilds from one read snapshot at startup and hourly; **each query first catches up** on its own reader, so a search right
+  after a write always sees it. Applied rows are trimmed after 10 minutes (a second process during a rolling deploy may still
+  need them). The thread holds only `Weak` refs and exits with the state (tests). Triggers are versioned `_v1`: to change a
+  definition, add a new name and `DROP TRIGGER` the old one.
+- [security] Authorization is evaluated per query, never stored as a verdict in the index: docs carry group / project /
+  note visibility + author; each query reloads `access::accessible_project_ids` (archived projects excluded, Client clamp)
+  and the archived project ids, then applies the notes.rs visibility rules (project notes of archived projects are hidden for
+  their author too). Comments inherit their parent task's visibility through the index (a trashed task hides its comments, a
+  moved task moves them, no comment reindex needed). Trashed tasks/notes are not indexed; `task_private_descriptions` is
+  never read.
+- [frontend] **Command palette rewritten** (`shell/CommandPalette.vue`, no longer the shadcn `Command` client filter):
+  server search with 120 ms debounce + `AbortController` for stale requests, results grouped (Tasks / Notes / Comments /
+  Projects, groups ordered by their best hit) with `<mark>` highlights (`.search-mark`) and snippets, status icon + key for
+  tasks, author for comments, tag chips for notes, "Show more". Filter row: scope chips All · Tasks · Notes · Comments with
+  live counts, a Project picker chip and an **Exact** toggle (fuzzy off, persisted `folio-search-exact`). `#tag` + space (or
+  Tab / Enter on the autocomplete from `GET /notes/tags`) becomes a removable chip; Backspace on an empty input removes the
+  last chip. Empty input: recent tasks, actions (create task / note / project, theme), Go to and projects. ↑/↓ (Ctrl+N/P),
+  Enter. Opening a comment hit opens its task and scrolls to + flashes the comment (`data-comment-id` on `TaskComment`,
+  `.search-flash`). Mobile: full-width dialog, scrollable chip row, footer hidden. Helpers + Vitest in `src/lib/search.ts` /
+  `search.test.ts`.
+- [frontend] Notes page free-text search goes through the engine (`stores/notes.ts` `searchNotes` →
+  `/api/search?types=note`, mapped to the old `NoteSearchHit` shape; from 2 chars, 150 ms), so typos match and the list
+  follows the server ranking while searching (local-only matches after). `NotesCommandGroup.vue` is no longer used by the
+  palette (left in place for the notes worktree; delete when convenient). `GET /api/notes/search` (FTS5) is unchanged.
+- [test] Unit: tokenizer/folding/offsets, TipTap plain text, Levenshtein, ranking (title > body, exact > fuzzy), prefix,
+  fuzzy on/off, key lookup, upsert/remove, partial-match fallback, counts, segments/snippets, tag prefix matching.
+  Integration (`search/integration_tests.rs`, included from integration_tests.rs with one `#[path]` line): Admin / Member /
+  Client visibility incl. private, workspace and project notes and another workspace; trash + restore (task and its
+  comments); archive + restore project; project filter; trashed note; private description not indexed; 401; ranking,
+  highlights, fuzzy, prefix, key and project hits; incremental updates (rename, comment create/edit/delete, assignee + member
+  rename, note content, tags with prefix expansion, tags-only browse) and the indexer thread applying a raw SQL update alone.
+- [verified] Browser (demo, own backend :3012 + Vite :5183): `desgn hom` → WEB-4 highlighted; `#ren` Tab → chip, then
+  `leakng` finds the note with highlight; a comment hit opens WEB-4's panel; Notes page `showr` → fuzzy hit. As
+  client@folio.team the API only returns WEB/BRD items and no workspace notes. No console errors.
+- [not done] Attachment names/contents and custom field values are not indexed; no synonyms/stemming; the empty palette's
+  "Recent" is recently updated tasks, not a per-user history.
+
 ### 2026-09-30 — Move/duplicate, templates, import/export
 - [backend] New `server/src/transfer.rs` + `templates.rs` (mounted with one `.merge(transfer::routes())` in `main.rs`; `templates::init_schema` runs after `views::init_schema`). All handlers use `state.read/write_tx`. API contract: `docs/API.md` → "Move, duplicate, templates, import / export".
 - [backend] **Move** already existed as `PATCH /tasks/{id} {project_id}`; it now (a) carries custom-field values to the destination by property name + kind (select options by label, person needs access) instead of dropping them all, and (b) **moves the sub-tasks along** (previously they stayed behind with a parent in another project — invalid per "parent shares the project"). State stays mapped by category; labels are workspace-wide so nothing to drop; attachments hang off the task and stay. Two small hooks in `patch_task` (`remap_task_fields`, `move_descendants`); `tasks.rs` also exports `MAX_TITLE/MAX_DESCRIPTION/validate_date/get_field/validate_field_value` as `pub`.

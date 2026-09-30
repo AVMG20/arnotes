@@ -1,6 +1,7 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { ApiError, del, get, patch, post } from '@/lib/api'
+import { runSearch, segmentsToMarked } from '@/lib/search'
 import type { Note, NotePatch, NoteSearchHit, NoteSummary, NoteUpload, NoteVisibility } from '@/lib/types'
 import { connected, data, me, navigate, offerUndo, role, route } from '@/stores/workspace'
 import { onServerEvent } from '@/stores/realtime'
@@ -164,9 +165,14 @@ export async function purgeNote(id: number) {
 }
 
 // ---------- search ----------
-/** Server full-text search (FTS5, prefix per word, ≤50 hits). */
-export async function searchNotes(q: string) {
-  return get<NoteSearchHit[]>(`/notes/search?q=${encodeURIComponent(q)}`)
+/**
+ * Server search over notes through the global engine (`/api/search`: typo tolerant, prefix on the
+ * last word, ranked), mapped to the `NoteSearchHit` shape (snippet marks: \u0001…\u0002). Hits
+ * come back best first.
+ */
+export async function searchNotes(q: string): Promise<NoteSearchHit[]> {
+  const r = await runSearch({ q, scope: 'note', limit: 100 })
+  return r.hits.map(h => ({ id: h.id, title: h.title, snippet: segmentsToMarked(h.snippet_segments), tags: h.tags ?? [], updated_at: h.updated_at }))
 }
 
 // ---------- attachments ----------

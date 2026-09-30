@@ -997,3 +997,5 @@ mod cycles_tests;
 
 // Move / duplicate, templates, export / import (own file to keep this one merge-friendly).
 mod transfer_tests;
+#[path = "search/integration_tests.rs"]
+mod search_tests;

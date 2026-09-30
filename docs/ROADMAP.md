@@ -33,7 +33,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 - [ ] Recurring tasks (daily/weekly/monthly) and due-date reminders
 - [x] Estimates (points) as first-class with totals per group/column (per-project scale off / points / linear)
 - [x] Saved views / custom filters per user (name, filters, grouping, layout), shareable — follow-ups: sidebar list of shared views, reorder
-- [ ] Global search endpoint (server-side full text over titles, descriptions, comments — SQLite FTS5)
+- [x] Global search endpoint — `GET /api/search` (in-memory engine in `server/src/search/`: tasks incl. descriptions, comments, notes, projects; typo tolerant, prefix, highlights, access-filtered) + Ctrl/Cmd K palette with scope / project / `#tag` filters; follow-ups: attachment names and custom field values, saved searches, a "search in this project" entry point from the TopBar
 - [x] Archive projects & tasks (instead of delete), trash with restore — tasks: soft delete, Project settings → Trash, 30-day purge; projects: Project settings → Archive project, Workspace settings → Archived projects (Restore / Delete permanently)
 - [~] Task templates and project templates — task templates done (per project: save from a task or Project settings → Templates, "New task from template" from the + Task arrow, sub-tasks, due-in-N-days); project templates todo
 - [~] Drag task between projects; move/duplicate task actions — move/duplicate done (context menu, task panel, bulk "Move to project…", API `POST /tasks/{id}/duplicate`); drag & drop between projects todo

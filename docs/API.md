@@ -495,6 +495,45 @@ task route (`access::require_task`), hidden from the inbox, and keep their attac
 - Emits `view_changed {view_id, project_id, owner_id, view | deleted:true}` — private views only to the owner
   (`target_member_id`); shared (or just un-shared) views to everyone with project access.
 
+## Search (`server/src/search/`)
+`GET /search?q=&types=task,comment,note,project&project_id=&tags=a,b&fuzzy=auto|off&limit=20&offset=0` (any signed-in member of
+the active workspace; 60 burst / 10 per s per member → `429`). One in-memory index over tasks (key `WR-12`, title, description
+plain text, labels, state, assignee), comments (text + author), notes (title, text, `#tags`) and projects (name, identifier,
+description). Private task descriptions are never indexed.
+
+```ts
+interface Segment { text: string; match: boolean }          // render `match` pieces as <mark> — never HTML
+interface SearchHit {
+  type: 'task' | 'comment' | 'note' | 'project'; id: number
+  task_id?: number      // task, and the parent task of a comment
+  project_id?: number   // task / comment (its task's) / project / project note
+  note_id?: number
+  key?: string          // task key (comment: its task's), project identifier
+  title: string         // comment: its task's title
+  title_segments: Segment[]; snippet_segments: Segment[]     // snippet ≈160 chars around the densest match, '…' where cut
+  tags?: string[]       // note tags / task label names (lowercase)
+  author?: string       // comment author
+  updated_at: string; score: number; typos: number
+}
+interface SearchResponse { hits: SearchHit[]; total: number; counts: Partial<Record<SearchHit['type'], number>> /* before `types` */; took_ms: number }
+```
+- **Matching**: lowercase + diacritics folding (`é`→`e`, `ß`→`ss`), split on non letters/digits. Every word must match
+  (when no document matches all words, the documents matching the most words are returned). The last word also matches as a
+  prefix; with `fuzzy=auto` (default) words of ≥ 4 chars allow 1 typo, ≥ 8 chars 2 typos (the last word also against term
+  prefixes: `plumbn` → `plumbing`). `fuzzy=off` = exact/prefix only. A query that is a task key (`WR-12`) puts that task first.
+- **Ranking**: fewer typos first, then BM25 with field boosts (title 3 · key 2.5 · tags 2 · body 1 · state/assignee/author
+  0.5; comments ×0.8), a small recency boost, then `updated_at`.
+- **Filters**: `types` (default all), `project_id` (everything outside that project is dropped, incl. workspace/private
+  notes), `tags` (`#` optional; applies to notes and task labels, comments/projects are dropped; prefix-expanding like the
+  Notes page: `sani` matches `#sanitairkamer`, `work` matches `#work/client`; all tags must match). `tags` without `q` lists the
+  tagged notes/tasks newest first; no `q` and no `tags` → no hits. `limit` 1–100, `offset` ≤ 1000, `q` ≤ 200 chars.
+- **Access** (same rules as the rest of the API): tasks/comments/projects only in `accessible_project_ids` (archived projects
+  excluded, Clients only their granted projects); comments only while their task is live; notes by the notes rules (author ·
+  workspace notes for Admin/Member · project notes with project access; project notes of archived projects hidden for
+  everyone); trashed tasks and notes are not indexed; other workspaces never.
+- **Freshness**: writes are visible to the next search (the query catches up with the `search_changes` log first).
+- `GET /notes/search` (FTS5) still works; the web app uses `/search?types=note` instead.
+
 ## Notes (`server/src/notes.rs`)
 Knowledge-base notes per workspace. Contract: `docs/NOTES_SPEC.md` §1–2.
 

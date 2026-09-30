@@ -119,7 +119,7 @@ defineExpose({ startReply })
 </script>
 
 <template>
-  <div>
+  <div :data-comment-id="comment.id">
     <div class="group/comment flex gap-2">
       <MemberAvatar :member="member(comment.member_id)" :size="isReply ? 18 : 22" class="mt-0.5" />
       <div class="min-w-0 flex-1">
