@@ -751,6 +751,7 @@ fn wipe_for_demo(db_path: &str, upload_dir: &std::path::Path) -> std::io::Result
 fn spawn_background(state: &AppState) {
     security::spawn_housekeeping(state.db.clone());
     profile::spawn_status_expiry(state.clone());
+    inbox::spawn_due_sweeper(state.clone());
     attachments::spawn_sweeper(state.db.clone());
     trash::spawn_purge(state.db.clone());
     backup::spawn_scheduler(state.db.clone());

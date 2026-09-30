@@ -339,3 +339,47 @@ async fn deleting_a_workspace_removes_everything_in_it_and_nothing_else() {
     // The workspace cannot be deleted twice.
     assert_eq!(t.call("DELETE", &format!("/api/groups/{doomed}"), Some(&admin_cookie), Some(json!({"name":"Group doomed"}))).await.status, StatusCode::FORBIDDEN);
 }
+
+/// Databases migrated from the pre-groups schema have `projects.group_id` WITHOUT `ON DELETE CASCADE`
+/// (db.rs legacy `ALTER TABLE projects ADD COLUMN group_id INTEGER REFERENCES groups(id)`); deleting a
+/// workspace has to remove its projects explicitly. Rebuilds `projects` that way (SQLite's 12-step
+/// table rebuild: foreign keys off, `legacy_alter_table` so children keep pointing at "projects").
+#[tokio::test]
+async fn delete_workspace_on_a_legacy_schema_without_project_cascade() {
+    let t = &TestApp::new(233);
+    let (group, _, admin, project) = t.workspace("legacy").await;
+    t.task(&admin, project, "Left behind").await;
+    t.exec(|db| {
+        let (sql, extras): (String, Vec<String>) = (
+            db.query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='projects'", [], |r| r.get(0)).unwrap(),
+            db.prepare("SELECT sql FROM sqlite_master WHERE tbl_name='projects' AND type IN ('index','trigger') AND sql IS NOT NULL").unwrap()
+                .query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap(),
+        );
+        let legacy = sql.replace("REFERENCES groups(id) ON DELETE CASCADE", "REFERENCES groups(id)").replacen("projects", "projects_legacy", 1);
+        assert!(!legacy.contains("groups(id) ON DELETE CASCADE"), "the cascade is gone: {legacy}");
+        db.execute_batch("PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON;").unwrap();
+        db.execute_batch(&format!(
+            "BEGIN; {legacy}; INSERT INTO projects_legacy SELECT * FROM projects; DROP TABLE projects; ALTER TABLE projects_legacy RENAME TO projects; COMMIT;")).unwrap();
+        for extra in extras { db.execute_batch(&extra).unwrap(); }
+        db.execute_batch("PRAGMA legacy_alter_table=OFF; PRAGMA foreign_keys=ON;").unwrap();
+        let fk: i64 = db.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(fk, 0, "rebuilt schema is consistent");
+        let cascade: i64 = db.query_row("SELECT COUNT(*) FROM pragma_foreign_key_list('projects') WHERE \"from\"='group_id' AND on_delete='CASCADE'", [], |r| r.get(0)).unwrap();
+        assert_eq!(cascade, 0, "projects.group_id no longer cascades");
+    });
+    // Sanity: the legacy schema really blocks a plain group delete.
+    assert!(t.exec(|db| db.execute("DELETE FROM groups WHERE id=?", [group])).is_err(), "FK without cascade refuses");
+
+    let res = t.call("DELETE", &format!("/api/groups/{group}"), Some(&admin), Some(json!({"name":"Group legacy"}))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    t.exec(|db| {
+        for (table, sql) in [("groups", "id=?1"), ("projects", "group_id=?1"), ("tasks", "project_id IN (SELECT id FROM projects WHERE group_id=?1) OR project_id=?2")] {
+            let n: i64 = if table == "tasks" {
+                db.query_row(&format!("SELECT COUNT(*) FROM tasks WHERE {sql}"), params![group, project], |r| r.get(0)).unwrap()
+            } else {
+                db.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE {sql}"), [group], |r| r.get(0)).unwrap()
+            };
+            assert_eq!(n, 0, "{table} rows left");
+        }
+    });
+}

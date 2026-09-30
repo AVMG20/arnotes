@@ -249,10 +249,12 @@ pub fn on_comment_deleted(db: &Connection, comment_id: i64) {
 /// Lazily creates `due_soon` reminders for open tasks assigned to the member, one per day stage
 /// (`source`): `tomorrow` (due tomorrow), `today` (due today), `overdue` (past due, up to a week back
 /// so old backlogs don't flood the inbox). A new stage replaces the task's earlier reminder, so the
-/// inbox holds at most one per task. Runs on inbox reads.
+/// inbox holds at most one per task. Runs on inbox reads and from the periodic `sweep_due_soon`.
+/// Returns the new rows `(notification id, task id, project id)` so callers can tell the member live.
 /// No reminder on the day the member set the due date themselves (they just picked it); the next
 /// day's stage still arrives. Who set it: the latest "set due date" event, else the task's creator.
-fn generate_due_soon(db: &Connection, member_id: i64, group_id: i64) -> rusqlite::Result<()> {
+fn generate_due_soon(db: &Connection, member_id: i64, group_id: i64) -> rusqlite::Result<Vec<(i64, i64, i64, String)>> {
+    let last: i64 = db.query_row("SELECT COALESCE(MAX(id),0) FROM notifications", [], |r| r.get(0))?;
     db.execute(
         "INSERT INTO notifications(member_id,group_id,task_id,project_id,actor_id,kind,source,snippet)
          SELECT ?1, x.group_id, x.id, x.project_id, NULL, 'due_soon', x.stage, x.due_date FROM (
@@ -274,7 +276,61 @@ fn generate_due_soon(db: &Connection, member_id: i64, group_id: i64) -> rusqlite
            AND EXISTS(SELECT 1 FROM notifications n WHERE n.member_id=?1 AND n.task_id=notifications.task_id AND n.kind='due_soon' AND n.id>notifications.id)",
         params![member_id, group_id],
     )?;
-    Ok(())
+    // The inserts above are the only rows past `last` for this member (the delete never removes the newest).
+    let mut stmt = db.prepare("SELECT id,task_id,project_id,source FROM notifications WHERE id>? AND member_id=? AND group_id=? AND kind='due_soon' ORDER BY id")?;
+    let rows = stmt.query_map(params![last, member_id, group_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect();
+    rows
+}
+
+/// Generates the member's due reminders and emits the usual targeted `notification` event for each
+/// new (or re-staged) one the member can still see, so the unread count / tab badge / desktop
+/// notifications react without an inbox fetch. `actor_id` is null: a reminder is nobody's action.
+/// Returns how many reminders were created.
+fn refresh_due_soon(state: &AppState, db: &Connection, member_id: i64, group_id: i64) -> Result<usize, ApiError> {
+    let created = generate_due_soon(db, member_id, group_id)?;
+    for (id, task_id, project_id, source) in &created {
+        if !access::member_has_project_access(db, member_id, group_id, *project_id)? { continue; }
+        state.emit(serde_json::json!({
+            "type": "notification", "group_id": group_id, "project_id": project_id,
+            "target_member_id": member_id, "member_id": member_id, "notification_id": id,
+            "kind": "due_soon", "source": source, "task_id": task_id, "actor_id": null,
+        }));
+    }
+    Ok(created.len())
+}
+
+/// Periodic sweep: runs the due-reminder generation for every assignee with an open task in the
+/// reminder window (due within the next day or up to a week back), in every workspace they belong to.
+/// Duplicates are impossible because generation is idempotent (one reminder per task + due date +
+/// stage, enforced by `NOT EXISTS`), and only rows it newly inserts are emitted: a second sweep over
+/// unchanged tasks emits nothing. Returns the number of reminders created.
+pub fn sweep_due_soon(state: &AppState, db: &Connection) -> Result<usize, ApiError> {
+    let pairs: Vec<(i64, i64)> = db.prepare(
+        "SELECT DISTINCT t.assignee_id, p.group_id FROM tasks t JOIN projects p ON p.id=t.project_id
+         JOIN group_members gm ON gm.group_id=p.group_id AND gm.member_id=t.assignee_id
+         WHERE p.archived_at IS NULL AND t.deleted_at IS NULL AND t.status NOT IN ('done','cancelled')
+           AND t.due_date IS NOT NULL AND t.due_date>=date('now','-7 day') AND t.due_date<=date('now','+1 day')")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    let mut created = 0;
+    for (member_id, group_id) in pairs { created += refresh_due_soon(state, db, member_id, group_id)?; }
+    Ok(created)
+}
+
+/// Background task: sweeps shortly after start, then every 10 minutes (day stages change at midnight UTC).
+pub fn spawn_due_sweeper(state: AppState) {
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(10 * 60));
+        loop {
+            tick.tick().await;
+            let st = state.clone();
+            match state.write(move |db| sweep_due_soon(&st, db)).await {
+                Ok(n) if n > 0 => tracing::debug!(created = n, "due reminders created"),
+                Ok(_) => {}
+                Err(e) => tracing::warn!(error = ?e, "due reminder sweep failed"),
+            }
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -321,8 +377,9 @@ pub async fn list(State(state): State<AppState>, headers: HeaderMap, Query(q): Q
         "0" | "false" => " AND n.archived_at IS NULL", "1" | "true" => " AND n.archived_at IS NOT NULL", "all" => "",
         _ => return Err(bad_request("Invalid archived value")),
     };
-    state.clone().write(move |db| {
-        generate_due_soon(&db, member.id, group_id)?;
+    let st = state.clone();
+    state.write(move |db| {
+        refresh_due_soon(&st, &db, member.id, group_id)?;
         let visible = access::accessible_project_ids(&db, member.id, group_id, &role)?;
         let sql = format!(
             "SELECT n.id,n.kind,n.source,n.task_id,n.actor_id,n.comment_id,n.snippet,n.created_at,n.read_at,n.archived_at,
@@ -349,8 +406,9 @@ pub async fn list(State(state): State<AppState>, headers: HeaderMap, Query(q): Q
 /// `GET /inbox/count` → `{unread}`
 pub async fn count(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<CountOutput> {
     let (member, group_id, role) = active_group(&state, &headers)?;
-    state.clone().write(move |db| {
-        generate_due_soon(&db, member.id, group_id)?;
+    let st = state.clone();
+    state.write(move |db| {
+        refresh_due_soon(&st, &db, member.id, group_id)?;
         let visible = access::accessible_project_ids(&db, member.id, group_id, &role)?;
         Ok(Json(CountOutput { unread: unread_count(&db, member.id, group_id, &visible)? }))
     }).await

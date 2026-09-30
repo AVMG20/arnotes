@@ -40,7 +40,7 @@ export function refreshDesktopPermission() {
   if (desktopNotificationsSupported()) desktopPermission.value = Notification.permission
 }
 
-type AlertEvent = { notification_id: number; task_id: number; kind: string; actor_id?: number | null; project_id?: number }
+type AlertEvent = { notification_id: number; task_id: number; kind: string; source?: string; actor_id?: number | null; project_id?: number }
 const ctx = () => ({ enabled: desktopEnabled.value, permission: desktopNotificationsSupported() ? Notification.permission : undefined, hidden: document.hidden, meId: me.value?.id })
 
 // Events are batched: one `GET /inbox` per burst (e.g. a bulk assign) instead of one per event.
@@ -51,10 +51,10 @@ let flushTimer: ReturnType<typeof setTimeout> | null = null
 
 onServerEvent(m => {
   if (m.type !== 'notification') return
-  const e = m as typeof m & { kind?: string; read_sync?: boolean; notification_id?: number }
+  const e = m as typeof m & { kind?: string; source?: string; read_sync?: boolean; notification_id?: number }
   if (e.read_sync || e.notification_id == null || e.task_id == null || !e.kind) return
   if (!shouldNotify(ctx(), { actor_id: e.actor_id ?? null, read_at: null, archived_at: null })) return
-  pending = [...pending.filter(p => p.notification_id !== e.notification_id), { notification_id: e.notification_id, task_id: e.task_id, kind: e.kind, actor_id: e.actor_id, project_id: e.project_id }]
+  pending = [...pending.filter(p => p.notification_id !== e.notification_id), { notification_id: e.notification_id, task_id: e.task_id, kind: e.kind, source: e.source, actor_id: e.actor_id, project_id: e.project_id }]
   flushTimer ??= setTimeout(() => { flushTimer = null; void flush() }, 250)
 })
 
@@ -73,7 +73,7 @@ function notifyOne(e: AlertEvent, found: InboxNotification | undefined) {
     const t = taskById.value.get(taskId)
     if (!t) return
     n = {
-      id: e.notification_id, kind: e.kind as InboxNotification['kind'], source: '', task_id: taskId, project_id: e.project_id ?? t.project_id,
+      id: e.notification_id, kind: e.kind as InboxNotification['kind'], source: e.source ?? '', task_id: taskId, project_id: e.project_id ?? t.project_id,
       actor_id: e.actor_id ?? null, comment_id: null, snippet: '', created_at: '', read_at: null, archived_at: null,
       task: { id: t.id, project_id: t.project_id, seq: t.seq, title: t.title, status: t.status, priority: t.priority, identifier: `${project(t.project_id)?.identifier ?? ''}-${t.seq}` },
     } as InboxNotification
