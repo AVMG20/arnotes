@@ -34,7 +34,7 @@ onMounted(load)
 
 const origin = window.location.origin
 const endpoint = `${origin}/mcp`
-const command = (token: string) => `claude mcp add --transport http folio ${endpoint} --header "Authorization: Bearer ${token}"`
+const command = (token: string) => `claude mcp add --transport http arnotes ${endpoint} --header "Authorization: Bearer ${token}"`
 
 const date = (v: string | null) => (v ? new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(`${v.replace(' ', 'T')}Z`)) : '')
 function summary(s: Scopes) {
@@ -153,14 +153,14 @@ const box = 'size-3.5 rounded accent-[var(--primary)]'
         </summary>
         <div class="mt-2 space-y-2 pl-4.5 text-muted-foreground">
           <p>1. Create a token above and copy the command it shows, then run it in a terminal:</p>
-          <pre class="overflow-x-auto rounded-md bg-muted p-2 text-[11px] text-foreground">claude mcp add --transport http folio {{ endpoint }} --header "Authorization: Bearer folio_mcp_…"</pre>
+          <pre class="overflow-x-auto rounded-md bg-muted p-2 text-[11px] text-foreground">claude mcp add --transport http arnotes {{ endpoint }} --header "Authorization: Bearer arnotes_mcp_…"</pre>
           <p>Add <code>--scope user</code> to use it in every project, or <code>--scope project</code> to share it through <code>.mcp.json</code> (don't commit tokens — use an env var there).</p>
           <p>2. Check it: <code>claude mcp list</code> in the terminal, or <code>/mcp</code> inside Claude Code.</p>
           <p>3. Ask things like:</p>
           <ul class="list-disc space-y-0.5 pl-5">
             <li v-for="e in EXAMPLES" :key="e">“{{ e }}”</li>
           </ul>
-          <p>To disconnect, revoke the token here (and <code>claude mcp remove folio</code>). Other clients (Claude Desktop, …): see <code>docs/MCP.md</code>.</p>
+          <p>To disconnect, revoke the token here (and <code>claude mcp remove arnotes</code>). Other clients (Claude Desktop, …): see <code>docs/MCP.md</code>.</p>
         </div>
       </details>
     </div>

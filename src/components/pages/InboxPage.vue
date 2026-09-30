@@ -28,9 +28,9 @@ function readPref(key: string, fallback: string) { try { return localStorage.get
 function writePref(key: string, value: string) { try { localStorage.setItem(key, value) } catch { /* private mode */ } }
 
 const TABS: Tab[] = ['activity', 'assigned', 'mentioned', 'created']
-const tab = ref<Tab>(props.tab ?? (TABS.includes(readPref('folio-inbox-tab', 'activity') as Tab) ? readPref('folio-inbox-tab', 'activity') as Tab : 'activity'))
+const tab = ref<Tab>(props.tab ?? (TABS.includes(readPref('arnotes-inbox-tab', 'activity') as Tab) ? readPref('arnotes-inbox-tab', 'activity') as Tab : 'activity'))
 watch(() => props.tab, v => { if (v) tab.value = v })
-watch(tab, v => { writePref('folio-inbox-tab', v); selected.value = null })
+watch(tab, v => { writePref('arnotes-inbox-tab', v); selected.value = null })
 
 onMounted(() => {
   loadInbox()
@@ -77,8 +77,8 @@ function toggleArchive(n: InboxNotification) { return n.archived_at ? unarchive(
 type Segment = 'open' | 'done'
 type Sort = 'due' | 'priority' | 'project'
 const segment = ref<Segment>('open')
-const sort = ref<Sort>((['due', 'priority', 'project'].includes(readPref('folio-inbox-sort', 'due')) ? readPref('folio-inbox-sort', 'due') : 'due') as Sort)
-watch(sort, v => writePref('folio-inbox-sort', v))
+const sort = ref<Sort>((['due', 'priority', 'project'].includes(readPref('arnotes-inbox-sort', 'due')) ? readPref('arnotes-inbox-sort', 'due') : 'due') as Sort)
+watch(sort, v => writePref('arnotes-inbox-sort', v))
 
 const pools = computed(() => {
   const id = me.value?.id

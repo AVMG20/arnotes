@@ -60,12 +60,12 @@ jobs:
           context: .
           push: false
           load: true
-          tags: folio:ci
+          tags: arnotes:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Smoke test
         run: |
-          docker run -d --name folio -p 3000:3000 folio:ci
+          docker run -d --name arnotes -p 3000:3000 arnotes:ci
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:3000/api/ready && break; sleep 1; done
           curl -fsS http://127.0.0.1:3000/api/health
           curl -fsS http://127.0.0.1:3000/ | grep -qi '<div id="app"'
@@ -73,9 +73,9 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
             -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
             http://127.0.0.1:3000/api/ws)" = "401"
-          docker stop -t 20 folio
-          docker logs folio 2>&1 | tail -20
-          docker logs folio 2>&1 | grep -q "checkpointed"
+          docker stop -t 20 arnotes
+          docker logs arnotes 2>&1 | tail -20
+          docker logs arnotes 2>&1 | grep -q "checkpointed"
 
   docker-multiarch:
     name: Docker image (amd64 + arm64, optional)

@@ -17,7 +17,7 @@ const empty = (): Workspace => ({ group: { id: 0, name: '', role: 'Member' }, pr
 
 export const data = shallowRef<Workspace>(empty())
 export const me = ref<Member | null>(null)
-/** May open the instance admin page (#/admin; server: FOLIO_ADMIN_EMAILS, else the first account). */
+/** May open the instance admin page (#/admin; server: ARNOTES_ADMIN_EMAILS, else the first account). */
 export const instanceAdmin = ref(false)
 export const groups = ref<Group[]>([])
 export const authReady = ref(false)
@@ -44,7 +44,7 @@ function parseHash(): Route {
     const projectId = Number(parts[1])
     if (parts[2] === 'settings') return { name: 'project-settings', projectId, ...(parts[3] ? { tab: parts[3] } : {}) }
     if (parts[2] === 'cycles') return { name: 'cycles', projectId, ...(Number(parts[3]) > 0 ? { cycleId: Number(parts[3]) } : {}) }
-    const view = (['list', 'board', 'table', 'calendar', 'timeline'].includes(parts[2]) ? parts[2] : readPref('folio-view', 'list')) as ViewKind
+    const view = (['list', 'board', 'table', 'calendar', 'timeline'].includes(parts[2]) ? parts[2] : readPref('arnotes-view', 'list')) as ViewKind
     return { name: 'project', projectId, view }
   }
   if (parts[0] === 'my-tasks') return { name: 'inbox' } // My tasks lives inside the Inbox now
@@ -79,7 +79,7 @@ function hashTask() {
 peekTaskId.value = hashTask()
 export function navigate(r: Route) {
   route.value = r
-  if (r.name === 'project') writePref('folio-view', r.view)
+  if (r.name === 'project') writePref('arnotes-view', r.view)
   if (location.hash !== fullHash(r)) history.pushState(null, '', fullHash(r))
 }
 watch(peekTaskId, () => { if (location.hash !== fullHash(route.value)) history.replaceState(null, '', fullHash(route.value)) })
@@ -92,7 +92,7 @@ export function openTaskInProject(task: { id: number; project_id: number }) {
   openProject(task.project_id)
 }
 export const openProject = (projectId: number, view?: ViewKind) =>
-  navigate({ name: 'project', projectId, view: view ?? (readPref('folio-view', 'list') as ViewKind) })
+  navigate({ name: 'project', projectId, view: view ?? (readPref('arnotes-view', 'list') as ViewKind) })
 
 // ---------- derived ----------
 export const role = computed(() => data.value.group.role)
@@ -152,8 +152,8 @@ export const subtasksOf = (taskId: number) =>
 
 // ---------- filters & display (per session, shared by all views) ----------
 export const filters = reactive<Filters>({ search: '', statuses: [], states: [], cycles: [], priorities: [], assignees: [], labels: [], showCompleted: true, showSubtasks: false })
-export const groupBy = ref<GroupBy>((readPref('folio-group', 'status') as GroupBy))
-watch(groupBy, v => writePref('folio-group', v))
+export const groupBy = ref<GroupBy>((readPref('arnotes-group', 'status') as GroupBy))
+watch(groupBy, v => writePref('arnotes-group', v))
 // Cycles off: a remembered "group by cycle" / cycle filter must not linger (skipped until the snapshot loaded).
 watch([() => data.value.group.id, cyclesEnabled, groupBy], () => {
   if (!data.value.group.id || cyclesEnabled.value) return
@@ -221,9 +221,9 @@ export async function signIn(email: string, password: string) {
   await afterSignIn()
 }
 export async function register(name: string, email: string, password: string) {
-  // Invite-only instances (FOLIO_ALLOW_SIGNUP=0) accept a registration that carries a valid invite token.
+  // Invite-only instances (ARNOTES_ALLOW_SIGNUP=0) accept a registration that carries a valid invite token.
   let invite: string | null = null
-  try { invite = sessionStorage.getItem('folio-invite') } catch { /* storage blocked */ }
+  try { invite = sessionStorage.getItem('arnotes-invite') } catch { /* storage blocked */ }
   const session = await post<{ member: Member; instance_admin?: boolean }>('/auth/register', { name, email, password, invite })
   me.value = session.member
   instanceAdmin.value = !!session.instance_admin

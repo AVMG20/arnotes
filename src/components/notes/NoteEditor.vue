@@ -260,8 +260,8 @@ const activeAnchor = computed(() => comments.value.find(c => c.id === activeComm
 /** Rail beside the editor (xl) — collapsible, remembered; below xl the comments open in a sheet. */
 const railOpen = ref(readRailPref())
 const sheetOpen = ref(false)
-function readRailPref() { try { return localStorage.getItem('folio-note-comments') !== 'closed' } catch { return true } }
-watch(railOpen, v => { try { localStorage.setItem('folio-note-comments', v ? 'open' : 'closed') } catch { /* private mode */ } })
+function readRailPref() { try { return localStorage.getItem('arnotes-note-comments') !== 'closed' } catch { return true } }
+watch(railOpen, v => { try { localStorage.setItem('arnotes-note-comments', v ? 'open' : 'closed') } catch { /* private mode */ } })
 const showRail = computed(() => isWide.value && railOpen.value && comments.value.length > 0)
 watch(isWide, wide => { if (wide) sheetOpen.value = false })
 function revealComments() {

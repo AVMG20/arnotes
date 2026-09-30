@@ -2,13 +2,13 @@
 // (incl. the websocket upgrade), security + cache headers, and input validation helpers.
 //
 // Configuration (all optional):
-//   FOLIO_SECURE_COOKIE = 1 | 0     force the `Secure` cookie flag (+ HSTS) on/off. Unset: auto,
+//   ARNOTES_SECURE_COOKIE = 1 | 0     force the `Secure` cookie flag (+ HSTS) on/off. Unset: auto,
 //                                   i.e. on when a trusted proxy reports `X-Forwarded-Proto: https`.
-//   FOLIO_TRUST_PROXY   = 0 | 1 | N number of reverse-proxy hops whose X-Forwarded-* headers are
+//   ARNOTES_TRUST_PROXY   = 0 | 1 | N number of reverse-proxy hops whose X-Forwarded-* headers are
 //                                   trusted (Coolify/Traefik = 1). Default 0 = use the socket peer.
-//   FOLIO_ORIGIN        = https://a.example,https://b.example  extra allowed Origins. Requests whose
+//   ARNOTES_ORIGIN        = https://a.example,https://b.example  extra allowed Origins. Requests whose
 //                                   Origin host equals the request Host are always allowed.
-//   FOLIO_ALLOW_SIGNUP  = 1 | 0     public registration (default 1). With 0, registering needs a
+//   ARNOTES_ALLOW_SIGNUP  = 1 | 0     public registration (default 1). With 0, registering needs a
 //                                   valid invite token.
 use axum::{
     extract::{ConnectInfo, Request, State},
@@ -44,15 +44,15 @@ pub fn config() -> &'static Config {
     static CONFIG: OnceLock<Config> = OnceLock::new();
     CONFIG.get_or_init(|| {
         let flag = |name: &str| env::var(name).ok().map(|v| v.trim().to_ascii_lowercase()).filter(|v| !v.is_empty());
-        let secure_cookie = flag("FOLIO_SECURE_COOKIE").map(|v| matches!(v.as_str(), "1" | "true" | "yes" | "on"));
-        let trust_proxy_hops = match flag("FOLIO_TRUST_PROXY").as_deref() {
+        let secure_cookie = flag("ARNOTES_SECURE_COOKIE").map(|v| matches!(v.as_str(), "1" | "true" | "yes" | "on"));
+        let trust_proxy_hops = match flag("ARNOTES_TRUST_PROXY").as_deref() {
             None | Some("0") | Some("false") | Some("no") | Some("off") => 0,
             Some("true") | Some("yes") | Some("on") => 1,
             Some(n) => n.parse().unwrap_or(1),
         };
-        let allowed_origins = env::var("FOLIO_ORIGIN").unwrap_or_default().split(',')
+        let allowed_origins = env::var("ARNOTES_ORIGIN").unwrap_or_default().split(',')
             .map(normalize_origin).filter(|o| !o.is_empty()).collect();
-        let allow_signup = flag("FOLIO_ALLOW_SIGNUP").map(|v| !matches!(v.as_str(), "0" | "false" | "no" | "off")).unwrap_or(true);
+        let allow_signup = flag("ARNOTES_ALLOW_SIGNUP").map(|v| !matches!(v.as_str(), "0" | "false" | "no" | "off")).unwrap_or(true);
         Config { secure_cookie, trust_proxy_hops, allowed_origins, allow_signup }
     })
 }
@@ -85,7 +85,7 @@ pub fn digest_eq(a: &str, b: &str) -> bool {
 // ---------------------------------------------------------------------------------------------
 // Sessions (table `sessions`, token stored as SHA-256)
 // ---------------------------------------------------------------------------------------------
-pub const SESSION_COOKIE: &str = "folio_session";
+pub const SESSION_COOKIE: &str = "arnotes_session";
 /// Idle timeout: a session unused for this long expires. Renewed (sliding) on use.
 pub const SESSION_IDLE_SECS: i64 = 7 * 24 * 3600;
 /// Absolute lifetime; also the cookie Max-Age, so the cookie never outlives the server session.
@@ -199,7 +199,7 @@ pub fn cookie_token(headers: &HeaderMap) -> Option<&str> {
     headers.get_all(header::COOKIE).iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
-        .find_map(|part| part.trim().strip_prefix("folio_session="))
+        .find_map(|part| part.trim().strip_prefix("arnotes_session="))
         .filter(|t| !t.is_empty())
 }
 
@@ -367,7 +367,7 @@ fn strip_default_port(hostport: &str) -> &str {
 }
 
 /// Browser requests must come from our own origin: either the Origin's host equals the Host we
-/// were addressed by (or X-Forwarded-Host behind a trusted proxy), or it is listed in FOLIO_ORIGIN.
+/// were addressed by (or X-Forwarded-Host behind a trusted proxy), or it is listed in ARNOTES_ORIGIN.
 /// Requests without Origin and without `Sec-Fetch-Site: cross-site|same-site` (curl, scripts) pass;
 /// they cannot carry a victim's cookies cross-site anyway.
 pub fn origin_allowed(headers: &HeaderMap) -> bool {

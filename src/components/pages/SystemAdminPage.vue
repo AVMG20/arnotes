@@ -1,8 +1,8 @@
 <script setup lang="ts">
-// Instance admin page (#/admin): every workspace and user on this Folio instance, and the database
+// Instance admin page (#/admin): every workspace and user on this Arnotes instance, and the database
 // backups (list, back up now, download, restore an earlier one or an uploaded file), and the recent
 // log lines with level filters (in memory since the last restart). Server:
-// server/src/system.rs; who may open it: FOLIO_ADMIN_EMAILS, else the first account.
+// server/src/system.rs; who may open it: ARNOTES_ADMIN_EMAILS, else the first account.
 import { computed, onMounted, ref, watch } from 'vue'
 import { CloudUpload, Download, HardDrive, Loader2, RefreshCw, RotateCcw, Search, ShieldCheck, TriangleAlert, Upload } from '@lucide/vue'
 import { toast } from 'vue-sonner'
@@ -100,8 +100,8 @@ async function backupNow() {
 }
 
 // ---------- restore ----------
-const RESTORE_WARNING = 'Everything in Folio is replaced by this backup: all changes made after it are lost. '
-  + 'Folio saves the current database as a "pre-restore" backup first and then restarts; everyone is briefly disconnected.'
+const RESTORE_WARNING = 'Everything in Arnotes is replaced by this backup: all changes made after it are lost. '
+  + 'Arnotes saves the current database as a "pre-restore" backup first and then restarts; everyone is briefly disconnected.'
 
 async function restoreBackup(b: BackupFile) {
   const ok = await confirmDialog({ title: `Restore ${b.file}?`, description: RESTORE_WARNING, confirmLabel: 'Restore and restart' })
@@ -173,7 +173,7 @@ function reload() { location.reload() }
           <div class="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
             <span>{{ schedule }}</span>
             <span v-if="overview.backups.s3" class="flex items-center gap-1"><CloudUpload class="size-3" /> Copied to S3 bucket <span class="font-mono">{{ overview.backups.s3.bucket }}</span></span>
-            <span v-else class="text-faint">No off-site copy (FOLIO_BACKUP_S3_* not set)</span>
+            <span v-else class="text-faint">No off-site copy (ARNOTES_BACKUP_S3_* not set)</span>
           </div>
           <p v-if="overview.backups.restore_pending" class="mb-2 flex items-center gap-1.5 text-xs text-amber-500"><TriangleAlert class="size-3.5" /> A restore is waiting for the next restart.</p>
           <div class="divide-y rounded-lg border">
@@ -293,11 +293,11 @@ function reload() { location.reload() }
         <template v-if="!restartFailed">
           <Loader2 class="mx-auto size-6 animate-spin text-primary" />
           <p class="mt-3 font-medium">Restoring the backup…</p>
-          <p class="mt-1 text-xs text-muted-foreground">Folio is restarting. This page reloads when it is back.</p>
+          <p class="mt-1 text-xs text-muted-foreground">Arnotes is restarting. This page reloads when it is back.</p>
         </template>
         <template v-else>
           <TriangleAlert class="mx-auto size-6 text-destructive" />
-          <p class="mt-3 font-medium">Folio didn't come back yet</p>
+          <p class="mt-3 font-medium">Arnotes didn't come back yet</p>
           <p class="mt-1 text-xs text-muted-foreground">The restore is applied on the next start. Check that the server restarted (Coolify), then reload.</p>
           <Button size="sm" class="mt-4 h-8 text-xs" @click="reload">Reload</Button>
         </template>

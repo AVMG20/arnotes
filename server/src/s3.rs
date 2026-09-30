@@ -1,12 +1,12 @@
 //! Off-site copies of the database backups (backup.rs) in any S3-compatible bucket (Backblaze B2,
 //! Cloudflare R2, AWS S3, MinIO…). Off unless all four required variables are set:
 //!
-//!   FOLIO_BACKUP_S3_ENDPOINT           e.g. s3.eu-central-003.backblazeb2.com (https:// assumed)
-//!   FOLIO_BACKUP_S3_BUCKET             bucket name
-//!   FOLIO_BACKUP_S3_ACCESS_KEY_ID      (B2: keyID)
-//!   FOLIO_BACKUP_S3_SECRET_ACCESS_KEY  (B2: applicationKey)
-//!   FOLIO_BACKUP_S3_REGION             optional; default from an `s3.<region>.…` endpoint, else `auto`
-//!   FOLIO_BACKUP_S3_PREFIX             optional key prefix, default `folio/`
+//!   ARNOTES_BACKUP_S3_ENDPOINT           e.g. s3.eu-central-003.backblazeb2.com (https:// assumed)
+//!   ARNOTES_BACKUP_S3_BUCKET             bucket name
+//!   ARNOTES_BACKUP_S3_ACCESS_KEY_ID      (B2: keyID)
+//!   ARNOTES_BACKUP_S3_SECRET_ACCESS_KEY  (B2: applicationKey)
+//!   ARNOTES_BACKUP_S3_REGION             optional; default from an `s3.<region>.…` endpoint, else `auto`
+//!   ARNOTES_BACKUP_S3_PREFIX             optional key prefix, default `arnotes/`
 //!
 //! Each snapshot is PUT once as `<prefix><file name>` (path-style URL, AWS Signature V4, payload
 //! hashed). Old copies are never deleted from here: set a lifecycle rule on the bucket.
@@ -30,11 +30,11 @@ pub fn target() -> Option<&'static Target> {
     static TARGET: OnceLock<Option<Target>> = OnceLock::new();
     TARGET.get_or_init(|| {
         let var = |k: &str| env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-        let required = ["FOLIO_BACKUP_S3_ENDPOINT", "FOLIO_BACKUP_S3_BUCKET", "FOLIO_BACKUP_S3_ACCESS_KEY_ID", "FOLIO_BACKUP_S3_SECRET_ACCESS_KEY"];
+        let required = ["ARNOTES_BACKUP_S3_ENDPOINT", "ARNOTES_BACKUP_S3_BUCKET", "ARNOTES_BACKUP_S3_ACCESS_KEY_ID", "ARNOTES_BACKUP_S3_SECRET_ACCESS_KEY"];
         let values: Vec<Option<String>> = required.iter().map(|k| var(k)).collect();
         if values.iter().all(Option::is_none) { return None; }
         if let Some(i) = values.iter().position(Option::is_none) {
-            tracing::error!(missing = required[i], "S3 backup upload disabled: incomplete FOLIO_BACKUP_S3_* configuration");
+            tracing::error!(missing = required[i], "S3 backup upload disabled: incomplete ARNOTES_BACKUP_S3_* configuration");
             return None;
         }
         let [endpoint, bucket, key_id, secret] = <[Option<String>; 4]>::try_from(values).ok()?.map(Option::unwrap);
@@ -42,11 +42,11 @@ pub fn target() -> Option<&'static Target> {
         // A bare host (as Backblaze shows it) means https.
         let endpoint = if endpoint.contains("://") { endpoint.to_string() } else { format!("https://{endpoint}") };
         let Some(host) = endpoint.strip_prefix("https://").or_else(|| endpoint.strip_prefix("http://")).map(|h| h.split('/').next().unwrap_or(h).to_string()) else {
-            tracing::error!("S3 backup upload disabled: FOLIO_BACKUP_S3_ENDPOINT must be https:// (or http://)");
+            tracing::error!("S3 backup upload disabled: ARNOTES_BACKUP_S3_ENDPOINT must be https:// (or http://)");
             return None;
         };
-        let region = var("FOLIO_BACKUP_S3_REGION").unwrap_or_else(|| region_from_host(&host));
-        let prefix = var("FOLIO_BACKUP_S3_PREFIX").unwrap_or_else(|| "folio/".into()).trim_start_matches('/').to_string();
+        let region = var("ARNOTES_BACKUP_S3_REGION").unwrap_or_else(|| region_from_host(&host));
+        let prefix = var("ARNOTES_BACKUP_S3_PREFIX").unwrap_or_else(|| "arnotes/".into()).trim_start_matches('/').to_string();
         tracing::info!(endpoint = %endpoint, bucket = %bucket, region = %region, prefix = %prefix, "S3 backup upload enabled");
         Some(Target { endpoint, host, bucket, region, prefix, key_id, secret })
     }).as_ref()
@@ -65,7 +65,7 @@ fn region_from_host(host: &str) -> String {
 pub async fn upload(t: &Target, name: &str, body: Vec<u8>) -> Result<String, String> {
     let key = format!("{}{name}", t.prefix);
     let path = format!("/{}/{}", uri_encode(&t.bucket), key.split('/').map(uri_encode).collect::<Vec<_>>().join("/"));
-    let client = reqwest::Client::builder().timeout(TIMEOUT).user_agent(concat!("Folio/", env!("CARGO_PKG_VERSION"))).build().map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder().timeout(TIMEOUT).user_agent(concat!("Arnotes/", env!("CARGO_PKG_VERSION"))).build().map_err(|e| e.to_string())?;
     let payload_hash = hex(&Sha256::digest(&body));
     let mut last = String::new();
     for attempt in 1..=ATTEMPTS {
@@ -188,12 +188,12 @@ SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c96
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let t = Target { endpoint: format!("http://{addr}"), host: addr.to_string(), bucket: "folio-backups".into(), region: "eu-central-003".into(),
-            prefix: "folio/".into(), key_id: "KEYID".into(), secret: "SECRET".into() };
-        let key = upload(&t, "folio-20260930-1421.db", b"SQLite format 3\0".to_vec()).await.unwrap();
-        assert_eq!(key, "folio/folio-20260930-1421.db");
+        let t = Target { endpoint: format!("http://{addr}"), host: addr.to_string(), bucket: "arnotes-backups".into(), region: "eu-central-003".into(),
+            prefix: "arnotes/".into(), key_id: "KEYID".into(), secret: "SECRET".into() };
+        let key = upload(&t, "arnotes-20260930-1421.db", b"SQLite format 3\0".to_vec()).await.unwrap();
+        assert_eq!(key, "arnotes/arnotes-20260930-1421.db");
         let (path, auth, date, body) = seen.lock().unwrap()[0].clone();
-        assert_eq!(path, "/folio-backups/folio/folio-20260930-1421.db");
+        assert_eq!(path, "/arnotes-backups/arnotes/arnotes-20260930-1421.db");
         assert_eq!(body, b"SQLite format 3\0");
         assert!(auth.starts_with(&format!("AWS4-HMAC-SHA256 Credential=KEYID/{}/eu-central-003/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=", &date[..8])), "{auth}");
     }
@@ -206,7 +206,7 @@ SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c96
         assert_eq!(region_from_host("s3.eu-central-003.backblazeb2.com"), "eu-central-003");
         assert_eq!(region_from_host("s3.us-west-2.amazonaws.com"), "us-west-2");
         assert_eq!(region_from_host("abc123.r2.cloudflarestorage.com"), "auto");
-        assert_eq!(uri_encode("folio-20260930-1421.db"), "folio-20260930-1421.db");
+        assert_eq!(uri_encode("arnotes-20260930-1421.db"), "arnotes-20260930-1421.db");
         assert_eq!(uri_encode("a b+c"), "a%20b%2Bc");
     }
 }

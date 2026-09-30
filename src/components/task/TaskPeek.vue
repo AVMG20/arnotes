@@ -44,10 +44,10 @@ const open = computed({ get: () => peekTaskId.value != null, set: v => { if (!v)
 const DEFAULT_WIDTH = 880
 const MIN_WIDTH = 560
 const clampWidth = (w: number) => Math.round(Math.max(MIN_WIDTH, Math.min(w, window.innerWidth - 64)))
-function readWidth() { try { return Number(localStorage.getItem('folio-task-panel-width')) || DEFAULT_WIDTH } catch { return DEFAULT_WIDTH } }
+function readWidth() { try { return Number(localStorage.getItem('arnotes-task-panel-width')) || DEFAULT_WIDTH } catch { return DEFAULT_WIDTH } }
 const panelWidth = ref(readWidth())
 const resizing = ref(false)
-function saveWidth() { try { localStorage.setItem('folio-task-panel-width', String(panelWidth.value)) } catch { /* ignore */ } }
+function saveWidth() { try { localStorage.setItem('arnotes-task-panel-width', String(panelWidth.value)) } catch { /* ignore */ } }
 function startResize(e: PointerEvent) {
   const handle = e.currentTarget as HTMLElement
   handle.setPointerCapture(e.pointerId)
@@ -73,7 +73,7 @@ function resizeByKey(e: KeyboardEvent) {
 }
 function resetWidth() { panelWidth.value = clampWidth(DEFAULT_WIDTH); saveWidth() }
 // Properties column width (inside the panel): 240px minimum, at most leaving ~360px for the description.
-const propsCol = useResizableWidth({ key: 'folio-task-props-width', initial: 240, min: 240, max: () => Math.min(520, panelWidth.value - 360), edge: 'left' })
+const propsCol = useResizableWidth({ key: 'arnotes-task-props-width', initial: 240, min: 240, max: () => Math.min(520, panelWidth.value - 360), edge: 'left' })
 const panelStyle = computed(() => (isNarrow.value ? undefined : { width: `${clampWidth(panelWidth.value)}px` }))
 
 // ---------- prev / next cycling through the currently filtered list ----------

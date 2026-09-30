@@ -43,8 +43,8 @@ const inputEl = ref<HTMLInputElement>()
 const listEl = ref<HTMLElement>()
 const projectDialog = ref(false)
 
-function readExact() { try { return localStorage.getItem('folio-search-exact') === '1' } catch { return false } }
-watch(exact, v => { try { localStorage.setItem('folio-search-exact', v ? '1' : '0') } catch { /* private mode */ } })
+function readExact() { try { return localStorage.getItem('arnotes-search-exact') === '1' } catch { return false } }
+watch(exact, v => { try { localStorage.setItem('arnotes-search-exact', v ? '1' : '0') } catch { /* private mode */ } })
 
 watch(commandOpen, open => {
   if (!open) return

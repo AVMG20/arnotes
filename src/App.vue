@@ -40,10 +40,10 @@ import {
 
 const views = { list: ListView, board: BoardView, table: TableView, calendar: CalendarView, timeline: TimelineView }
 const collapsed = ref(readCollapsed())
-function readCollapsed() { try { return localStorage.getItem('folio-sidebar') === 'collapsed' } catch { return false } }
-watch(collapsed, v => { try { localStorage.setItem('folio-sidebar', v ? 'collapsed' : 'open') } catch { /* ignore */ } })
+function readCollapsed() { try { return localStorage.getItem('arnotes-sidebar') === 'collapsed' } catch { return false } }
+watch(collapsed, v => { try { localStorage.setItem('arnotes-sidebar', v ? 'collapsed' : 'open') } catch { /* ignore */ } })
 const mobileNav = ref(false)
-// Logged-out visitors: the landing page exists only on the public demo (FOLIO_DEMO=1), where `#/login`
+// Logged-out visitors: the landing page exists only on the public demo (ARNOTES_DEMO=1), where `#/login`
 // (or a pending invite) opens the sign-in form; a real instance goes straight to sign-in. null = not known yet.
 const demo = ref<boolean | null>(null)
 const wantsLogin = ref(location.hash.startsWith('#/login'))
@@ -70,15 +70,15 @@ const inviteToken = ref<string | null>(null)
 const inviteGroup = ref<string | null>(null)
 async function readInvite() {
   const match = location.pathname.match(/^\/invite\/([^/]+)$/)
-  const token = match?.[1] ?? sessionStorage.getItem('folio-invite')
+  const token = match?.[1] ?? sessionStorage.getItem('arnotes-invite')
   if (!token) return
   try {
     const info = await get<{ group_name: string }>(`/invites/${token}`)
     inviteToken.value = token; inviteGroup.value = info.group_name
-    sessionStorage.setItem('folio-invite', token)
+    sessionStorage.setItem('arnotes-invite', token)
     if (me.value) void acceptInvite()
   } catch {
-    sessionStorage.removeItem('folio-invite')
+    sessionStorage.removeItem('arnotes-invite')
     toast.error('This invite link is invalid or expired')
   }
   if (match) history.replaceState(null, '', '/#/')
@@ -93,7 +93,7 @@ async function acceptInvite() {
     await Promise.all([refresh(), loadGroups()])
     navigate({ name: 'home' })
   } catch (e) { toast.error((e as Error).message) }
-  finally { sessionStorage.removeItem('folio-invite'); inviteToken.value = null; accepting = false }
+  finally { sessionStorage.removeItem('arnotes-invite'); inviteToken.value = null; accepting = false }
 }
 watch(me, value => { if (value && inviteToken.value) void acceptInvite() })
 // After signing in from #/login, land on Home instead of keeping the login hash around.

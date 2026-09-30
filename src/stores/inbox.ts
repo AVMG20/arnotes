@@ -94,7 +94,7 @@ export const liveTask = (n: InboxNotification): Task | InboxNotification['task']
 
 /** Navigates to the Inbox page on a given tab (InboxPage restores its tab from this preference). */
 export function openInbox(tab: InboxTab = 'activity') {
-  try { localStorage.setItem('folio-inbox-tab', tab) } catch { /* private mode */ }
+  try { localStorage.setItem('arnotes-inbox-tab', tab) } catch { /* private mode */ }
   navigate({ name: 'inbox' })
 }
 

@@ -242,7 +242,7 @@ async fn fetch_models(state: &AppState) -> Result<Arc<Vec<ModelInfo>>, ApiError>
         if at.elapsed() < MODELS_TTL { return Ok(list.clone()); }
     }
     let client = state.ai.client().ok_or_else(|| ApiError(StatusCode::SERVICE_UNAVAILABLE, "AI is unavailable on this server".into()))?;
-    let request = client.get(format!("{}/models", state.ai.workspace_base())).header("X-Title", "Folio").send();
+    let request = client.get(format!("{}/models", state.ai.workspace_base())).header("X-Title", "Arnotes").send();
     let failed = |e: &dyn std::fmt::Display| {
         tracing::warn!(error = %e, "model list unavailable");
         ApiError(StatusCode::BAD_GATEWAY, "Could not load the model list from OpenRouter. Try again.".into())

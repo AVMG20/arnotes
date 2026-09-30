@@ -23,9 +23,9 @@ export const notesLoaded = ref(false)
 export const notesLoading = ref(false)
 /** Search box (kept across navigation): `#tag` tokens + free text. */
 export const notesQuery = ref('')
-const storedScope = readPref('folio-notes-scope', 'all')
+const storedScope = readPref('arnotes-notes-scope', 'all')
 export const notesScope = ref<NotesScope>(storedScope === 'shared' || storedScope === 'pinned' || /^project:\d+$/.test(storedScope) ? storedScope as NotesScope : 'all')
-watch(notesScope, v => writePref('folio-notes-scope', v))
+watch(notesScope, v => writePref('arnotes-notes-scope', v))
 
 export const trash = shallowRef<NoteSummary[]>([])
 export const trashLoading = ref(false)

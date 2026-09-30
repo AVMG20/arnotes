@@ -1,4 +1,4 @@
-# Folio API
+# Arnotes API
 
 The Rust server stores the workspace in SQLite and serves the built Vue app. Run it with `cargo run` from this directory. `DATABASE_URL` selects the SQLite file; `PORT` defaults to `3001`.
 
@@ -6,10 +6,10 @@ The Rust server stores the workspace in SQLite and serves the built Vue app. Run
 
 | Role | Email | Password |
 | --- | --- | --- |
-| Employee | `olivia@folio.team` | `folio-demo` |
-| Client | `client@folio.team` | `folio-demo` |
+| Employee | `olivia@arnotes.team` | `arnotes-demo` |
+| Client | `client@arnotes.team` | `arnotes-demo` |
 
-The demo accounts only exist on a demo instance (`FOLIO_DEMO=1`, wiped and reseeded on every start). Registration and admin-created members require passwords of at least eight characters. Use HTTPS in production and set `FOLIO_SECURE_COOKIE=1`. Sessions are stored in the `sessions` table (SHA-256 of the token only) with a 7-day sliding idle timeout and a 30-day absolute lifetime, so they survive restarts. Security-related env vars (`FOLIO_TRUST_PROXY`, `FOLIO_ORIGIN`, `FOLIO_ALLOW_SIGNUP`, …) are documented in `../DEPLOY.md` and `src/security.rs`.
+The demo accounts only exist on a demo instance (`ARNOTES_DEMO=1`, wiped and reseeded on every start). Registration and admin-created members require passwords of at least eight characters. Use HTTPS in production and set `ARNOTES_SECURE_COOKIE=1`. Sessions are stored in the `sessions` table (SHA-256 of the token only) with a 7-day sliding idle timeout and a 30-day absolute lifetime, so they survive restarts. Security-related env vars (`ARNOTES_TRUST_PROXY`, `ARNOTES_ORIGIN`, `ARNOTES_ALLOW_SIGNUP`, …) are documented in `../DEPLOY.md` and `src/security.rs`.
 
 ## API
 

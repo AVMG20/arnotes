@@ -1,7 +1,7 @@
 import { ref, watch } from 'vue'
 
 export type ThemeMode = 'light' | 'dark' | 'system'
-const KEY = 'folio-theme'
+const KEY = 'arnotes-theme'
 
 function read(): ThemeMode {
   try {

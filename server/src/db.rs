@@ -284,7 +284,7 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
             Some(id) => id,
             None => {
                 db.execute(
-                    "INSERT INTO groups(name,created_by) VALUES('Studio North',(SELECT id FROM members WHERE lower(email)='olivia@folio.team' LIMIT 1))",
+                    "INSERT INTO groups(name,created_by) VALUES('Studio North',(SELECT id FROM members WHERE lower(email)='olivia@arnotes.team' LIMIT 1))",
                     [],
                 )?;
                 db.last_insert_rowid()
@@ -327,10 +327,10 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// `FOLIO_DEMO=1` = demo instance: `main::open_state_with` wipes the whole database + uploads dir
+/// `ARNOTES_DEMO=1` = demo instance: `main::open_state_with` wipes the whole database + uploads dir
 /// on every start and this module reseeds it fresh (see `seed_demo`). Off by default (production).
 pub fn demo_enabled() -> bool {
-    match std::env::var("FOLIO_DEMO") {
+    match std::env::var("ARNOTES_DEMO") {
         Ok(v) => { let v = v.trim(); v != "0" && !v.eq_ignore_ascii_case("false") }
         Err(_) => false,
     }
@@ -338,14 +338,14 @@ pub fn demo_enabled() -> bool {
 
 /// Fixed, publicly-known password shared by every seeded demo account. Fine: a demo instance is
 /// wiped and reseeded on every deploy and never holds real data.
-pub const DEMO_PASSWORD: &str = "folio-demo";
+pub const DEMO_PASSWORD: &str = "arnotes-demo";
 
 const DEMO_MEMBERS: [(&str, &str, &str, &str); 5] = [
-    ("Olivia Rhye", "olivia@folio.team", "#9b8fe6", "Admin"),
-    ("Phoenix Baker", "phoenix@folio.team", "#e3a589", "Member"),
-    ("Lana Steiner", "lana@folio.team", "#83b8b1", "Member"),
-    ("Demi Wilkinson", "demi@folio.team", "#c29cb8", "Member"),
-    ("Client Preview", "client@folio.team", "#98a8bc", "Client"),
+    ("Olivia Rhye", "olivia@arnotes.team", "#9b8fe6", "Admin"),
+    ("Phoenix Baker", "phoenix@arnotes.team", "#e3a589", "Member"),
+    ("Lana Steiner", "lana@arnotes.team", "#83b8b1", "Member"),
+    ("Demi Wilkinson", "demi@arnotes.team", "#c29cb8", "Member"),
+    ("Client Preview", "client@arnotes.team", "#98a8bc", "Client"),
 ];
 
 /// Inserts (or refreshes the password hash of) the 5 fixed demo accounts. Returns their ids by
@@ -371,7 +371,7 @@ fn seed_demo_members(db: &Connection, demo_password_hash: &str) -> rusqlite::Res
 pub fn seed_demo(db: &Connection, demo_password_hash: &str) -> rusqlite::Result<()> {
     db.execute_batch("BEGIN;")?;
     let member_ids = seed_demo_members(db, demo_password_hash)?;
-    let olivia = member_ids["olivia@folio.team"];
+    let olivia = member_ids["olivia@arnotes.team"];
     db.execute("INSERT INTO groups(name,created_by) VALUES('Studio North',?)", [olivia])?;
     let group_id = db.last_insert_rowid();
     seed_demo_content(db, group_id, &member_ids)?;
@@ -382,11 +382,11 @@ pub fn seed_demo(db: &Connection, demo_password_hash: &str) -> rusqlite::Result<
 /// Populates an already-created, empty group with the full demo dataset: memberships, 4 projects
 /// + access, labels, custom fields, ~31 tasks, a few comments/events.
 fn seed_demo_content(db: &Connection, group_id: i64, member_ids: &HashMap<&str, i64>) -> rusqlite::Result<()> {
-    let olivia = member_ids["olivia@folio.team"];
-    let phoenix = member_ids["phoenix@folio.team"];
-    let lana = member_ids["lana@folio.team"];
-    let demi = member_ids["demi@folio.team"];
-    let client = member_ids["client@folio.team"];
+    let olivia = member_ids["olivia@arnotes.team"];
+    let phoenix = member_ids["phoenix@arnotes.team"];
+    let lana = member_ids["lana@arnotes.team"];
+    let demi = member_ids["demi@arnotes.team"];
+    let client = member_ids["client@arnotes.team"];
 
     for (_, email, _, role) in DEMO_MEMBERS {
         db.execute("INSERT OR REPLACE INTO group_members(group_id,member_id,role) VALUES(?,?,?)", params![group_id, member_ids[email], role])?;

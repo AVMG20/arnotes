@@ -24,6 +24,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "arnotes-server"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+ "axum",
+ "futures-util",
+ "hmac",
+ "http-body-util",
+ "pulldown-cmark",
+ "r2d2",
+ "r2d2_sqlite",
+ "rand_core 0.6.4",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -287,34 +315,6 @@ name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
-
-[[package]]
-name = "folio-server"
-version = "0.1.0"
-dependencies = [
- "argon2",
- "axum",
- "futures-util",
- "hmac",
- "http-body-util",
- "pulldown-cmark",
- "r2d2",
- "r2d2_sqlite",
- "rand_core 0.6.4",
- "regex",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "tokio-util",
- "tower",
- "tower-http",
- "tracing",
- "tracing-subscriber",
-]
 
 [[package]]
 name = "form_urlencoded"

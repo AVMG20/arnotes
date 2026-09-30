@@ -1,5 +1,5 @@
-//! Instance admin page (`#/admin` in the app, API under `/api/system`): who is on this Folio
-//! instance, and its database backups. Instance admins are the accounts in `FOLIO_ADMIN_EMAILS`
+//! Instance admin page (`#/admin` in the app, API under `/api/system`): who is on this Arnotes
+//! instance, and its database backups. Instance admins are the accounts in `ARNOTES_ADMIN_EMAILS`
 //! (comma-separated), else the first account created (backup.rs `is_instance_admin`); they sign in
 //! normally, there is no separate key.
 //!
@@ -12,9 +12,9 @@
 //! * `GET  /system/logs?level=&q=&before=&limit=` recent log lines (logbuf.rs), newest first
 //!
 //! Restores never swap the database under the running app: the checked file is parked as
-//! `folio-restore-pending.db` next to the database and the server shuts down gracefully (Docker's
+//! `arnotes-restore-pending.db` next to the database and the server shuts down gracefully (Docker's
 //! `restart: unless-stopped` starts it again). On startup [`apply_pending_restore`] first saves
-//! the current database as `backups/folio-pre-restore-<stamp>.db` (never pruned), then moves the
+//! the current database as `backups/arnotes-pre-restore-<stamp>.db` (never pruned), then moves the
 //! pending file into place, so the normal migrations run on it and a wrong restore can be undone.
 use axum::{
     body::Body,
@@ -30,12 +30,12 @@ use std::{path::{Path, PathBuf}, time::{Duration, UNIX_EPOCH}};
 
 use crate::{backup, ApiError, ApiResult, AppState};
 
-/// Tables a Folio database must have to be accepted as a restore.
+/// Tables a Arnotes database must have to be accepted as a restore.
 const REQUIRED_TABLES: [&str; 6] = ["members", "groups", "group_members", "projects", "tasks", "sessions"];
 /// Largest database accepted for a restore.
 pub const MAX_RESTORE_BYTES: usize = 512 * 1024 * 1024;
 
-fn pending_path(db_path: &Path) -> PathBuf { data_dir(db_path).join("folio-restore-pending.db") }
+fn pending_path(db_path: &Path) -> PathBuf { data_dir(db_path).join("arnotes-restore-pending.db") }
 fn data_dir(db_path: &Path) -> PathBuf {
     db_path.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."))
 }
@@ -101,7 +101,7 @@ pub async fn overview(State(state): State<AppState>, headers: HeaderMap) -> ApiR
             "users": users,
             "database_bytes": std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0),
             "backups": {
-                "interval_hours": env_u64("FOLIO_BACKUP_INTERVAL_HOURS", 24), "keep": env_u64("FOLIO_BACKUP_KEEP", 7),
+                "interval_hours": env_u64("ARNOTES_BACKUP_INTERVAL_HOURS", 24), "keep": env_u64("ARNOTES_BACKUP_KEEP", 7),
                 "s3": s3, "restore_pending": pending_path(&db_path).exists(),
             },
         })))
@@ -188,7 +188,7 @@ pub async fn download(State(state): State<AppState>, headers: HeaderMap, UrlPath
 // Restore
 // ---------------------------------------------------------------------------------------------
 
-/// Is `path` a healthy Folio database? `Err` carries a message for the admin.
+/// Is `path` a healthy Arnotes database? `Err` carries a message for the admin.
 fn check_database(path: &Path) -> Result<(), String> {
     let mut head = [0u8; 16];
     use std::io::Read;
@@ -201,7 +201,7 @@ fn check_database(path: &Path) -> Result<(), String> {
     for table in REQUIRED_TABLES {
         let found: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)", [table], |r| r.get(0))
             .map_err(|e| e.to_string())?;
-        if !found { return Err(format!("Not a Folio database (no `{table}` table)")); }
+        if !found { return Err(format!("Not a Arnotes database (no `{table}` table)")); }
     }
     Ok(())
 }
@@ -230,7 +230,7 @@ fn park_and_restart(state: &AppState, staged: &Path, actor: i64, source: &str) -
 pub async fn restore_backup(State(state): State<AppState>, headers: HeaderMap, UrlPath(file): UrlPath<String>) -> ApiResult<Value> {
     let actor = require_admin(&state, &headers).await?;
     let source = backup_file(&state, &file)?;
-    let staged = data_dir(state.db.path()).join(format!("folio-restore-upload-{}.db", crate::security::random_token()));
+    let staged = data_dir(state.db.path()).join(format!("arnotes-restore-upload-{}.db", crate::security::random_token()));
     let st = state.clone();
     tokio::task::spawn_blocking(move || {
         std::fs::copy(&source, &staged).map_err(server_error)?;
@@ -241,7 +241,7 @@ pub async fn restore_backup(State(state): State<AppState>, headers: HeaderMap, U
 /// `POST /system/restore` (multipart, field `file`).
 pub async fn restore_upload(State(state): State<AppState>, headers: HeaderMap, mut multipart: Multipart) -> ApiResult<Value> {
     let actor = require_admin(&state, &headers).await?;
-    let staged = data_dir(state.db.path()).join(format!("folio-restore-upload-{}.db", crate::security::random_token()));
+    let staged = data_dir(state.db.path()).join(format!("arnotes-restore-upload-{}.db", crate::security::random_token()));
     let mut found = false;
     while let Some(mut field) = multipart.next_field().await.map_err(|_| crate::bad_request("Upload failed"))? {
         if field.name() != Some("file") { continue; }
@@ -266,8 +266,8 @@ pub async fn restore_upload(State(state): State<AppState>, headers: HeaderMap, m
 }
 
 /// Startup (before the database is opened): applies a pending restore. The current database is
-/// saved as `backups/folio-pre-restore-<stamp>.db` first; if that fails the restore is abandoned
-/// (the pending file is renamed `folio-restore-failed-<stamp>.db`) and the current data stays.
+/// saved as `backups/arnotes-pre-restore-<stamp>.db` first; if that fails the restore is abandoned
+/// (the pending file is renamed `arnotes-restore-failed-<stamp>.db`) and the current data stays.
 pub fn apply_pending_restore(db_path: &str) {
     let db_path = Path::new(db_path);
     let pending = pending_path(db_path);
@@ -276,14 +276,14 @@ pub fn apply_pending_restore(db_path: &str) {
     if db_path.exists() {
         let dir = backup::backup_dir(db_path);
         // Short random suffix: two restores within one second must not collide (VACUUM INTO won't overwrite).
-        let target = dir.join(format!("folio-pre-restore-{stamp}-{}.db", &crate::security::random_token()[..6]));
+        let target = dir.join(format!("arnotes-pre-restore-{stamp}-{}.db", &crate::security::random_token()[..6]));
         let saved = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| {
             let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
             conn.execute("VACUUM INTO ?", [target.to_string_lossy().as_ref()]).map_err(|e| e.to_string())
         });
         if let Err(e) = saved {
             tracing::error!(error = %e, "restore abandoned: could not save the current database first");
-            let _ = std::fs::rename(&pending, data_dir(db_path).join(format!("folio-restore-failed-{stamp}.db")));
+            let _ = std::fs::rename(&pending, data_dir(db_path).join(format!("arnotes-restore-failed-{stamp}.db")));
             return;
         }
         for suffix in ["", "-wal", "-shm"] {
@@ -307,7 +307,7 @@ mod tests {
     #[test]
     fn pending_restore_replaces_the_database_and_keeps_the_old_one() {
         let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("folio.db");
+        let db = dir.path().join("arnotes.db");
         let make = |path: &Path, name: &str| {
             let c = Connection::open(path).unwrap();
             c.execute_batch(&format!("CREATE TABLE members(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO members(name) VALUES('{name}');")).unwrap();
@@ -318,7 +318,7 @@ mod tests {
         let name: String = Connection::open(&db).unwrap().query_row("SELECT name FROM members", [], |r| r.get(0)).unwrap();
         assert_eq!(name, "restored");
         assert!(!pending_path(&db).exists());
-        // The integration tests point FOLIO_BACKUP_DIR at a shared directory: find our copy there.
+        // The integration tests point ARNOTES_BACKUP_DIR at a shared directory: find our copy there.
         let backups = backup::backup_dir(&db);
         let kept = std::fs::read_dir(&backups).unwrap().flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -330,14 +330,14 @@ mod tests {
     }
 
     #[test]
-    fn only_healthy_folio_databases_are_accepted() {
+    fn only_healthy_arnotes_databases_are_accepted() {
         let dir = tempfile::tempdir().unwrap();
         let junk = dir.path().join("junk.db");
         std::fs::write(&junk, b"definitely not sqlite, just some bytes").unwrap();
         assert!(check_database(&junk).unwrap_err().contains("not an SQLite"));
         let other = dir.path().join("other.db");
         Connection::open(&other).unwrap().execute_batch("CREATE TABLE members(id INTEGER);").unwrap();
-        assert!(check_database(&other).unwrap_err().contains("Not a Folio database"));
+        assert!(check_database(&other).unwrap_err().contains("Not a Arnotes database"));
         let good = dir.path().join("good.db");
         let c = Connection::open(&good).unwrap();
         for t in REQUIRED_TABLES { c.execute_batch(&format!("CREATE TABLE {t}(id INTEGER);")).unwrap(); }

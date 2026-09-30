@@ -17,7 +17,7 @@ const busy = ref(false)
 const error = ref('')
 // Sign-up is offered when the instance allows it, or when the visitor holds an invite.
 const signupEnabled = ref(true)
-// Demo instance (FOLIO_DEMO=1): wiped + reseeded on every deploy, so the fixed demo accounts are
+// Demo instance (ARNOTES_DEMO=1): wiped + reseeded on every deploy, so the fixed demo accounts are
 // safe to surface directly.
 const demoEnabled = ref(false)
 onMounted(async () => {
@@ -38,8 +38,8 @@ async function submit() {
 }
 function demoFill(as: 'member' | 'client') {
   mode.value = 'login'
-  email.value = as === 'member' ? 'olivia@folio.team' : 'client@folio.team'
-  password.value = 'folio-demo'
+  email.value = as === 'member' ? 'olivia@arnotes.team' : 'client@arnotes.team'
+  password.value = 'arnotes-demo'
   void submit()
 }
 </script>
@@ -54,7 +54,7 @@ function demoFill(as: 'member' | 'client') {
     <form class="relative w-full max-w-[360px]" @submit.prevent="submit">
       <div class="mb-8 flex items-center gap-2.5">
         <Logo :size="28" />
-        <span class="text-lg font-bold tracking-tight">folio</span>
+        <span class="text-lg font-bold tracking-tight">arnotes</span>
       </div>
       <h1 class="text-2xl font-semibold tracking-tight">{{ mode === 'login' ? 'Sign in' : 'Create your account' }}</h1>
       <p v-if="inviteGroup" class="mt-1 text-muted-foreground">to join <strong class="text-foreground">{{ inviteGroup }}</strong></p>

@@ -15,15 +15,15 @@ static UPLOADS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
 fn init_env() {
     INIT.call_once(|| {
-        let base = std::env::temp_dir().join(format!("folio-tests-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("arnotes-tests-{}", std::process::id()));
         let statics = base.join("dist");
         std::fs::create_dir_all(&statics).unwrap();
-        std::fs::write(statics.join("index.html"), "<!doctype html><title>Folio</title><div id=app></div>").unwrap();
+        std::fs::write(statics.join("index.html"), "<!doctype html><title>Arnotes</title><div id=app></div>").unwrap();
         // Set once, before anything reads them (config/attachments cache these in OnceLocks).
-        std::env::set_var("FOLIO_UPLOAD_DIR", base.join("uploads"));
-        std::env::set_var("FOLIO_MAX_UPLOAD_MB", "1");
-        std::env::set_var("FOLIO_DEMO", "0");
-        std::env::set_var("FOLIO_BACKUP_DIR", base.join("backups"));
+        std::env::set_var("ARNOTES_UPLOAD_DIR", base.join("uploads"));
+        std::env::set_var("ARNOTES_MAX_UPLOAD_MB", "1");
+        std::env::set_var("ARNOTES_DEMO", "0");
+        std::env::set_var("ARNOTES_BACKUP_DIR", base.join("backups"));
         std::env::set_var("STATIC_DIR", &statics);
     });
 }
@@ -36,13 +36,13 @@ impl TestApp {
     fn new(ip: u8) -> Self {
         init_env();
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("folio.db");
+        let path = dir.path().join("arnotes.db");
         let state = open_state(path.to_str().unwrap()).unwrap();
         TestApp { app: build_app(state.clone()), state, dir, ip: [10, 1, 0, ip] }
     }
     /// A second server process on the same database file ("restart").
     fn restart(&self) -> Router {
-        let path = self.dir.path().join("folio.db");
+        let path = self.dir.path().join("arnotes.db");
         build_app(open_state(path.to_str().unwrap()).unwrap())
     }
 
@@ -67,7 +67,7 @@ impl TestApp {
     /// Session cookie for a member with an active group.
     fn session(&self, member_id: i64, group_id: Option<i64>) -> String {
         let token = self.exec(|db| security::create_session(db, member_id, group_id).unwrap());
-        format!("folio_session={token}")
+        format!("arnotes_session={token}")
     }
 
     async fn send(&self, app: &Router, req: Request<Body>) -> Res {
@@ -315,7 +315,7 @@ async fn attachment_size_limit() {
     let (_, _, cookie, project) = t.workspace("files").await;
     let task = t.task(&cookie, project, "Files").await["id"].as_i64().unwrap();
     let upload = |bytes: usize| {
-        let boundary = "folioboundary";
+        let boundary = "arnotesboundary";
         let mut body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\n").into_bytes();
         body.extend(std::iter::repeat_n(b'x', bytes));
         body.extend(format!("\r\n--{boundary}--\r\n").into_bytes());
@@ -326,7 +326,7 @@ async fn attachment_size_limit() {
     let ok = t.send(&t.app, upload(10_000)).await;
     assert_eq!(ok.status, StatusCode::OK, "{:?}", ok.body);
     assert_eq!(ok.body[0]["size"].as_i64(), Some(10_000));
-    let too_big = t.send(&t.app, upload(1024 * 1024 + 10)).await; // FOLIO_MAX_UPLOAD_MB=1 in tests
+    let too_big = t.send(&t.app, upload(1024 * 1024 + 10)).await; // ARNOTES_MAX_UPLOAD_MB=1 in tests
     assert_eq!(too_big.status, StatusCode::PAYLOAD_TOO_LARGE, "{:?}", too_big.body);
     let list = t.call("GET", &format!("/api/tasks/{task}/attachments"), Some(&cookie), None).await;
     assert_eq!(list.body.as_array().unwrap().len(), 1, "the oversized file was not stored");
@@ -427,7 +427,7 @@ async fn admin_backup_writes_a_snapshot() {
     let res = t.call("POST", "/api/admin/backup", Some(&t.session(first, None)), None).await;
     assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
     let file = res.body["file"].as_str().unwrap();
-    assert!(file.starts_with("folio-") && file.ends_with(".db"), "{file}");
+    assert!(file.starts_with("arnotes-") && file.ends_with(".db"), "{file}");
     let path = backup::backup_dir(t.state.db.path()).join(file);
     let copy = Connection::open(&path).unwrap();
     let n: i64 = copy.query_row("SELECT COUNT(*) FROM members", [], |r| r.get(0)).unwrap();
@@ -467,12 +467,12 @@ async fn instance_admin_page_backups_and_restore() {
     assert_eq!(dl.status, StatusCode::OK);
     assert!(dl.headers.get("content-disposition").unwrap().to_str().unwrap().contains(&file));
     assert!(dl.body.as_str().unwrap().starts_with("SQLite format 3"));
-    assert_eq!(t.call("GET", "/api/system/backups/..%2Ffolio.db", Some(&admin), None).await.status, StatusCode::NOT_FOUND);
-    assert_eq!(t.call("GET", "/api/system/backups/folio.db", Some(&admin), None).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(t.call("GET", "/api/system/backups/..%2Farnotes.db", Some(&admin), None).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(t.call("GET", "/api/system/backups/arnotes.db", Some(&admin), None).await.status, StatusCode::NOT_FOUND);
 
-    // Uploads must be healthy Folio databases.
+    // Uploads must be healthy Arnotes databases.
     let upload = |bytes: Vec<u8>| {
-        let boundary = "folioboundary";
+        let boundary = "arnotesboundary";
         let mut body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"x.db\"\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes();
         body.extend(bytes);
         body.extend(format!("\r\n--{boundary}--\r\n").into_bytes());
@@ -523,9 +523,9 @@ async fn readers_cannot_write() {
     assert_eq!(count, 0, "write_tx rolls back on Err");
 }
 
-// ---------- FOLIO_DEMO ----------
+// ---------- ARNOTES_DEMO ----------
 // `open_state_with` takes the demo flag directly (instead of reading the process-wide
-// `FOLIO_DEMO` env var) so these can run concurrently with every other test.
+// `ARNOTES_DEMO` env var) so these can run concurrently with every other test.
 
 #[tokio::test]
 async fn demo_login_works_only_in_demo_mode() {
@@ -542,23 +542,23 @@ async fn demo_login_works_only_in_demo_mode() {
     // Demo mode: /auth/config advertises it, and both seeded accounts sign in with the fixed
     // demo password.
     let demo_dir = tempfile::tempdir().unwrap();
-    let demo_state = open_state_with(demo_dir.path().join("folio.db").to_str().unwrap(), true).unwrap();
+    let demo_state = open_state_with(demo_dir.path().join("arnotes.db").to_str().unwrap(), true).unwrap();
     let demo_app = build_app(demo_state.clone());
     let mut cfg_req = Request::builder().uri("/api/auth/config").header("host", "localhost:3001").body(Body::empty()).unwrap();
     cfg_req.extensions_mut().insert(ConnectInfo(SocketAddr::from(([10, 9, 0, 1], 40000))));
     let cfg = demo_app.clone().oneshot(cfg_req).await.unwrap();
     let cfg_body: Value = serde_json::from_slice(&cfg.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(cfg_body["demo"], true);
-    let res = login(2, &demo_app, "olivia@folio.team", "folio-demo").await.unwrap();
+    let res = login(2, &demo_app, "olivia@arnotes.team", "arnotes-demo").await.unwrap();
     assert_eq!(res.status(), StatusCode::OK, "team member demo login");
-    let res = login(3, &demo_app, "client@folio.team", "folio-demo").await.unwrap();
+    let res = login(3, &demo_app, "client@arnotes.team", "arnotes-demo").await.unwrap();
     assert_eq!(res.status(), StatusCode::OK, "client demo login");
 
-    // Production (no FOLIO_DEMO): nothing was seeded, so the same credentials don't exist.
+    // Production (no ARNOTES_DEMO): nothing was seeded, so the same credentials don't exist.
     let prod = &TestApp::new(94);
     let cfg = prod.call("GET", "/api/auth/config", None, None).await;
     assert_eq!(cfg.body["demo"], false);
-    let res = login(4, &prod.app, "olivia@folio.team", "folio-demo").await.unwrap();
+    let res = login(4, &prod.app, "olivia@arnotes.team", "arnotes-demo").await.unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "no demo account outside demo mode");
 }
 
@@ -575,7 +575,7 @@ async fn demo_start_wipes_pre_existing_data() {
     let _uploads = UPLOADS.write().await;
     init_env();
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("folio.db");
+    let path = dir.path().join("arnotes.db");
     let path = path.to_str().unwrap();
 
     // A real (non-demo) instance with real data...
@@ -590,17 +590,17 @@ async fn demo_start_wipes_pre_existing_data() {
         // Dropped at the end of this block, closing every connection so the file can be replaced.
     }
 
-    // ...started again with FOLIO_DEMO on wipes it completely and reseeds the demo workspace fresh.
+    // ...started again with ARNOTES_DEMO on wipes it completely and reseeds the demo workspace fresh.
     let state = open_state_with(path, true).unwrap();
     let app = build_app(state.clone());
     let real: i64 = state.db.writer().query_row("SELECT COUNT(*) FROM members WHERE email='real@example.com'", [], |r| r.get(0)).unwrap();
     assert_eq!(real, 0, "pre-existing data must be wiped when demo mode starts");
-    let olivia: i64 = state.db.writer().query_row("SELECT COUNT(*) FROM members WHERE email='olivia@folio.team'", [], |r| r.get(0)).unwrap();
+    let olivia: i64 = state.db.writer().query_row("SELECT COUNT(*) FROM members WHERE email='olivia@arnotes.team'", [], |r| r.get(0)).unwrap();
     assert_eq!(olivia, 1, "demo workspace must be reseeded fresh");
 
     let mut req = Request::builder().method("POST").uri("/api/auth/login").header("host", "localhost:3001")
         .header("content-type", "application/json")
-        .body(Body::from(json!({"email":"olivia@folio.team","password":"folio-demo"}).to_string())).unwrap();
+        .body(Body::from(json!({"email":"olivia@arnotes.team","password":"arnotes-demo"}).to_string())).unwrap();
     req.extensions_mut().insert(ConnectInfo(SocketAddr::from(([10, 9, 0, 5], 40000))));
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK, "seeded demo account can sign in after the wipe+reseed");
@@ -609,7 +609,7 @@ async fn demo_start_wipes_pre_existing_data() {
 // ---------- Notes (notes.rs) + AI (ai.rs) ----------
 
 fn multipart_req(uri: &str, cookie: &str, filename: &str, bytes: &[u8]) -> Request<Body> {
-    let boundary = "folioboundary";
+    let boundary = "arnotesboundary";
     let mut body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes();
     body.extend_from_slice(bytes);
     body.extend(format!("\r\n--{boundary}--\r\n").into_bytes());

@@ -1,7 +1,7 @@
 # Coolify deploys this as "Docker Compose from a git repo" — see DEPLOY.md.
 #
 # Coolify auto-generates a domain for a service+port pair named
-# SERVICE_FQDN_<SERVICE>_<PORT> (here: SERVICE_FQDN_FOLIO_3000). You don't need
+# SERVICE_FQDN_<SERVICE>_<PORT> (here: SERVICE_FQDN_ARNOTES_3000). You don't need
 # to set it yourself; Coolify injects it and wires its Traefik proxy
 # (including WebSocket upgrades for /api/ws) to this service automatically.
 #
@@ -9,7 +9,7 @@
 # below to reach the app at http://localhost:3000.
 
 services:
-  folio:
+  arnotes:
     build:
       context: .
       dockerfile: Dockerfile
@@ -21,31 +21,31 @@ services:
     expose:
       - "3000"
     environment:
-      DATABASE_URL: /data/folio.db
+      DATABASE_URL: /data/arnotes.db
       PORT: 3000
       STATIC_DIR: /app/dist
-      # Security settings — see DEPLOY.md "Production checklist". The Dockerfile sets FOLIO_SECURE_COOKIE=1.
+      # Security settings — see DEPLOY.md "Production checklist". The Dockerfile sets ARNOTES_SECURE_COOKIE=1.
       # Trusted proxy hops: 1 = one reverse proxy; 2 = e.g. Cloudflare (proxied) in front of it.
-      FOLIO_TRUST_PROXY: ${FOLIO_TRUST_PROXY:-1}
-      FOLIO_ORIGIN: ${FOLIO_ORIGIN:-}
-      FOLIO_ALLOW_SIGNUP: ${FOLIO_ALLOW_SIGNUP:-1}
+      ARNOTES_TRUST_PROXY: ${ARNOTES_TRUST_PROXY:-1}
+      ARNOTES_ORIGIN: ${ARNOTES_ORIGIN:-}
+      ARNOTES_ALLOW_SIGNUP: ${ARNOTES_ALLOW_SIGNUP:-1}
       # Demo instance is OFF by default. Set to 1 for a throwaway public demo: wipes and reseeds
-      # the database (and uploads) on every start/deploy. Local dev: FOLIO_DEMO=1 cargo run.
-      FOLIO_DEMO: ${FOLIO_DEMO:-0}
+      # the database (and uploads) on every start/deploy. Local dev: ARNOTES_DEMO=1 cargo run.
+      ARNOTES_DEMO: ${ARNOTES_DEMO:-0}
       # Online SQLite backups into /data/backups (VACUUM INTO). 0 disables the schedule.
-      FOLIO_BACKUP_INTERVAL_HOURS: ${FOLIO_BACKUP_INTERVAL_HOURS:-24}
-      FOLIO_BACKUP_KEEP: ${FOLIO_BACKUP_KEEP:-7}
+      ARNOTES_BACKUP_INTERVAL_HOURS: ${ARNOTES_BACKUP_INTERVAL_HOURS:-24}
+      ARNOTES_BACKUP_KEEP: ${ARNOTES_BACKUP_KEEP:-7}
       # Optional off-site copy in an S3-compatible bucket (all four set = on).
-      FOLIO_BACKUP_S3_ENDPOINT: ${FOLIO_BACKUP_S3_ENDPOINT:-}
-      FOLIO_BACKUP_S3_BUCKET: ${FOLIO_BACKUP_S3_BUCKET:-}
-      FOLIO_BACKUP_S3_ACCESS_KEY_ID: ${FOLIO_BACKUP_S3_ACCESS_KEY_ID:-}
-      FOLIO_BACKUP_S3_SECRET_ACCESS_KEY: ${FOLIO_BACKUP_S3_SECRET_ACCESS_KEY:-}
-      FOLIO_BACKUP_S3_REGION: ${FOLIO_BACKUP_S3_REGION:-}
-      FOLIO_BACKUP_S3_PREFIX: ${FOLIO_BACKUP_S3_PREFIX:-}
+      ARNOTES_BACKUP_S3_ENDPOINT: ${ARNOTES_BACKUP_S3_ENDPOINT:-}
+      ARNOTES_BACKUP_S3_BUCKET: ${ARNOTES_BACKUP_S3_BUCKET:-}
+      ARNOTES_BACKUP_S3_ACCESS_KEY_ID: ${ARNOTES_BACKUP_S3_ACCESS_KEY_ID:-}
+      ARNOTES_BACKUP_S3_SECRET_ACCESS_KEY: ${ARNOTES_BACKUP_S3_SECRET_ACCESS_KEY:-}
+      ARNOTES_BACKUP_S3_REGION: ${ARNOTES_BACKUP_S3_REGION:-}
+      ARNOTES_BACKUP_S3_PREFIX: ${ARNOTES_BACKUP_S3_PREFIX:-}
       # Who may open the instance admin page (#/admin); empty = the first account on the instance.
-      FOLIO_ADMIN_EMAILS: ${FOLIO_ADMIN_EMAILS:-}
+      ARNOTES_ADMIN_EMAILS: ${ARNOTES_ADMIN_EMAILS:-}
     volumes:
-      - folio-data:/data
+      - arnotes-data:/data
     # The server needs no Linux capabilities (unprivileged port 3000, non-root user).
     cap_drop:
       - ALL
@@ -60,4 +60,4 @@ services:
       start_period: 10s
 
 volumes:
-  folio-data:
+  arnotes-data:

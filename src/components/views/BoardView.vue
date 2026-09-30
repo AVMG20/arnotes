@@ -33,7 +33,7 @@ const projectEmpty = computed(() => activeProject.value != null && !data.value.t
 // Done/Cancelled start collapsed and remember whatever the user does with them (status columns only —
 // other group-by modes reset each visit since their column set varies per project).
 // Workflow-state columns: stored per state id ('state-12': true/false); unset → closed categories collapsed.
-const STATUS_COLLAPSE_KEY = 'folio-board-collapsed-states'
+const STATUS_COLLAPSE_KEY = 'arnotes-board-collapsed-states'
 function readCollapsedStates(): Record<string, boolean> {
   try { return JSON.parse(localStorage.getItem(STATUS_COLLAPSE_KEY) ?? '{}') ?? {} } catch { return {} }
 }

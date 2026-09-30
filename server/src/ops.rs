@@ -1,7 +1,7 @@
 // Operations plumbing: structured logging, request ids + access log, readiness probe and graceful
 // shutdown.
 //
-//   RUST_LOG        tracing filter (default `info`), e.g. `folio_server=debug,tower_http=info`
+//   RUST_LOG        tracing filter (default `info`), e.g. `arnotes_server=debug,tower_http=info`
 //
 // Access log: one `request` event per HTTP request with method, path (secrets in invite paths
 // redacted, no query string), status, latency and `request_id` (`x-request-id`, taken from the

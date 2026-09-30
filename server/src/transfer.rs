@@ -424,7 +424,7 @@ fn export_json(db: &Connection, d: &ExportData) -> Result<String, ApiError> {
         })
     }).collect();
     let body = json!({
-        "format": "folio-project", "version": 1, "exported_at": exported_at,
+        "format": "arnotes-project", "version": 1, "exported_at": exported_at,
         "project": {"name": d.project_name, "identifier": d.identifier, "description": d.description},
         "states": d.states.iter().map(|s| json!({"name": s.name, "category": s.category, "color": s.color})).collect::<Vec<_>>(),
         "properties": d.fields.iter().map(|f| json!({"name": f.name, "kind": f.kind, "options": f.options})).collect::<Vec<_>>(),

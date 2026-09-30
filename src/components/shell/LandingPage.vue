@@ -14,7 +14,7 @@ import Github from './GithubIcon.vue'
  * Public marketing page for logged-out visitors. The product shot is a live HTML mock built from the
  * real UI atoms (status glyphs, priority bars, avatars), so it stays crisp at any size and in both themes.
  */
-const REPO = 'https://github.com/AVMG20/rustana'
+const REPO = 'https://github.com/AVMG20/arnotes'
 const login = () => { location.hash = '#/login' }
 const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 
@@ -72,7 +72,7 @@ const stack = [
     <!-- Nav -->
     <header class="sticky top-0 z-40 border-b border-border/60 bg-background/90 backdrop-blur-sm">
       <div class="mx-auto flex h-14 max-w-6xl items-center gap-6 px-5">
-        <a href="/" class="flex items-center gap-2"><Logo :size="24" /><span class="text-[15px] font-bold tracking-tight">folio</span></a>
+        <a href="/" class="flex items-center gap-2"><Logo :size="24" /><span class="text-[15px] font-bold tracking-tight">arnotes</span></a>
         <nav class="hidden items-center gap-5 text-[13px] text-muted-foreground md:flex">
           <button class="hover:text-foreground" @click="scrollTo('features')">Features</button>
           <button class="hover:text-foreground" @click="scrollTo('performance')">Performance</button>
@@ -99,7 +99,7 @@ const stack = [
           Project management<br class="hidden md:block" /> that <span class="bg-gradient-to-r from-primary to-[#ffb35c] bg-clip-text text-transparent">keeps up with you.</span>
         </h1>
         <p class="mx-auto mt-5 max-w-2xl text-base text-muted-foreground md:text-lg">
-          Folio is a fast, realtime workspace for planning and shipping work — boards, lists, timelines, custom workflows and an inbox that actually helps. Built in Rust. Yours to host.
+          Arnotes is a fast, realtime workspace for planning and shipping work — boards, lists, timelines, custom workflows and an inbox that actually helps. Built in Rust. Yours to host.
         </p>
         <div class="mt-8 flex flex-wrap items-center justify-center gap-3">
           <button class="inline-flex h-11 items-center gap-2 rounded-lg bg-primary px-5 text-sm font-semibold text-primary-foreground shadow-[0_8px_30px_-8px_var(--primary)] hover:brightness-110" @click="login">
@@ -118,7 +118,7 @@ const stack = [
         <div class="relative overflow-hidden rounded-2xl border bg-sidebar shadow-[0_40px_120px_-30px_rgb(0_0_0/.8)] [transform:perspective(2400px)_rotateX(6deg)]">
           <div class="flex h-9 items-center gap-1.5 border-b px-3">
             <span class="size-2.5 rounded-full bg-[#ff5f57]" /><span class="size-2.5 rounded-full bg-[#febc2e]" /><span class="size-2.5 rounded-full bg-[#28c840]" />
-            <span class="mx-auto rounded-md bg-muted px-3 py-0.5 font-mono text-[10px] text-faint">folio.yourcompany.com</span>
+            <span class="mx-auto rounded-md bg-muted px-3 py-0.5 font-mono text-[10px] text-faint">arnotes.yourcompany.com</span>
           </div>
           <div class="flex h-[420px] text-left md:h-[480px]">
             <aside class="hidden w-48 shrink-0 flex-col gap-0.5 p-2.5 text-[12px] text-muted-foreground md:flex">
@@ -223,9 +223,9 @@ const stack = [
         <div class="overflow-hidden rounded-2xl border bg-background shadow-pop">
           <div class="flex h-9 items-center gap-1.5 border-b px-3"><span class="size-2.5 rounded-full bg-muted-foreground/30" /><span class="size-2.5 rounded-full bg-muted-foreground/30" /><span class="size-2.5 rounded-full bg-muted-foreground/30" /><span class="ml-2 font-mono text-[11px] text-faint">terminal</span></div>
           <pre class="overflow-x-auto p-5 font-mono text-[12.5px] leading-7"><span class="text-faint">$</span> git clone {{ REPO }}
-<span class="text-faint">$</span> cd rustana
+<span class="text-faint">$</span> cd arnotes
 <span class="text-faint">$</span> docker compose up -d --build
-<span class="text-emerald-500">✔</span> folio  <span class="text-faint">healthy ·</span> http://localhost:3000
+<span class="text-emerald-500">✔</span> arnotes  <span class="text-faint">healthy ·</span> http://localhost:3000
 <span class="text-faint"># or on Coolify: Docker Compose →</span> <span class="text-primary">/docker-compose.coolify.yml</span></pre>
         </div>
       </div>
@@ -237,7 +237,7 @@ const stack = [
       <div class="relative mx-auto max-w-3xl px-5 py-24 text-center">
         <Logo :size="40" class="mx-auto" />
         <h2 class="mt-6 text-3xl font-bold tracking-tight md:text-5xl">Free and open source. Forever.</h2>
-        <p class="mt-4 text-muted-foreground">Folio is MIT licensed. Use it, fork it, ship it to your clients — contributions welcome.</p>
+        <p class="mt-4 text-muted-foreground">Arnotes is MIT licensed. Use it, fork it, ship it to your clients — contributions welcome.</p>
         <div class="mt-8 flex flex-wrap justify-center gap-3">
           <button class="inline-flex h-11 items-center gap-2 rounded-lg bg-primary px-5 text-sm font-semibold text-primary-foreground hover:brightness-110" @click="login">Open the app <ArrowRight class="size-4" /></button>
           <a :href="REPO" target="_blank" rel="noopener" class="inline-flex h-11 items-center gap-2 rounded-lg border px-5 text-sm font-semibold hover:bg-accent"><Github class="size-4" /> View source</a>
@@ -247,7 +247,7 @@ const stack = [
 
     <footer class="border-t">
       <div class="mx-auto flex max-w-6xl flex-wrap items-center gap-4 px-5 py-6 text-xs text-faint">
-        <span class="flex items-center gap-2"><Logo :size="16" /> folio</span>
+        <span class="flex items-center gap-2"><Logo :size="16" /> arnotes</span>
         <span>MIT License</span>
         <a :href="REPO" target="_blank" rel="noopener" class="hover:text-foreground">GitHub</a>
         <button class="ml-auto hover:text-foreground" @click="login">Sign in</button>

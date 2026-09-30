@@ -3,7 +3,7 @@
 @custom-variant dark (&:is(.dark *));
 
 /*
- * Folio design tokens. Dark is the default look: near-black canvas, crisp hairline borders,
+ * Arnotes design tokens. Dark is the default look: near-black canvas, crisp hairline borders,
  * one loud accent (signal orange). Dense 13px UI type, Geist throughout.
  */
 :root {

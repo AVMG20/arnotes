@@ -39,7 +39,7 @@ async fn mcp_token_crud_stores_only_a_hash() {
     let t = &TestApp::new(90);
     let (group, _, admin, project) = t.workspace("mcptok").await;
     let (id, token) = make_token(t, &admin, scopes(json!([project]), "read", json!("none"), "read")).await;
-    assert!(token.starts_with("folio_mcp_") && token.len() == 53, "{token}");
+    assert!(token.starts_with("arnotes_mcp_") && token.len() == 55, "{token}");
     let (hash, prefix, stored): (String, String, String) = t.exec(|db| db.query_row("SELECT token_hash, prefix, scopes FROM mcp_tokens WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap());
     assert_eq!(hash, security::sha256_hex(&token));
     assert!(token.starts_with(&prefix) && prefix.len() < 20 && !stored.contains(&token));
@@ -82,7 +82,7 @@ async fn mcp_handshake_auth_and_transport_rules() {
     assert_eq!(init.status, StatusCode::OK);
     assert_eq!(init.body["id"], 7);
     assert_eq!(init.body["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(init.body["result"]["serverInfo"]["name"], "folio");
+    assert_eq!(init.body["result"]["serverInfo"]["name"], "arnotes");
     assert!(init.body["result"]["capabilities"]["tools"].is_object());
     let older = rpc(t, &token, "initialize", json!({"protocolVersion": "2025-03-26"})).await;
     assert_eq!(older.body["result"]["protocolVersion"], "2025-03-26");
@@ -115,7 +115,7 @@ async fn mcp_handshake_auth_and_transport_rules() {
     assert!(none.headers.get("www-authenticate").is_some());
     let cookie_only = post_mcp(t, &[("cookie", &admin)], json!({"jsonrpc":"2.0","id":1,"method":"ping"})).await;
     assert_eq!(cookie_only.status, StatusCode::UNAUTHORIZED, "cookies never authenticate /mcp");
-    let bogus = post_mcp(t, &[("authorization", "Bearer folio_mcp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")], json!({"jsonrpc":"2.0","id":1,"method":"ping"})).await;
+    let bogus = post_mcp(t, &[("authorization", "Bearer arnotes_mcp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")], json!({"jsonrpc":"2.0","id":1,"method":"ping"})).await;
     assert_eq!(bogus.status, StatusCode::UNAUTHORIZED);
     let evil = post_mcp(t, &[("authorization", &auth), ("origin", "https://evil.example")], json!({"jsonrpc":"2.0","id":1,"method":"ping"})).await;
     assert_eq!(evil.status, StatusCode::FORBIDDEN, "foreign browser origins are rejected");

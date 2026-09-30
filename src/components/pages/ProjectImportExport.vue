@@ -132,7 +132,7 @@ const okCount = computed(() => check.value?.created ?? 0)
       <template v-else>
         <p class="text-xs text-muted-foreground">
           Bring in tasks from a spreadsheet: a header row plus one task per row (up to 5,000). You choose which column is the title, status, assignee and so on
-          on the next step — nothing is created until you confirm. Files exported from Folio import as they are.
+          on the next step — nothing is created until you confirm. Files exported from Arnotes import as they are.
         </p>
         <input ref="fileInput" type="file" class="hidden" accept=".csv,.tsv,.txt,text/csv,text/plain" @change="onFile" />
         <Button size="sm" variant="outline" class="gap-1.5" @click="fileInput?.click()"><FileUp class="size-3.5" /> Choose CSV file…</Button>

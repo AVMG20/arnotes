@@ -22,11 +22,11 @@ WORKDIR /app/server
 COPY server/Cargo.toml server/Cargo.lock ./
 RUN mkdir -p src && echo "fn main() {}" > src/main.rs \
     && cargo build --release --locked ${CARGO_BUILD_JOBS:+--jobs $CARGO_BUILD_JOBS} \
-    && rm -rf src target/release/folio-server target/release/deps/folio_server-* target/release/.fingerprint/folio-server-*
+    && rm -rf src target/release/arnotes-server target/release/deps/arnotes_server-* target/release/.fingerprint/arnotes-server-*
 COPY server/src ./src
 RUN cargo build --release --locked ${CARGO_BUILD_JOBS:+--jobs $CARGO_BUILD_JOBS} \
-    && strip target/release/folio-server \
-    && cp target/release/folio-server /folio-server \
+    && strip target/release/arnotes-server \
+    && cp target/release/arnotes-server /arnotes-server \
     && rm -rf target
 
 # ---- Stage 3: slim runtime ---------------------------------------------------
@@ -34,28 +34,28 @@ FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --create-home --uid 10001 folio
+    && useradd --system --create-home --uid 10001 arnotes
 
 WORKDIR /app
-COPY --from=server /folio-server /app/folio-server
+COPY --from=server /arnotes-server /app/arnotes-server
 COPY --from=frontend /app/dist /app/dist
 
-# /data holds the SQLite DB and /data/uploads (task attachments, FOLIO_UPLOAD_DIR default).
-RUN mkdir -p /data/uploads && chown -R folio:folio /app /data
+# /data holds the SQLite DB and /data/uploads (task attachments, ARNOTES_UPLOAD_DIR default).
+RUN mkdir -p /data/uploads && chown -R arnotes:arnotes /app /data
 
-ENV DATABASE_URL=/data/folio.db \
+ENV DATABASE_URL=/data/arnotes.db \
     PORT=3000 \
     STATIC_DIR=/app/dist \
-    FOLIO_SECURE_COOKIE=1 \
-    FOLIO_TRUST_PROXY=1 \
-    FOLIO_DEMO=0
+    ARNOTES_SECURE_COOKIE=1 \
+    ARNOTES_TRUST_PROXY=1 \
+    ARNOTES_DEMO=0
 
 VOLUME ["/data"]
 EXPOSE 3000
 
-USER folio
+USER arnotes
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
     CMD curl -fsS "http://127.0.0.1:${PORT}/api/ready" || exit 1
 
-CMD ["/app/folio-server"]
+CMD ["/app/arnotes-server"]

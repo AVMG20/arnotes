@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use super::{markdown, tokens::TokenAuth};
 use crate::{access, search, tasks::{self, Task}, ApiError, AppState};
 
-pub const INSTRUCTIONS: &str = "Folio is a project management app (projects → board columns = workflow states → tasks with keys like WEB-12) with a notes knowledge base. \
+pub const INSTRUCTIONS: &str = "Arnotes is a project management app (projects → board columns = workflow states → tasks with keys like WEB-12) with a notes knowledge base. \
 Start with list_projects to learn project keys, state names and people. Refer to tasks by key (WEB-12), projects by key (WEB), states by name (\"In Progress\"), people by name or \"me\". \
 Descriptions, comments and notes are Markdown (task lists `- [ ]` become checklists; #tags in notes are plain text). Changes are made as the token's owner and show up live for everyone.";
 

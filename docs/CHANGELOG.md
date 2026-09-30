@@ -15,6 +15,10 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-09-30 — Renamed Folio / rustana to Arnotes
+- [deploy] Everything is now called Arnotes: env vars `FOLIO_*` → `ARNOTES_*`, compose service `folio` → `arnotes` (so `SERVICE_FQDN_ARNOTES_3000`), volume `folio-data` → `arnotes-data`, database `/data/folio.db` → `/data/arnotes.db`, backups `arnotes-*.db`, S3 default prefix `arnotes/`, crate/binary `arnotes-server`, container user `arnotes` (same uid 10001). Older entries below keep the old names.
+- [breaking] Session cookie `arnotes_session` (everyone signs in again), MCP tokens `arnotes_mcp_…` (old `folio_mcp_` tokens are refused; create new ones), browser storage keys `arnotes-*` (theme/sidebar/view preferences reset once). Demo accounts are `@arnotes.team`, password `arnotes-demo`.
+
 ### 2026-09-30 — Fewer env vars; real instances skip the landing page
 - [deploy] Removed the server-wide AI fallback (`FOLIO_AI_API_KEY` / `_BASE_URL` / `_MODEL`): AI is configured per workspace only (Settings → AI); no key = off. `/workspace/ai` `source` is now `workspace | none`. Removed `FOLIO_LOG_JSON` (and the `json` feature of `tracing-subscriber`) and the `FOLIO_ALLOWED_ORIGINS` alias of `FOLIO_ORIGIN`. Both compose files no longer list `RUST_LOG`, `FOLIO_SECURE_COOKIE`, `FOLIO_MAX_UPLOAD_MB` (Dockerfile/code defaults still apply; add a line to the compose file to override) — so Coolify only shows sign-up, trusted proxy hops (`2` behind proxied Cloudflare), admin emails, backups/S3 and demo. `FOLIO_SEED_DEMO` / `FOLIO_DEMO_PASSWORD` were already dead (replaced by `FOLIO_DEMO`); delete them from Coolify. — `ai.rs`, `ai_settings.rs`, `ops.rs`, `security.rs`, `WorkspaceAiSettings.vue`, `docker-compose*.yml`, `DEPLOY.md`
 - [feature] The marketing landing page is shown only on a demo instance (`/auth/config` `demo`); elsewhere logged-out visitors land on sign-in directly, logged-in users on Home. — `App.vue`

@@ -60,7 +60,7 @@ type ApiResult<T> = Result<Json<T>, ApiError>;
 struct AppState {
     db: Db,
     events: broadcast::Sender<realtime::Event>,
-    /// Resolved once at startup from `FOLIO_DEMO` (tests set this explicitly instead of the
+    /// Resolved once at startup from `ARNOTES_DEMO` (tests set this explicitly instead of the
     /// process-wide env var, since tests run concurrently). Gates `demo_enabled` in `/auth/config`
     /// and whether `POST /auth/demo` exists at all (404 when off).
     demo_enabled: bool,
@@ -192,7 +192,7 @@ struct LoginInput { email: String, password: String }
 #[derive(Serialize)]
 struct AuthOutput {
     member: Option<Member>,
-    /// May open the instance admin page (`FOLIO_ADMIN_EMAILS`, else the first account).
+    /// May open the instance admin page (`ARNOTES_ADMIN_EMAILS`, else the first account).
     #[serde(skip_serializing_if = "std::ops::Not::not")] instance_admin: bool,
 }
 #[derive(Deserialize)]
@@ -337,7 +337,7 @@ async fn register(State(state): State<AppState>, Extension(ClientIp(ip)): Extens
     if !security::valid_email(&email) { return Err(bad_request("Enter a name and valid email")); }
     security::check_password(&input.password)?;
     security::check_register_rate(ip)?;
-    // With FOLIO_ALLOW_SIGNUP=0 only people holding a valid (not yet used) invite may sign up;
+    // With ARNOTES_ALLOW_SIGNUP=0 only people holding a valid (not yet used) invite may sign up;
     // an email-bound invite must match. The invite itself is consumed by /invites/{token}/accept.
     let invite = input.invite.as_deref().map(str::trim).filter(|t| !t.is_empty());
     if !security::config().allow_signup {
@@ -673,7 +673,7 @@ async fn delete_member(State(state): State<AppState>, headers: HeaderMap, Path(i
 // Websocket (`GET /api/ws`): upgrade, per-socket loop, presence and ephemeral relays live in
 // `realtime.rs` (`realtime::websocket`).
 
-/// Opens + migrates the database and builds the shared state, from `FOLIO_DEMO`. Used by `main`.
+/// Opens + migrates the database and builds the shared state, from `ARNOTES_DEMO`. Used by `main`.
 fn open_state(db_path: &str) -> Result<AppState, Box<dyn std::error::Error>> {
     open_state_with(db_path, db::demo_enabled())
 }
@@ -682,7 +682,7 @@ fn open_state(db_path: &str) -> Result<AppState, Box<dyn std::error::Error>> {
 /// process-wide env var — used directly by the tests so toggling demo mode never touches it
 /// (tests run concurrently and share one process).
 fn open_state_with(db_path: &str, demo: bool) -> Result<AppState, Box<dyn std::error::Error>> {
-    let upload_dir = attachments::configure(db_path)?; // FOLIO_UPLOAD_DIR / FOLIO_MAX_UPLOAD_MB
+    let upload_dir = attachments::configure(db_path)?; // ARNOTES_UPLOAD_DIR / ARNOTES_MAX_UPLOAD_MB
     if demo {
         // A demo instance is wiped clean and reseeded on every start (= every deploy), so nothing
         // ever accumulates: delete the SQLite file + its WAL/SHM sidecars and empty the uploads
@@ -721,7 +721,7 @@ fn open_state_with(db_path: &str, demo: bool) -> Result<AppState, Box<dyn std::e
         db::seed_demo(&conn, &demo_hash)?;
     }
     let (events, _) = broadcast::channel(1024);
-    let readers = env::var("FOLIO_DB_READERS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(8);
+    let readers = env::var("ARNOTES_DB_READERS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(8);
     let db = pool::Database::new(conn, db_path, readers)?;
     let search = search::Search::start(&db);
     Ok(AppState { db, events, demo_enabled: demo, ai: ai::AiConfig::new(), search })
@@ -729,7 +729,7 @@ fn open_state_with(db_path: &str, demo: bool) -> Result<AppState, Box<dyn std::e
 
 /// Deletes the SQLite file (+ `-wal`/`-shm` sidecars) and empties the uploads directory, so a demo
 /// instance starts every deploy from nothing before `db::seed_demo` repopulates it. Only ever
-/// called when `FOLIO_DEMO` is on.
+/// called when `ARNOTES_DEMO` is on.
 fn wipe_for_demo(db_path: &str, upload_dir: &std::path::Path) -> std::io::Result<()> {
     for suffix in ["", "-wal", "-shm"] {
         match std::fs::remove_file(format!("{db_path}{suffix}")) {
@@ -840,7 +840,7 @@ fn build_app(state: AppState) -> Router {
         .route("/health", get(|| async { "ok" }))
         .route("/ready", get(ops::ready))
         .route("/admin/backup", post(backup::trigger))
-        // Instance admin page (system.rs): FOLIO_ADMIN_EMAILS / first account.
+        // Instance admin page (system.rs): ARNOTES_ADMIN_EMAILS / first account.
         .route("/system/overview", get(system::overview))
         .route("/system/backups", get(system::backups).post(system::backup_now))
         .route("/system/backups/{file}", get(system::download))
@@ -871,14 +871,14 @@ fn build_app(state: AppState) -> Router {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ops::init_logging(); // RUST_LOG
-    let db_path = env::var("DATABASE_URL").unwrap_or_else(|_| "folio.db".into());
+    let db_path = env::var("DATABASE_URL").unwrap_or_else(|_| "arnotes.db".into());
     let state = open_state(&db_path).inspect_err(|e| tracing::error!(error = %e, "startup failed"))?;
     spawn_background(&state);
     let app = build_app(state.clone());
     let port = env::var("PORT").unwrap_or_else(|_| "3001".into()).parse::<u16>()?;
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    tracing::info!(port, "Folio running at http://localhost:{port}");
+    tracing::info!(port, "Arnotes running at http://localhost:{port}");
     // Graceful shutdown (SIGTERM / Ctrl+C): stop accepting, finish in-flight requests, close
     // websockets with 1001, checkpoint the WAL.
     axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())

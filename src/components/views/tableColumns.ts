@@ -76,7 +76,7 @@ export function sortTasks(tasks: Task[], sort: SortState, members: Member[], fie
 
 // ---------- per-project persistence: column widths + hidden columns ----------
 interface TableColumnPrefs { hidden: string[]; widths: Record<string, number> }
-const prefsKey = (projectId: number) => `folio-table-cols-${projectId}`
+const prefsKey = (projectId: number) => `arnotes-table-cols-${projectId}`
 
 export function loadColumnPrefs(projectId: number): TableColumnPrefs {
   try {

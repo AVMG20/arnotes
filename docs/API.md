@@ -1,6 +1,6 @@
-# Folio API contract
+# Arnotes API contract
 
-All routes are under `/api`, JSON in/out, cookie session (`folio_session`). Every workspace
+All routes are under `/api`, JSON in/out, cookie session (`arnotes_session`). Every workspace
 resource is scoped to the session's **active group** (workspace). Errors: `{ "error": "message" }`.
 
 **Request rules (security, enforced by middleware in `server/src/security.rs`):**
@@ -9,7 +9,7 @@ resource is scoped to the session's **active group** (workspace). Errors: `{ "er
   `multipart/form-data`.
 - State-changing requests and the `/ws` upgrade must come from our own origin: `Origin` host must
   equal the request `Host` (or `X-Forwarded-Host` behind a trusted proxy) or be listed in
-  `FOLIO_ORIGIN`; `Origin: null` and `Sec-Fetch-Site: cross-site|same-site` without Origin are
+  `ARNOTES_ORIGIN`; `Origin: null` and `Sec-Fetch-Site: cross-site|same-site` without Origin are
   rejected with `403 {"error":"Cross-origin request blocked"}`. Clients without Origin (curl) pass.
 - JSON bodies are capped at 1 MB (`413`); attachments have their own limit.
 - Rate limits answer `429 {"error":"Too many attempts. Try again in N seconds."}`.
@@ -122,7 +122,7 @@ interface ProjectMember { project_id: number; member_id: number; role: ProjectRo
 ## Auth & workspaces (groups)
 
 - `GET /auth/config` → `{signup_enabled: boolean, demo: boolean}` (public; `signup_enabled` is
-  `false` when `FOLIO_ALLOW_SIGNUP=0`; `demo` is `true` when `FOLIO_DEMO=1` — the frontend uses it
+  `false` when `ARNOTES_ALLOW_SIGNUP=0`; `demo` is `true` when `ARNOTES_DEMO=1` — the frontend uses it
   to show the landing page (`#/`) and the "preview the demo" links on the sign-in screen; without it logged-out
   visitors go straight to sign-in).
 - `POST /auth/register {name,email,password, invite?}` → `{member}` (+cookie). New users have no group yet.
@@ -135,7 +135,7 @@ interface ProjectMember { project_id: number; member_id: number; role: ProjectRo
   `401 "Invalid email or password"` (same timing for unknown emails). Rate limited per IP (30 burst,
   1 per 3 s) and per email (10 burst, 1 per minute; reset on success) → `429`.
   `GET /auth/me` → `{member|null}`. `POST /auth/logout` → 204, deletes the session server-side.
-- Session cookie: `folio_session`, `HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000` (+`Secure` over
+- Session cookie: `arnotes_session`, `HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000` (+`Secure` over
   HTTPS). Server-side sessions (`sessions` table): 7-day idle timeout (sliding), 30-day absolute
   lifetime, survive restarts; the active group is stored per session.
 - `GET /groups` → `{groups: Group[], active_group_id: number|null}`
@@ -224,7 +224,7 @@ Per-project display order of the task properties, used by the task panel and as 
 Anyone who can see the task (project viewer+, incl. Clients) may list, download and upload.
 Delete: the uploader, project editor/admin, or workspace Admin.
 - `GET /tasks/{id}/attachments` → `Attachment[]` (oldest first). Response header
-  `X-Max-Upload-Bytes` = per-file limit (`FOLIO_MAX_UPLOAD_MB`, default 25).
+  `X-Max-Upload-Bytes` = per-file limit (`ARNOTES_MAX_UPLOAD_MB`, default 25).
 - `POST /tasks/{id}/attachments` `multipart/form-data`, one or more file parts (any field name; non-file
   parts ignored; max 20 files) → `Attachment[]`. Streamed to disk; all-or-nothing per request. A file over
   the limit → `413`; the whole request body is capped at limit + 1 MB. Filenames are sanitised (path
@@ -450,7 +450,7 @@ inbox assigned/mention notifications).
   custom property (select → option label, multi-select → labels joined by ", ", person → email, checkbox → true/false).
   **Injection-safe:** every cell starting with `=`, `+`, `-`, `@` (or tab / CR) is prefixed with a single quote
   (`'=SUM(A1)`, `'-4`). The importer strips that quote again, so exports round-trip.
-- JSON: `{format:"folio-project", version:1, exported_at, project, states, properties, tasks:[{key, title, description
+- JSON: `{format:"arnotes-project", version:1, exported_at, project, states, properties, tasks:[{key, title, description
   (plain), description_doc (TipTap object), status, state, priority, assignee (email), start_date, due_date, labels
   (names), parent (key), created_at, completed_at, fields:{name: value}}]}` — raw values, no CSV escaping.
 - `400` for another `format`; `404` without project access.
@@ -499,7 +499,7 @@ task route (`access::require_task`), hidden from the inbox, and keep their attac
 - `POST /tasks/{id}/restore` (editor+) → Task — restores the sub-tasks deleted together with it (emits `task_changed` each);
   a sub-task whose parent is still trashed is detached. Writes a "restored the task" event.
 - `DELETE /tasks/{id}/permanent` (project admin; task must be in the trash) → 204 — hard delete (cascades, files swept).
-- Hourly purge deletes tasks trashed longer than `FOLIO_TRASH_DAYS` (default 30). Emits `trash_changed {project_id}`.
+- Hourly purge deletes tasks trashed longer than `ARNOTES_TRASH_DAYS` (default 30). Emits `trash_changed {project_id}`.
 
 **Saved views** (`server/src/views.rs`). `config` is an opaque JSON object (≤ 16 KB) owned by the frontend
 (`{layout, groupBy, filters}`). Max 100 views per member per project.
@@ -515,14 +515,14 @@ Personal tokens for the MCP server (`POST /mcp`, bearer auth, **not** under `/ap
 `Scopes = {projects: 'all' | number[], project_access: 'read' | 'write', notes: 'none' | 'all' | number[], notes_access: 'read' | 'write'}`
 — always intersected with the owner's current rights (project roles, Client clamp, archived projects, note visibility);
 with `notes: 'all'` project notes also need their project in `projects`; `create_note` needs `notes: 'all'` + write.
-`McpToken = {id, name, prefix ("folio_mcp_" + 6 chars), scopes, created_at, last_used_at|null, expires_at|null, expired}`
+`McpToken = {id, name, prefix ("arnotes_mcp_" + 6 chars), scopes, created_at, last_used_at|null, expires_at|null, expired}`
 - `GET /mcp/tokens` → McpToken[] (own, active workspace, not revoked; newest first)
 - `POST /mcp/tokens {name (1–80), scopes, expires_in_days?: 1–365|null}` → `McpToken & {token}` — the token
-  (`folio_mcp_` + 43 base64url chars, 256 bits) is returned **only here**. Listed project / note ids must be visible to the
+  (`arnotes_mcp_` + 43 base64url chars, 256 bits) is returned **only here**. Listed project / note ids must be visible to the
   caller (400 otherwise); max 20 active tokens per member (400).
 - `DELETE /mcp/tokens/{id}` → 204 (revoke; own tokens only, else 404). Effective on the next MCP request.
 
-`POST /mcp` (outside the `/api` cookie/CSRF guard): `Authorization: Bearer folio_mcp_…` only (cookies ignored → 401 with
+`POST /mcp` (outside the `/api` cookie/CSRF guard): `Authorization: Bearer arnotes_mcp_…` only (cookies ignored → 401 with
 `WWW-Authenticate: Bearer`), browser `Origin` must be the app's own (403), 120 req/min per token (429), 1 MB body, JSON-RPC 2.0
 (`initialize`, `notifications/*` → 202, `ping`, `tools/list`, `tools/call`), plain JSON responses, no session id. `GET /mcp` → 405.
 `last_used_at` is written at most once a minute. `/.well-known/*` → 404 JSON (no OAuth).
@@ -602,9 +602,9 @@ is scanned as a whole. Limits: title ≤ 200 chars (single line), content ≤ 50
 - `GET /notes/trash` → `TrashedNote[]` I may manage (my notes; Admins also every non-private note), latest first, max 500.
 - `POST /notes/{id}/restore` → Note (`404` unless trashed and manageable).
 - `DELETE /notes/{id}/permanent` → 204 (note must be in the trash, else `400 "Move the note to the trash first"`); its
-  attachment files are deleted immediately. Trashed notes are purged after `FOLIO_TRASH_DAYS` (default 30) by the hourly job.
+  attachment files are deleted immediately. Trashed notes are purged after `ARNOTES_TRASH_DAYS` (default 30) by the hourly job.
 - `POST /notes/{id}/attachments` `multipart/form-data` with **one** file part (edit rights) → `NoteAttachment`. Same storage,
-  size limit (`FOLIO_MAX_UPLOAD_MB`, `413`), filename sanitising and MIME detection as task attachments.
+  size limit (`ARNOTES_MAX_UPLOAD_MB`, `413`), filename sanitising and MIME detection as task attachments.
 - `GET /note-attachments/{id}[?download=1]` → file bytes, same hardened headers as `GET /attachments/{id}` (only vetted
   png/jpeg/gif/webp inline; `nosniff`; `CSP: sandbox`). Allowed for anyone who can see the note (trashed notes: whoever may
   manage them); otherwise `404`.
@@ -690,9 +690,9 @@ updated_at, updated_by)`. The key is write-only: it is stored as given (so it is
 ## Operations (`server/src/ops.rs`, `server/src/backup.rs`)
 - `GET /health` → `200 ok` (liveness, no DB). `GET /ready` → `200 ready` | `503` (DB query fails or
   shutting down). Neither is logged.
-- `POST /admin/backup` (signed in, **instance admin**: email in `FOLIO_ADMIN_EMAILS`, else the first
-  account on the instance) → `{ file, bytes, pruned }`; writes `VACUUM INTO <backup dir>/folio-YYYYMMDD-HHMM.db`
-  and prunes to `FOLIO_BACKUP_KEEP`. `403` for everyone else; `429` beyond 3 per burst / 1 per minute (instance-wide).
+- `POST /admin/backup` (signed in, **instance admin**: email in `ARNOTES_ADMIN_EMAILS`, else the first
+  account on the instance) → `{ file, bytes, pruned }`; writes `VACUUM INTO <backup dir>/arnotes-YYYYMMDD-HHMM.db`
+  and prunes to `ARNOTES_BACKUP_KEEP`. `403` for everyone else; `429` beyond 3 per burst / 1 per minute (instance-wide).
 - Instance admin page (`server/src/system.rs`, same instance-admin rule; `403` otherwise). `/auth/me`, login and
   register return `instance_admin: true` for them (the app shows Profile → Admin, route `#/admin`).
   - `GET /system/overview` → `{workspaces: {id, name, created_at, members, projects, tasks, notes}[], users: {id, name, email,
@@ -700,8 +700,8 @@ updated_at, updated_by)`. The key is write-only: it is stored as given (so it is
   - `GET /system/backups` → `{file, bytes, modified (unix s), pre_restore}[]`, newest first · `POST /system/backups` → like
     `POST /admin/backup` (+ `uploaded` when S3 is configured) · `GET /system/backups/{file}` → the file (attachment)
   - `POST /system/backups/{file}/restore` · `POST /system/restore` (multipart `file`, ≤ 512 MB) → `{restarting: true}`: the
-    file is checked (`400` with a reason otherwise), parked as `folio-restore-pending.db` and the server shuts down
-    gracefully; on the next start the current DB is saved as `backups/folio-pre-restore-<stamp>-<rand>.db` (never pruned)
+    file is checked (`400` with a reason otherwise), parked as `arnotes-restore-pending.db` and the server shuts down
+    gracefully; on the next start the current DB is saved as `backups/arnotes-pre-restore-<stamp>-<rand>.db` (never pruned)
     and replaced. `400` on a demo instance.
   - `GET /system/logs?level=error|warn|info|debug&q=&before=<id>&limit=` (≤ 1000, default 300) → `{lines: {id, time (unix ms),
     level, target, message, fields}[], errors, warnings}`: the last 2000 log lines since start (`logbuf.rs`, same `RUST_LOG`

@@ -1,11 +1,11 @@
-# Folio MCP server (Claude Code & other MCP clients)
+# Arnotes MCP server (Claude Code & other MCP clients)
 
-Folio speaks the [Model Context Protocol](https://modelcontextprotocol.io) so AI assistants such as Claude Code can
+Arnotes speaks the [Model Context Protocol](https://modelcontextprotocol.io) so AI assistants such as Claude Code can
 read your boards and notes and create, move and edit tasks **as you**. Code: `server/src/mcp/`.
 
-- Endpoint: `POST <your Folio URL>/mcp` — MCP *Streamable HTTP* transport, plain JSON responses, protocol
+- Endpoint: `POST <your Arnotes URL>/mcp` — MCP *Streamable HTTP* transport, plain JSON responses, protocol
   `2025-06-18` (also `2025-03-26`, `2024-11-05`).
-- Auth: a personal MCP token in `Authorization: Bearer folio_mcp_…`. Cookies are never accepted on `/mcp`.
+- Auth: a personal MCP token in `Authorization: Bearer arnotes_mcp_…`. Cookies are never accepted on `/mcp`.
 - A token can never do more than its owner: the effective right is the token's scope **and** your current
   rights (project roles, Clients stay read-only, archived projects and trashed items are invisible). Leaving the
   workspace, revoking the token or its expiry cuts access on the next request.
@@ -22,22 +22,22 @@ Profile (your avatar → Profile) → **MCP / Claude Code** → **Create token**
 | Allow editing notes | edit notes (and create new ones with "All notes") |
 | Expires | never · 30 days · 90 days |
 
-The token (`folio_mcp_…`) is shown **once**, together with a ready-to-paste command. Only a SHA-256 hash is
+The token (`arnotes_mcp_…`) is shown **once**, together with a ready-to-paste command. Only a SHA-256 hash is
 stored. You can have up to 20 active tokens; revoke them from the same list. Tokens belong to the workspace that
 was active when you created them.
 
 ## 2. Connect Claude Code
 
 ```sh
-claude mcp add --transport http folio https://folio.example.com/mcp \
-  --header "Authorization: Bearer folio_mcp_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
+claude mcp add --transport http arnotes https://arnotes.example.com/mcp \
+  --header "Authorization: Bearer arnotes_mcp_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
 ```
 
 - `--scope local` (default): only you, only the current directory. `--scope user`: every project on this
   machine. `--scope project`: written to `.mcp.json` for the whole repo — never commit a token there; use
-  `"Authorization": "Bearer ${FOLIO_MCP_TOKEN}"` and set the env var instead.
-- Verify: `claude mcp list` in a terminal (should show `folio … ✓ Connected`), or `/mcp` inside Claude Code.
-- Remove: `claude mcp remove folio`, and revoke the token in Folio.
+  `"Authorization": "Bearer ${ARNOTES_MCP_TOKEN}"` and set the env var instead.
+- Verify: `claude mcp list` in a terminal (should show `arnotes … ✓ Connected`), or `/mcp` inside Claude Code.
+- Remove: `claude mcp remove arnotes`, and revoke the token in Arnotes.
 
 Example prompts:
 
@@ -51,24 +51,24 @@ Example prompts:
 
 ## 3. Other clients
 
-**Claude Desktop / claude.ai**: add a *custom connector* with the URL `https://folio.example.com/mcp` where the
+**Claude Desktop / claude.ai**: add a *custom connector* with the URL `https://arnotes.example.com/mcp` where the
 client supports custom headers, or bridge with [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) in
 `claude_desktop_config.json`:
 
 ```json
 {
   "mcpServers": {
-    "folio": {
+    "arnotes": {
       "command": "npx",
-      "args": ["-y", "mcp-remote", "https://folio.example.com/mcp", "--header", "Authorization:${FOLIO_AUTH}"],
-      "env": { "FOLIO_AUTH": "Bearer folio_mcp_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX" }
+      "args": ["-y", "mcp-remote", "https://arnotes.example.com/mcp", "--header", "Authorization:${ARNOTES_AUTH}"],
+      "env": { "ARNOTES_AUTH": "Bearer arnotes_mcp_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX" }
     }
   }
 }
 ```
 
 Any client that speaks Streamable HTTP works the same way: `url` = `…/mcp`, header
-`Authorization: Bearer folio_mcp_…`. There is no OAuth flow (`/.well-known/*` answers 404).
+`Authorization: Bearer arnotes_mcp_…`. There is no OAuth flow (`/.well-known/*` answers 404).
 
 ## 4. Tools
 
@@ -100,7 +100,7 @@ updates) and is attributed to the token's owner.
 ## 5. Limits & security
 
 - 120 requests per minute per token (429 + `Retry-After`), 1 MB request bodies, Markdown inputs ≤ 100k chars.
-- Requests with a browser `Origin` other than Folio's own (or `FOLIO_ORIGIN`) are rejected (DNS rebinding).
+- Requests with a browser `Origin` other than Arnotes's own (or `ARNOTES_ORIGIN`) are rejected (DNS rebinding).
 - `last_used_at` is updated at most once a minute; the token list shows it.
 - Tool failures come back as `isError: true` results with a readable message; protocol problems as JSON-RPC
   errors (`-32601` unknown method, `-32602` bad params / unknown tool).
@@ -108,7 +108,7 @@ updates) and is attributed to the token's owner.
 Quick check with curl:
 
 ```sh
-curl -s https://folio.example.com/mcp -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+curl -s https://arnotes.example.com/mcp -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_board","arguments":{"project":"WEB"}}}'
 ```

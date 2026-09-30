@@ -3,7 +3,7 @@
 // (snapshot, `access::require_task` → 404, inbox) but keep their rows — and therefore their
 // attachment files, which are only removed when attachment rows are deleted (attachments.rs
 // trigger + sweeper). Restoring brings back the whole batch; a background purge deletes rows for
-// real after `FOLIO_TRASH_DAYS` (default 30), which cascades to attachments → files.
+// real after `ARNOTES_TRASH_DAYS` (default 30), which cascades to attachments → files.
 use axum::{extract::{Path, State}, http::{HeaderMap, StatusCode}, Json};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -23,7 +23,7 @@ pub fn init_schema(db: &Connection) -> rusqlite::Result<()> {
 }
 
 fn retention_days() -> i64 {
-    std::env::var("FOLIO_TRASH_DAYS").ok().and_then(|v| v.trim().parse().ok()).filter(|d: &i64| *d >= 1).unwrap_or(30)
+    std::env::var("ARNOTES_TRASH_DAYS").ok().and_then(|v| v.trim().parse().ok()).filter(|d: &i64| *d >= 1).unwrap_or(30)
 }
 
 pub fn is_deleted(db: &Connection, task_id: i64) -> rusqlite::Result<bool> {

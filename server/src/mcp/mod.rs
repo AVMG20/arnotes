@@ -3,7 +3,7 @@
 //! * Transport: MCP **Streamable HTTP**, plain JSON responses (no SSE stream), stateless (no
 //!   `Mcp-Session-Id`). JSON-RPC 2.0: `initialize`, `notifications/*`, `ping`, `tools/list`,
 //!   `tools/call`. Protocol versions 2025-06-18 (preferred), 2025-03-26 and 2024-11-05.
-//! * Auth: `Authorization: Bearer folio_mcp_…` only (tokens.rs). Cookies are ignored, so the route
+//! * Auth: `Authorization: Bearer arnotes_mcp_…` only (tokens.rs). Cookies are ignored, so the route
 //!   lives outside `/api` and its cookie/Origin CSRF guard. Browser `Origin`s other than the app's
 //!   own are rejected (DNS-rebinding guidance of the MCP spec). Own per-token rate limit and body
 //!   limit; `last_used_at` is written at most once a minute.
@@ -65,7 +65,7 @@ fn http_error(status: StatusCode, message: &str) -> Response {
 
 fn unauthorized(message: &str) -> Response {
     let mut res = http_error(StatusCode::UNAUTHORIZED, message);
-    res.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer realm=\"folio\", error=\"invalid_token\""));
+    res.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer realm=\"arnotes\", error=\"invalid_token\""));
     res
 }
 
@@ -76,12 +76,12 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 }
 
 async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    // DNS rebinding / cross-site browsers: an Origin must be the app's own (or FOLIO_ORIGIN).
+    // DNS rebinding / cross-site browsers: an Origin must be the app's own (or ARNOTES_ORIGIN).
     if headers.contains_key(header::ORIGIN) && !security::origin_allowed(&headers) {
         return http_error(StatusCode::FORBIDDEN, "Cross-origin request blocked");
     }
     let Some(token) = bearer(&headers) else {
-        return unauthorized("Missing bearer token. Create an MCP token in Folio (Profile → MCP / Claude Code) and send it as `Authorization: Bearer folio_mcp_…`.");
+        return unauthorized("Missing bearer token. Create an MCP token in Arnotes (Profile → MCP / Claude Code) and send it as `Authorization: Bearer arnotes_mcp_…`.");
     };
     let token = token.to_string();
     let auth = match state.read(move |db| Ok(tokens::authenticate(db, &token)?)).await {
@@ -146,7 +146,7 @@ async fn dispatch(ctx: &tools::Ctx, message: Value) -> Option<Value> {
             rpc_result(id, json!({
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": false}},
-                "serverInfo": {"name": "folio", "title": "Folio", "version": env!("CARGO_PKG_VERSION")},
+                "serverInfo": {"name": "arnotes", "title": "Arnotes", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": tools::INSTRUCTIONS,
             }))
         }

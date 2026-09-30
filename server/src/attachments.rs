@@ -1,7 +1,7 @@
 // Task attachments: multipart uploads streamed to disk, authenticated downloads, deletion, and
 // cleanup of files whose attachment row is gone.
 //
-// Storage: `FOLIO_UPLOAD_DIR` (default `<dir of DATABASE_URL>/uploads`). Files are named by a
+// Storage: `ARNOTES_UPLOAD_DIR` (default `<dir of DATABASE_URL>/uploads`). Files are named by a
 // random 32-hex key, never by the user's filename. Uploads are streamed to `<key>.part`, renamed
 // to `<key>` and only then inserted, all-or-nothing per request.
 //
@@ -60,13 +60,13 @@ pub(crate) fn config() -> &'static Config {
 /// Resolves the upload directory and size limit from the environment and creates the directory.
 /// Returns the directory for logging.
 pub fn configure(db_path: &str) -> std::io::Result<PathBuf> {
-    let dir = match env::var("FOLIO_UPLOAD_DIR") {
+    let dir = match env::var("ARNOTES_UPLOAD_DIR") {
         Ok(d) if !d.trim().is_empty() => PathBuf::from(d.trim()),
         _ => FsPath::new(db_path).parent().filter(|p| !p.as_os_str().is_empty())
             .map(FsPath::to_path_buf).unwrap_or_else(|| PathBuf::from(".")).join("uploads"),
     };
     std::fs::create_dir_all(&dir)?;
-    let mb = env::var("FOLIO_MAX_UPLOAD_MB").ok().and_then(|v| v.trim().parse::<u64>().ok())
+    let mb = env::var("ARNOTES_MAX_UPLOAD_MB").ok().and_then(|v| v.trim().parse::<u64>().ok())
         .filter(|n| (1..=10_240).contains(n)).unwrap_or(DEFAULT_MAX_MB);
     let _ = CONFIG.set(Config { dir: dir.clone(), max_bytes: mb * 1024 * 1024 });
     Ok(dir)

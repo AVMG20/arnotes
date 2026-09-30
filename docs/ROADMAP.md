@@ -1,4 +1,4 @@
-# Folio roadmap — road to a production-ready Plane/Asana clone
+# Arnotes roadmap — road to a production-ready Plane/Asana clone
 
 Single source of truth for what is left. Agents: pick items from here, mark them `[~]` (in progress, with
 your owner tag) when you start and `[x]` when done, and log the change in `docs/CHANGELOG.md`.
@@ -80,7 +80,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 ## 6. Production & operations (L)
 - [~] Verify Docker image builds & runs; multi-arch (amd64/arm64) — CI job builds + smoke-tests the image (and an optional amd64+arm64 buildx job); not yet run locally (Docker daemon was down), native release build + smoke test pass. Dockerfile slimmed for Coolify (slim rust image, single Rust stage, no job cap, 4 GB Node heap) — awaiting first successful Coolify deploy
 - [x] Automated backups of SQLite (periodic `VACUUM INTO` to /data/backups, retention) + `POST /api/admin/backup` + restore doc
-- [x] Off-site copy of each database snapshot to an S3-compatible bucket (`FOLIO_BACKUP_S3_*`, `server/src/s3.rs`)
+- [x] Off-site copy of each database snapshot to an S3-compatible bucket (`ARNOTES_BACKUP_S3_*`, `server/src/s3.rs`)
 - [ ] Step 2: also copy `uploads/` (attachments) to the bucket, incrementally (only new/changed files)
 - [x] Structured logging (tracing), request ids, graceful shutdown
 - [ ] DB migrations as versioned steps with tests

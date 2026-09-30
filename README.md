@@ -1,4 +1,4 @@
-# Folio
+# Arnotes
 
 Fast, realtime, self-hosted project management — a Plane / Asana-style workspace built with **Rust (axum) + SQLite** and **Vue 3**. MIT licensed.
 
@@ -25,7 +25,7 @@ cd server && cargo run          # API on http://localhost:3001
 npm install && npm run dev      # web app on http://localhost:5173 (proxies /api)
 ```
 
-Start the server with `FOLIO_DEMO=1` to get the demo workspace (wiped and reseeded on every start). Tests: `cd server && cargo test`, `npm test`.
+Start the server with `ARNOTES_DEMO=1` to get the demo workspace (wiped and reseeded on every start). Tests: `cd server && cargo test`, `npm test`.
 
 Docs: [API](docs/API.md) · [MCP / Claude Code](docs/MCP.md) · [Changelog](docs/CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 

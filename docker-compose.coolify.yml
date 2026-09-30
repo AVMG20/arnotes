@@ -1,18 +1,18 @@
-# Folio on Coolify — production compose file.
+# Arnotes on Coolify — production compose file.
 #
 # In Coolify: + New Resource → your Git repo → Build Pack "Docker Compose"
 #   → Docker Compose Location: /docker-compose.coolify.yml
-# Then set the domain for the "folio" service (or keep the generated one) and deploy.
+# Then set the domain for the "arnotes" service (or keep the generated one) and deploy.
 # Full walkthrough: DEPLOY.md → "Coolify (recommended)".
 #
 # Coolify magic variables used below:
-#   SERVICE_FQDN_FOLIO_3000  → Coolify generates a domain and routes it (HTTPS + WebSockets) to port 3000
-#   SERVICE_FQDN_FOLIO       → that public URL (https://…), used as the allowed Origin
+#   SERVICE_FQDN_ARNOTES_3000  → Coolify generates a domain and routes it (HTTPS + WebSockets) to port 3000
+#   SERVICE_FQDN_ARNOTES       → that public URL (https://…), used as the allowed Origin
 # Everything else has production-safe defaults (Dockerfile: Secure cookie; 25 MB uploads; RUST_LOG=info) and can be overridden in Coolify's "Environment Variables" tab.
 # AI keys are set per workspace (Settings → AI), not here.
 
 services:
-  folio:
+  arnotes:
     build:
       context: .
       dockerfile: Dockerfile
@@ -21,36 +21,36 @@ services:
     stop_grace_period: 20s
     environment:
       # Routing (Coolify fills these in).
-      - SERVICE_FQDN_FOLIO_3000
-      - FOLIO_ORIGIN=${SERVICE_FQDN_FOLIO:-}
+      - SERVICE_FQDN_ARNOTES_3000
+      - ARNOTES_ORIGIN=${SERVICE_FQDN_ARNOTES:-}
       # Server
       - PORT=3000
-      - DATABASE_URL=/data/folio.db
+      - DATABASE_URL=/data/arnotes.db
       - STATIC_DIR=/app/dist
       # Trusted proxy hops: 1 = Coolify's Traefik only; 2 = Cloudflare (proxied, orange cloud) in front of it.
-      - FOLIO_TRUST_PROXY=${FOLIO_TRUST_PROXY:-1}
+      - ARNOTES_TRUST_PROXY=${ARNOTES_TRUST_PROXY:-1}
       # Sign-up: leave on until you've created your own account + workspace, then set to 0
       # (invite links keep working when sign-up is off).
-      - FOLIO_ALLOW_SIGNUP=${FOLIO_ALLOW_SIGNUP:-1}
+      - ARNOTES_ALLOW_SIGNUP=${ARNOTES_ALLOW_SIGNUP:-1}
       # Demo instance — set to 1 for a public demo: wipes and reseeds the database (and uploads)
       # on every deploy. Keep 0 (default) in production.
-      - FOLIO_DEMO=${FOLIO_DEMO:-0}
+      - ARNOTES_DEMO=${ARNOTES_DEMO:-0}
       # Automatic SQLite backups into /data/backups (0 disables).
-      - FOLIO_BACKUP_INTERVAL_HOURS=${FOLIO_BACKUP_INTERVAL_HOURS:-24}
-      - FOLIO_BACKUP_KEEP=${FOLIO_BACKUP_KEEP:-7}
+      - ARNOTES_BACKUP_INTERVAL_HOURS=${ARNOTES_BACKUP_INTERVAL_HOURS:-24}
+      - ARNOTES_BACKUP_KEEP=${ARNOTES_BACKUP_KEEP:-7}
       # Optional off-site copy of every snapshot in an S3-compatible bucket (Backblaze B2, R2, …).
       # All four set = on; empty = off. Old copies: add a lifecycle rule on the bucket.
-      - FOLIO_BACKUP_S3_ENDPOINT=${FOLIO_BACKUP_S3_ENDPOINT:-}
-      - FOLIO_BACKUP_S3_BUCKET=${FOLIO_BACKUP_S3_BUCKET:-}
-      - FOLIO_BACKUP_S3_ACCESS_KEY_ID=${FOLIO_BACKUP_S3_ACCESS_KEY_ID:-}
-      - FOLIO_BACKUP_S3_SECRET_ACCESS_KEY=${FOLIO_BACKUP_S3_SECRET_ACCESS_KEY:-}
-      - FOLIO_BACKUP_S3_REGION=${FOLIO_BACKUP_S3_REGION:-}
-      - FOLIO_BACKUP_S3_PREFIX=${FOLIO_BACKUP_S3_PREFIX:-}
+      - ARNOTES_BACKUP_S3_ENDPOINT=${ARNOTES_BACKUP_S3_ENDPOINT:-}
+      - ARNOTES_BACKUP_S3_BUCKET=${ARNOTES_BACKUP_S3_BUCKET:-}
+      - ARNOTES_BACKUP_S3_ACCESS_KEY_ID=${ARNOTES_BACKUP_S3_ACCESS_KEY_ID:-}
+      - ARNOTES_BACKUP_S3_SECRET_ACCESS_KEY=${ARNOTES_BACKUP_S3_SECRET_ACCESS_KEY:-}
+      - ARNOTES_BACKUP_S3_REGION=${ARNOTES_BACKUP_S3_REGION:-}
+      - ARNOTES_BACKUP_S3_PREFIX=${ARNOTES_BACKUP_S3_PREFIX:-}
       # Who may open the instance admin page (#/admin); empty = the first account on the instance.
-      - FOLIO_ADMIN_EMAILS=${FOLIO_ADMIN_EMAILS:-}
+      - ARNOTES_ADMIN_EMAILS=${ARNOTES_ADMIN_EMAILS:-}
     volumes:
       # Database, uploads and backups. Back this volume up (Coolify → Storages).
-      - folio-data:/data
+      - arnotes-data:/data
     cap_drop:
       - ALL
     security_opt:
@@ -64,4 +64,4 @@ services:
       start_period: 20s
 
 volumes:
-  folio-data:
+  arnotes-data:

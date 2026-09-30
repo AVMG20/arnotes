@@ -12,7 +12,7 @@
 //!   Visibility changes (who it is shared with): the author only — someone who can see a note
 //!   because it was shared with them must not be able to unshare it (they would lose it too);
 //!   a workspace Admin only when the author is gone.
-//! * Soft delete (`deleted_at`); trashed notes are purged after `FOLIO_TRASH_DAYS` (default 30) by
+//! * Soft delete (`deleted_at`); trashed notes are purged after `ARNOTES_TRASH_DAYS` (default 30) by
 //!   the trash job (trash.rs). Deleting a project turns its project notes into private notes of
 //!   their author (trigger), so nothing leaks and nothing is lost.
 //! * Attachments: `note_attachments`, stored like task attachments (attachments.rs helpers, same

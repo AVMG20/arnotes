@@ -1,7 +1,7 @@
 //! Personal MCP tokens (`/api/mcp/tokens`, cookie session + CSRF like the rest of `/api`).
 //!
 //! A token belongs to one member *and* the workspace (group) that was active when it was made.
-//! Only `SHA-256(token)` is stored; the token itself (`folio_mcp_<43 base64url chars>`, 256 random
+//! Only `SHA-256(token)` is stored; the token itself (`arnotes_mcp_<43 base64url chars>`, 256 random
 //! bits) is returned once by `POST`. Scopes narrow what the token may do; the effective right is
 //! always the intersection with the owner's *current* rights (membership, project roles, Client
 //! clamp, archived projects), re-checked on every MCP request.
@@ -14,7 +14,7 @@ use std::collections::HashSet;
 
 use crate::{access, active_group, bad_request, not_found, security, ApiError, ApiResult, AppState};
 
-pub const TOKEN_PREFIX: &str = "folio_mcp_";
+pub const TOKEN_PREFIX: &str = "arnotes_mcp_";
 const MAX_ACTIVE_TOKENS: i64 = 20;
 const MAX_SCOPE_IDS: usize = 200;
 /// `last_used_at` is written at most this often per token.
@@ -105,7 +105,7 @@ fn base64url(bytes: &[u8]) -> String {
     out
 }
 
-/// A fresh `folio_mcp_…` token (256 random bits).
+/// A fresh `arnotes_mcp_…` token (256 random bits).
 pub fn generate() -> String {
     let mut bytes = [0u8; 32];
     OsRng.fill_bytes(&mut bytes);
@@ -174,7 +174,7 @@ pub fn routes() -> Router<AppState> {
 pub struct TokenInfo {
     pub id: i64,
     pub name: String,
-    /// First characters of the token, for recognising it (`folio_mcp_AbC123…`).
+    /// First characters of the token, for recognising it (`arnotes_mcp_AbC123…`).
     pub prefix: String,
     pub scopes: Scopes,
     pub created_at: String,
@@ -294,7 +294,7 @@ mod tests {
         let t = generate();
         assert!(well_formed(&t), "{t}");
         assert_ne!(generate(), t);
-        assert!(!well_formed("folio_mcp_short") && !well_formed(&t.replace("folio_mcp_", "folio_xxx_")));
+        assert!(!well_formed("arnotes_mcp_short") && !well_formed(&t.replace("arnotes_mcp_", "arnotes_xxx_")));
         assert_eq!(base64url(b"\xff\xff\xff"), "____");
         assert_eq!(base64url(b"ab"), "YWI");
         let s = parse_scopes(json!({"projects":[3,3,4],"project_access":"read","notes":"all","notes_access":"write"})).unwrap();

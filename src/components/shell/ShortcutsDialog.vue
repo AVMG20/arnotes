@@ -16,7 +16,7 @@ const groups: { title: string; items: [string[], string][] }[] = [
     <DialogContent class="max-w-[640px] gap-0 p-0 shadow-pop sm:max-w-[640px]">
       <div class="border-b px-5 py-3.5">
         <DialogTitle class="text-sm font-semibold">Keyboard shortcuts</DialogTitle>
-        <DialogDescription class="sr-only">All keyboard shortcuts available in Folio.</DialogDescription>
+        <DialogDescription class="sr-only">All keyboard shortcuts available in Arnotes.</DialogDescription>
       </div>
       <div class="grid gap-x-8 gap-y-5 p-5 sm:grid-cols-2">
         <section v-for="g in groups" :key="g.title">

@@ -14,7 +14,7 @@ const ZOOMS: { id: Zoom; label: string; dayW: number; days: number }[] = [
   { id: 'week', label: 'Week', dayW: 14, days: 112 },
   { id: 'month', label: 'Month', dayW: 5, days: 240 },
 ]
-const ZOOM_KEY = 'folio-timeline-zoom'
+const ZOOM_KEY = 'arnotes-timeline-zoom'
 function readZoom(): Zoom { try { const v = localStorage.getItem(ZOOM_KEY); return ZOOMS.some(z => z.id === v) ? v as Zoom : 'day' } catch { return 'day' } }
 const zoom = ref<Zoom>(readZoom())
 function setZoom(z: Zoom) { zoom.value = z; try { localStorage.setItem(ZOOM_KEY, z) } catch { /* private mode */ } }

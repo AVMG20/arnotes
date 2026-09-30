@@ -32,8 +32,8 @@ describe('safeMediaSrc', () => {
     }
   })
   it('reduces absolute same-origin URLs to their path', () => {
-    expect(safeMediaSrc('https://folio.test/api/attachments/1', { origin: 'https://folio.test' })).toBe('/api/attachments/1')
-    expect(safeMediaSrc('https://evil.test/api/attachments/1', { origin: 'https://folio.test' })).toBeNull()
+    expect(safeMediaSrc('https://arnotes.test/api/attachments/1', { origin: 'https://arnotes.test' })).toBe('/api/attachments/1')
+    expect(safeMediaSrc('https://evil.test/api/attachments/1', { origin: 'https://arnotes.test' })).toBeNull()
   })
   it('allows blob: and data:image only while uploading', () => {
     expect(safeMediaSrc('blob:https://x/1', { transient: true })).toBe('blob:https://x/1')
