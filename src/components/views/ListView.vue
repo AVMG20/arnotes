@@ -138,7 +138,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
           <template v-for="task in limit.visible(group.id, group.tasks)" :key="task.id">
             <TaskContextMenu :task="task">
               <div
-                class="group flex h-9 items-center gap-2 border-t border-transparent px-2 first:border-t-0"
+                class="group flex h-9 cursor-pointer items-center gap-2 border-t border-transparent px-2 first:border-t-0"
                 :class="[
                   peekTaskId === task.id ? 'bg-selected' : (focusedId === task.id ? 'bg-hover' : 'hover:bg-hover'),
                   isDropBefore(group, task) && '!border-t-2 !border-t-primary',
@@ -151,7 +151,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
                 @drop.stop="onDrop(group)"
                 @click="peekTaskId = task.id; focusedId = task.id"
               >
-                <span class="relative w-14 shrink-0">
+                <span class="relative h-full w-14 shrink-0">
                   <span class="task-key absolute inset-0 flex items-center justify-end" :class="canEdit && (isSelected(task.id) ? 'opacity-0' : 'group-hover:opacity-0')">{{ taskKey(task, activeProject ?? undefined) }}</span>
                   <button v-if="canEdit" type="button" class="absolute inset-0 flex items-center justify-end" :class="isSelected(task.id) ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'" @click.stop="handleSelectClick($event, task.id, flatVisibleIds)">
                     <Checkbox :model-value="isSelected(task.id)" class="pointer-events-none" />
@@ -171,12 +171,12 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
             <template v-if="!filters.showSubtasks && isExpanded(task.id)">
               <TaskContextMenu v-for="sub in subtasksOf(task.id)" :key="sub.id" :task="sub">
                 <div
-                  class="group relative flex h-9 items-center gap-2 border-t border-transparent pl-9 pr-2"
+                  class="group relative flex h-9 cursor-pointer items-center gap-2 border-t border-transparent pl-9 pr-2"
                   :class="peekTaskId === sub.id ? 'bg-selected' : (focusedId === sub.id ? 'bg-hover' : 'hover:bg-hover')"
                   @click="peekTaskId = sub.id; focusedId = sub.id"
                 >
                   <span class="absolute left-[18px] top-0 h-full w-px bg-border" aria-hidden="true" />
-                  <span class="relative w-10 shrink-0">
+                  <span class="relative h-full w-10 shrink-0">
                     <span class="task-key absolute inset-0 flex items-center justify-end" :class="canEdit && (isSelected(sub.id) ? 'opacity-0' : 'group-hover:opacity-0')">{{ taskKey(sub, activeProject ?? undefined) }}</span>
                     <button v-if="canEdit" type="button" class="absolute inset-0 flex items-center justify-end" :class="isSelected(sub.id) ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'" @click.stop="handleSelectClick($event, sub.id, flatVisibleIds)">
                       <Checkbox :model-value="isSelected(sub.id)" class="pointer-events-none" />

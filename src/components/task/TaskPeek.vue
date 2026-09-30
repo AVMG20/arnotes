@@ -275,11 +275,11 @@ onUnmounted(() => { if (task.value) saveDescription(task.value.id); clearTimeout
         <div class="flex min-h-0 flex-1">
           <div class="flex min-w-0 flex-1 flex-col overflow-y-auto p-4">
             <textarea ref="titleEl" v-model="titleDraft" rows="1" placeholder="Task title" :disabled="!canEdit"
-              class="w-full resize-none overflow-hidden bg-transparent text-[20px] font-semibold leading-snug outline-none placeholder:text-faint disabled:opacity-100"
+              class="w-full shrink-0 resize-none overflow-hidden bg-transparent text-[20px] font-semibold leading-snug outline-none placeholder:text-faint disabled:opacity-100"
               @input="onTitleInput" @focus="titleFocused = true" @keydown.enter.prevent="($event.target as HTMLTextAreaElement).blur()" @blur="commitTitle" />
 
             <!-- Live collaboration line: who else is editing this task right now -->
-            <div class="flex h-6 items-center" aria-live="polite">
+            <div class="flex h-5 items-center" aria-live="polite">
               <div v-if="editing.length" class="flex min-w-0 items-center gap-1.5 rounded-md text-[11px] font-medium"
                 :class="conflict ? 'bg-accent px-2 py-0.5 text-foreground' : 'text-muted-foreground'">
                 <span class="relative flex size-2 shrink-0">
