@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { ArrowRight, Plus, Sparkles } from '@lucide/vue'
+import { ArrowRight, Bell, Plus, Sparkles } from '@lucide/vue'
 import OptionPicker from '@/components/props/OptionPicker.vue'
 import ProjectIcon from '@/components/ProjectIcon.vue'
 import NotificationRow from '@/components/inbox/NotificationRow.vue'
@@ -110,6 +110,7 @@ const inReview = computed(() => data.value.tasks
         <section>
           <header class="mb-1.5 flex h-7 items-center">
             <h2 class="text-sm font-semibold">Needs you <span v-if="needsGroups.length" class="ml-1.5 font-normal text-faint">{{ needsGroups.length }}</span></h2>
+            <button type="button" class="chip ml-auto h-6 px-1.5" title="Open Inbox" aria-label="Open Inbox" @click="openInbox()"><Bell class="size-3.5" /></button>
           </header>
           <div v-if="needsGroups.length || needs.others" class="divide-y overflow-hidden rounded-lg border bg-card">
             <NotificationRow v-for="g in needsGroups" :key="g.taskId" :group="g" compact :selected="peekTaskId === g.taskId" @open="openNeed(g)" />
