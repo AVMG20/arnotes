@@ -58,8 +58,8 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 - [ ] Email verification & password reset flow (needs SMTP)
 - [ ] OAuth / SSO login (Google, GitHub, OIDC)
 - [ ] 2FA (TOTP)
-- [ ] Workspace invite management UI: list pending invites, revoke, resend
-- [ ] Transfer workspace ownership; delete workspace; leave workspace
+- [x] Workspace invite management UI: list pending invites, revoke (no resend: tokens are stored hashed — revoke and create a new link)
+- [x] Delete workspace; leave workspace (no owner role exists, so "transfer ownership" = promote another Admin)
 - [ ] Guest/client portal polish: client sees only granted projects, read-only UI without edit affordances
 - [ ] Audit log for admins (logins, role changes, deletions)
 - [ ] Avatar image upload

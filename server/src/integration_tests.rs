@@ -1176,3 +1176,6 @@ async fn anonymous_requests_are_rejected_everywhere() {
     let res = t.call("GET", "/api/invites/not-a-real-token", None, None).await;
     assert_ne!(res.status, StatusCode::UNAUTHORIZED, "invite lookups stay public");
 }
+
+// Invite management, leaving and deleting a workspace (workspace_admin.rs).
+mod workspace_admin_tests;

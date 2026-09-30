@@ -1,12 +1,12 @@
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
-import { ApiError, del, get, patch, post, put } from '@/lib/api'
+import { ApiError, api, del, get, patch, post, put } from '@/lib/api'
 import { isClosed, statusOfCategory } from '@/lib/meta'
 import { orderedProperties } from '@/lib/propertyOrder'
 import { layoutPrefs, sameLayout, sidebarLayout, toggleFavorite, type SidebarLayout } from '@/lib/sidebarOrder'
 import { connectRealtime, disconnectRealtime } from '@/stores/realtime'
 import type {
-  ArchivedProject, Field, FieldKind, FieldOption, Filters, GroupBy, Group, Label, Member, Project, ProjectMember, ProjectRole, Route,
+  ArchivedProject, Field, FieldKind, FieldOption, Filters, GroupBy, Group, Label, Member, PendingInvite, Project, ProjectMember, ProjectRole, Route,
   Task, TaskCreate, TaskPatch, ViewKind, Workspace,
 } from '@/lib/types'
 
@@ -259,6 +259,34 @@ export async function setCyclesEnabled(on: boolean) {
 }
 export async function createInvite(email?: string) {
   return post<{ token: string; email: string | null; expires_at: string; invite_url: string }>(`/groups/${data.value.group.id}/invites`, { email: email || null })
+}
+export const listInvites = () => get<PendingInvite[]>(`/groups/${data.value.group.id}/invites`)
+export const revokeInvite = (inviteId: number) => del(`/groups/${data.value.group.id}/invites/${inviteId}`)
+
+/** I left / the workspace was deleted: the server already made another workspace active (or none). */
+async function afterWorkspaceGone() {
+  await switchReload()
+  if (noWorkspace.value) data.value = empty()
+  navigate({ name: 'home' })
+}
+const departing = new Set<number>()
+export async function leaveWorkspace() {
+  const { id, name } = data.value.group
+  departing.add(id)
+  try { await post(`/groups/${id}/leave`); toast.success(`You left "${name}"`); await afterWorkspaceGone() } catch (e) { departing.delete(id); fail(e) }
+}
+/** Admins; the server requires the exact workspace name. Resolves true when deleted. */
+export async function deleteWorkspace(typedName: string) {
+  const { id, name } = data.value.group
+  departing.add(id)
+  try { await api(`/groups/${id}`, { method: 'DELETE', json: { name: typedName } }); toast.success(`Workspace "${name}" deleted`); await afterWorkspaceGone(); return true } catch (e) { departing.delete(id); fail(e); return false }
+}
+/** Realtime `group_deleted`: another admin deleted a workspace (mine, or one I only listed). */
+export function onWorkspaceDeleted(groupId: number) {
+  if (departing.has(groupId)) return // my own leave/delete is already switching
+  if (groupId !== data.value.group.id) { void loadGroups().catch(() => {}); return }
+  toast(`"${data.value.group.name}" was deleted`)
+  void afterWorkspaceGone()
 }
 
 // ---------- tasks ----------

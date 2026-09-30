@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { confirmDialog } from '@/lib/confirm'
-import { computed, reactive, ref } from 'vue'
-import { Check, Copy, Link2, MoreHorizontal, UserPlus } from '@lucide/vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { Check, Copy, Link2, MoreHorizontal, UserPlus, X } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
@@ -12,11 +12,11 @@ import { Label } from '@/components/ui/label'
 import WorkspaceSelect from '@/components/WorkspaceSelect.vue'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import ProjectIcon from '@/components/ProjectIcon.vue'
-import type { Member, ProjectRole, Role } from '@/lib/types'
-import { PALETTE, isClosed, taskKey } from '@/lib/meta'
+import type { Member, PendingInvite, ProjectRole, Role } from '@/lib/types'
+import { PALETTE, isClosed, taskKey, timeAgo, timeUntil } from '@/lib/meta'
 import { presenceOf } from '@/stores/realtime'
 import {
-  addMember, addProjectMember, canAdminProject, createInvite, data, isAdmin, me, removeMember, removeProjectMember, setMemberRole, setProjectMemberRole,
+  addMember, addProjectMember, canAdminProject, createInvite, data, isAdmin, listInvites, me, removeMember, removeProjectMember, revokeInvite, setMemberRole, setProjectMemberRole,
 } from '@/stores/workspace'
 import { project as projectOf, taskById } from '@/stores/workspace'
 
@@ -63,6 +63,7 @@ async function generateInvite() {
   try {
     const r = await createInvite(inviteEmail.value.trim() || undefined)
     inviteResult.value = { url: `${location.origin}${r.invite_url}` }
+    void loadInvites()
   } catch (e) { toast.error(e instanceof Error ? e.message : String(e)) }
   finally { invitingLoading.value = false }
 }
@@ -71,6 +72,28 @@ function copyInvite() {
   navigator.clipboard.writeText(inviteResult.value.url).then(() => toast.success('Invite link copied')).catch(() => {})
 }
 function resetInvite() { inviteEmail.value = ''; inviteResult.value = null }
+
+// ---------- pending invites (admins; the server cannot show a link again, only revoke it) ----------
+const invites = ref<PendingInvite[]>([])
+const invitesLoading = ref(isAdmin.value)
+async function loadInvites() {
+  if (!isAdmin.value) { invites.value = []; invitesLoading.value = false; return }
+  try { invites.value = await listInvites() } catch (e) { toast.error(e instanceof Error ? e.message : String(e)) }
+  finally { invitesLoading.value = false }
+}
+onMounted(loadInvites)
+watch(() => [data.value.group.id, isAdmin.value], loadInvites)
+function confirmRevoke(invite: PendingInvite) {
+  void confirmDialog({
+    title: invite.email ? `Revoke the invite for ${invite.email}?` : 'Revoke this invite link?',
+    description: 'The link stops working immediately. You can create a new one at any time.',
+    confirmLabel: 'Revoke invite',
+  }).then(async ok => {
+    if (!ok) return
+    try { await revokeInvite(invite.id); toast.success('Invite revoked') } catch (e) { toast.error(e instanceof Error ? e.message : String(e)) }
+    await loadInvites()
+  })
+}
 
 // ---------- add member ----------
 const addOpen = ref(false)
@@ -180,6 +203,24 @@ function confirmRemove(name: string, id: number) {
       </table>
       <p v-if="!data.members.length" class="py-8 text-center text-xs text-faint">No members yet</p>
     </div>
+
+    <!-- Pending invites (admins) -->
+    <section v-if="isAdmin" class="mt-6">
+      <h2 class="mb-2 text-[13px] font-semibold">Pending invites</h2>
+      <div class="divide-y overflow-hidden rounded-lg border">
+        <p v-if="invitesLoading" class="py-5 text-center text-xs text-faint">Loading…</p>
+        <p v-else-if="!invites.length" class="py-5 text-center text-xs text-faint">No pending invites</p>
+        <div v-for="i in invites" v-else :key="i.id" class="flex min-h-10 items-center gap-2.5 px-3 py-1.5 text-[13px]">
+          <Link2 class="size-3.5 shrink-0 text-faint" />
+          <span class="min-w-0 flex-1 truncate">{{ i.email ?? 'Anyone with the link' }}</span>
+          <span class="shrink-0 text-[11px] text-faint" :title="`Expires ${i.expires_at} UTC`">
+            <template v-if="i.created_by_name">by {{ i.created_by_name }} · </template>{{ timeAgo(i.created_at) }} · expires {{ timeUntil(i.expires_at) }}
+          </span>
+          <Button size="sm" variant="outline" class="h-7 gap-1 text-xs" @click="confirmRevoke(i)"><X class="size-3" /> Revoke</Button>
+        </div>
+      </div>
+      <p class="mt-1.5 text-[11px] text-faint">Invite links are shown once, when you create them. Revoke a lost link and create a new one.</p>
+    </section>
   </div>
 
   <Dialog v-model:open="addOpen">

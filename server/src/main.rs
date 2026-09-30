@@ -49,6 +49,7 @@ mod transfer;
 mod trash;
 mod views;
 mod watchers;
+mod workspace_admin;
 
 use security::ClientIp;
 use tasks::Task;
@@ -440,7 +441,7 @@ async fn create_invite(State(state): State<AppState>, headers: HeaderMap, Path(i
         if pending >= 200 { return Err(bad_request("Too many open invites for this workspace")); }
         let secret = security::random_token();
         let hash = security::sha256_hex(&secret);
-        db.execute("INSERT INTO group_invites(group_id,email,token_hash,created_by,expires_at) VALUES(?,?,?,?,datetime('now','+7 days'))", params![id,email,hash,member.id])?;
+        db.execute("INSERT INTO group_invites(group_id,email,token_hash,created_by,created_at,expires_at) VALUES(?,?,?,?,datetime('now'),datetime('now','+7 days'))", params![id,email,hash,member.id])?;
         let invite_id = db.last_insert_rowid();
         let expires_at: String = db.query_row("SELECT expires_at FROM group_invites WHERE id=?", [invite_id], |r| r.get(0))?;
         let token = format!("{invite_id}.{secret}");
@@ -644,13 +645,7 @@ async fn update_member_role(State(state): State<AppState>, headers: HeaderMap, P
     if !["Admin", "Member", "Client"].contains(&input.role.as_str()) { return Err(bad_request("Invalid role")); }
     state.clone().write_tx(move |db| {
         // Never leave a workspace without an Admin (covers self-demotion of the last Admin).
-        if input.role != "Admin" {
-            let current: Option<String> = db.query_row("SELECT role FROM group_members WHERE group_id=? AND member_id=?", params![group_id, id], |r| r.get(0)).optional()?;
-            if current.as_deref() == Some("Admin") {
-                let admins: i64 = db.query_row("SELECT COUNT(*) FROM group_members WHERE group_id=? AND role='Admin'", [group_id], |r| r.get(0))?;
-                if admins <= 1 { return Err(bad_request("A workspace needs at least one Admin")); }
-            }
-        }
+        if input.role != "Admin" { workspace_admin::ensure_admin_remains(&db, group_id, id)?; }
         if db.execute("UPDATE group_members SET role=? WHERE group_id=? AND member_id=?", params![input.role, group_id, id])? == 0 { return Err(not_found()); }
         if input.role == "Client" { access::clamp_client(&db, group_id, id)?; } // Clients can only ever be project viewers
         let member = get_member(&db, id)?;
@@ -665,8 +660,7 @@ async fn delete_member(State(state): State<AppState>, headers: HeaderMap, Path(i
     if role != "Admin" { return Err(forbidden()); }
     if actor.id == id { return Err(bad_request("You cannot remove yourself")); }
     state.clone().write_tx(move |db| {
-        if db.execute("DELETE FROM group_members WHERE group_id=? AND member_id=?", params![group_id,id])? == 0 { return Err(not_found()); }
-        access::revoke_all(&db, group_id, id)?; // leaving the workspace also drops all project access
+        workspace_admin::remove_member(&db, group_id, id)?; // workspace + project access, sessions (shared with "leave")
         state.emit(serde_json::json!({"type":"member_changed","group_id":group_id,"actor_id":actor.id}));
         Ok(StatusCode::NO_CONTENT)
     }).await
@@ -713,6 +707,7 @@ fn open_state_with(db_path: &str, demo: bool) -> Result<AppState, Box<dyn std::e
     templates::init_schema(&conn)?; // task templates (transfer.rs)
     ai_settings::init_schema(&conn)?; // per-workspace AI key/model/prompt
     mcp::init_schema(&conn)?; // personal MCP tokens (mcp/tokens.rs)
+    workspace_admin::init_schema(&conn)?; // group_invites.created_at
     search::init_schema(&conn)?; // search change-log triggers (last: they reference the columns above)
     attachments::startup_sweep(&conn);
     tracing::info!(dir = %upload_dir.display(), "attachments directory");
@@ -769,9 +764,11 @@ fn build_app(state: AppState) -> Router {
         .route("/auth/me", get(me))
         .route("/auth/logout", post(logout))
         .route("/groups", get(groups).post(create_group))
-        .route("/groups/{id}", axum::routing::put(update_group))
+        .route("/groups/{id}", axum::routing::put(update_group).delete(workspace_admin::delete_group))
+        .route("/groups/{id}/leave", post(workspace_admin::leave))
         .route("/groups/{id}/activate", post(activate_group))
-        .route("/groups/{id}/invites", post(create_invite))
+        .route("/groups/{id}/invites", post(create_invite).get(workspace_admin::list_invites))
+        .route("/groups/{id}/invites/{invite_id}", axum::routing::delete(workspace_admin::revoke_invite))
         .route("/invites/{token}", get(inspect_invite))
         .route("/invites/{token}/accept", post(accept_invite))
         .route("/ws", get(realtime::websocket))

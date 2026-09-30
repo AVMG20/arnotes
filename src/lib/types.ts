@@ -17,6 +17,8 @@ export interface InboxNotification {
   task: { id: number; project_id: number; seq: number; title: string; status: Status; priority: Priority; identifier: string; state_id?: number | null }
 }
 export interface Group { id: number; name: string; role: Role; cycles_enabled?: boolean }
+/** A pending (unused, unexpired) workspace invite. The link itself cannot be recovered: tokens are stored hashed. */
+export interface PendingInvite { id: number; email: string | null; created_at: string; expires_at: string; created_by: number | null; created_by_name: string | null }
 export interface Project {
   id: number; name: string; description: string; color: string; icon: string
   identifier: string; lead_id: number | null; created_at: string

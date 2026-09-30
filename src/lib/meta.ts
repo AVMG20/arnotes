@@ -112,6 +112,16 @@ export function timeAgo(value: string) {
   return dateLabel(new Date(then).toLocaleDateString('en-CA'))
 }
 
+/** "in 5d", "in 3h", "in 12m" for a future server timestamp; "expired" once it passed. */
+export function timeUntil(value: string, now = Date.now()) {
+  const at = new Date(value.includes('T') ? value : `${value.replace(' ', 'T')}Z`).getTime()
+  const s = (at - now) / 1000
+  if (s <= 0) return 'expired'
+  if (s < 3600) return `in ${Math.max(1, Math.floor(s / 60))}m`
+  if (s < 86400) return `in ${Math.floor(s / 3600)}h`
+  return `in ${Math.floor(s / 86400)}d`
+}
+
 /** Plain text from a TipTap JSON string (or legacy HTML/plain text). */
 export function plainText(value: string | null | undefined) {
   if (!value) return ''
