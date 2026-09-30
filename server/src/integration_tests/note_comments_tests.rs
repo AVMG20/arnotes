@@ -35,7 +35,7 @@ async fn note_comments_permission_matrix() {
     let mine = cid(&post_comment(t, &author_cookie, private, json!({"anchor":"anchor_private1","quote":"  some\n text ","body":"  note to self  "})).await);
     let events = drain_events(&mut rx);
     let (ev, v) = events.iter().find(|(_, v)| v["type"] == "note_comment").unwrap();
-    assert_eq!((ev.target_member_id, ev.employees_only, ev.project_id), (Some(author), false, None), "private note → author only");
+    assert_eq!((ev.target_member_id, ev.employees_only, ev.project_id), (Some(author), true, None), "private note → author only (never Clients)");
     assert_eq!((v["note_id"].as_i64(), v["comment"]["quote"].as_str(), v["comment"]["body"].as_str()), (Some(private), Some("some text"), Some("note to self")));
     for c in [&other_cookie, &admin_cookie, &client_cookie, &outsider_cookie] {
         assert_eq!(list(c.to_string(), private).await.status, StatusCode::NOT_FOUND);
@@ -54,13 +54,14 @@ async fn note_comments_permission_matrix() {
     assert_eq!(ids(&listed), vec![by_other, by_author_ws]);
     assert_eq!(listed.body[1]["anchor"], Value::Null);
 
-    // Project note: read-only viewers (and Clients with access) still comment.
+    // Project note: read-only viewers still comment; Clients never see notes, even with project access.
     let by_viewer = cid(&post_comment(t, &viewer_cookie, project_note, json!({"quote":"Spec","body":"Question"})).await);
-    let by_client = cid(&post_comment(t, &client_cookie, project_note, json!({"quote":"Spec","body":"From the client"})).await);
+    assert_eq!(post_comment(t, &client_cookie, project_note, json!({"body":"From the client"})).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(list(client_cookie.clone(), project_note).await.status, StatusCode::NOT_FOUND);
     let by_author = cid(&post_comment(t, &author_cookie, project_note, json!({"anchor":"proj_anchor","quote":"Spec","body":"Answer"})).await);
     assert_eq!(post_comment(t, &other_cookie, project_note, json!({"body":"no access"})).await.status, StatusCode::NOT_FOUND);
     let events = drain_events(&mut rx);
-    assert!(events.iter().filter(|(_, v)| v["type"] == "note_comment").all(|(e, _)| e.project_id == Some(project)), "project note → project ACL");
+    assert!(events.iter().filter(|(_, v)| v["type"] == "note_comment").all(|(e, _)| e.project_id == Some(project) && e.employees_only), "project note → project ACL, employees only");
 
     let patch = |c: String, id: i64, body: Value| async move { t.call("PATCH", &format!("/api/note-comments/{id}"), Some(&c), Some(body)).await };
     // Edit body: the comment's author only.
@@ -72,10 +73,7 @@ async fn note_comments_permission_matrix() {
 
     // Resolve / reopen: note editors, or the comment's author.
     assert_eq!(patch(viewer_cookie.clone(), by_author, json!({"resolved":true})).await.status, StatusCode::FORBIDDEN, "viewers can't resolve others' comments");
-    assert_eq!(patch(client_cookie.clone(), by_viewer, json!({"resolved":true})).await.status, StatusCode::FORBIDDEN);
-    let own = patch(client_cookie.clone(), by_client, json!({"resolved":true})).await;
-    assert_eq!((own.status, own.body["resolved_by"].as_i64()), (StatusCode::OK, Some(client)), "own comment");
-    assert!(own.body["resolved_at"].is_string());
+    assert_eq!(patch(client_cookie.clone(), by_viewer, json!({"resolved":true})).await.status, StatusCode::NOT_FOUND);
     let resolved = patch(author_cookie.clone(), by_viewer, json!({"resolved":true})).await;
     assert_eq!((resolved.status, resolved.body["resolved_by"].as_i64()), (StatusCode::OK, Some(author)), "note editor");
     let reopened = patch(admin_cookie.clone(), by_viewer, json!({"resolved":false})).await;
@@ -87,14 +85,14 @@ async fn note_comments_permission_matrix() {
     assert_eq!(del(viewer_cookie.clone(), by_author).await, StatusCode::FORBIDDEN);
     assert_eq!(del(other_cookie.clone(), by_author_ws).await, StatusCode::FORBIDDEN, "editing rights don't include deleting others' comments");
     assert_eq!(del(author_cookie.clone(), by_other).await, StatusCode::NO_CONTENT, "note author");
-    assert_eq!(del(client_cookie.clone(), by_client).await, StatusCode::NO_CONTENT, "own comment");
+    assert_eq!(del(client_cookie.clone(), by_viewer).await, StatusCode::NOT_FOUND);
     assert_eq!(del(admin_cookie.clone(), by_viewer).await, StatusCode::NO_CONTENT, "Admin, shared note");
     assert_eq!(del(author_cookie.clone(), mine).await, StatusCode::NO_CONTENT);
     assert_eq!(del(author_cookie.clone(), mine).await, StatusCode::NOT_FOUND);
     let events = drain_events(&mut rx);
     assert!(events.iter().any(|(e, v)| v["type"] == "note_comment" && v["deleted"] == true && v["id"].as_i64() == Some(by_other) && v["note_id"].as_i64() == Some(workspace) && e.employees_only));
     assert_eq!(ids(&list(viewer_cookie.clone(), project_note).await), vec![by_author]);
-    let _ = (admin, other);
+    let _ = (admin, other, client);
 }
 
 #[tokio::test]

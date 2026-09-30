@@ -184,12 +184,16 @@ async fn mcp_scopes_never_exceed_the_token_or_its_owner() {
     let (err, msg) = tool(t, &ctok, "create_task", json!({"project": "WEBS", "title": "client task"})).await;
     assert!(err && msg.as_str().unwrap().contains("view-only"), "{msg}");
     assert!(tool(t, &ctok, "move_task", json!({"task": "WEBS-1", "state": "Done"})).await.0);
-    assert!(tool(t, &ctok, "get_note", json!({"note": n1})).await.0, "clients never see workspace notes");
+    assert!(tool(t, &ctok, "get_note", json!({"note": n1})).await.0, "clients never see notes");
+    let (_, notes) = tool(t, &ctok, "list_notes", json!({})).await;
+    assert!(notes["notes"].as_array().is_none_or(|n| n.is_empty()), "{notes}");
     assert!(!tool(t, &ctok, "get_task", json!({"task": "WEBS-1"})).await.0);
     let (_, ps) = tool(t, &ctok, "list_projects", json!({})).await;
     assert_eq!(ps["projects"][0]["can_edit"], false);
     let (err, msg) = tool(t, &ctok, "create_note", json!({"title": "shared", "visibility": "workspace"})).await;
-    assert!(err && msg.as_str().unwrap().contains("Clients"), "{msg}");
+    assert!(err && msg.as_str().unwrap().contains("admins and members"), "{msg}");
+    let (err, _) = tool(t, &ctok, "create_note", json!({"title": "private scratch"})).await;
+    assert!(err, "clients can't keep notes at all");
 
     // Archived projects disappear; leaving the workspace kills the token.
     let (_, full_tok) = make_token(t, &admin, full()).await;

@@ -23,8 +23,10 @@ Existing node names must stay: `mention {id,label}` (parsed server-side for noti
 Table `notes(id, group_id, author_id, title, content, tags JSON array text, pinned, visibility, project_id NULL,
 created_at, updated_at, deleted_at NULL)`; FTS5 index over title + plain text (+ tags). `visibility`:
 - `private` — author only
-- `workspace` — every Admin/Member of the group (not Clients)
-- `project` — anyone with access to `project_id` (incl. Clients, read-only for project viewers)
+- `workspace` — every Admin/Member of the group
+- `project` — Admins/Members with access to `project_id` (read-only for project viewers)
+- **Clients never see, create or touch notes** (since 2026-09-30): every notes endpoint is `403` for them, search/MCP find none,
+  realtime note events are employees-only, and the UI hides Notes.
 Edit rights: author always; workspace notes: any Admin/Member; project notes: project editor+. Workspace Admins can delete any non-private note.
 `pinned` is per note (simple). Tags are recomputed server-side from title + content on every write.
 
@@ -55,7 +57,7 @@ Context/text capped server-side (e.g. 24k chars). Never log prompts or keys.
 
 Backend clarifications (implemented in `notes.rs`/`ai.rs`, details in `docs/API.md`):
 - Delete / restore / permanent delete **and visibility changes**: the author, or a workspace Admin for non-private notes.
-  Clients can only create private notes (`workspace` needs an Admin/Member, `project` needs project editor+).
+  Clients can't create notes at all; `project` needs project editor+.
 - `project_id` is only kept for `project` notes; a non-null `project_id` without `visibility` implies `project`.
   Deleting a project turns its notes into private notes of their author.
 - `GET /api/notes/trash` → `NoteSummary & {deleted_at, deleted_by}`[]; permanent delete requires the note to be in the trash.

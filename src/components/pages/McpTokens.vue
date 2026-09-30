@@ -8,7 +8,7 @@ import WorkspaceSelect from '@/components/WorkspaceSelect.vue'
 import { del, get, post } from '@/lib/api'
 import { confirmDialog } from '@/lib/confirm'
 import type { NoteSummary } from '@/lib/types'
-import { data } from '@/stores/workspace'
+import { data, isEmployee } from '@/stores/workspace'
 
 /*
  * Personal MCP tokens for Claude Code & other MCP clients (backend: server/src/mcp/, docs/MCP.md).
@@ -209,7 +209,7 @@ const box = 'size-3.5 rounded accent-[var(--primary)]'
             <label class="flex items-center gap-2 pt-1"><input v-model="form.projectWrite" type="checkbox" :class="box" /> Allow changes (create, move and edit tasks, comment)</label>
           </fieldset>
 
-          <fieldset class="space-y-1.5">
+          <fieldset v-if="isEmployee" class="space-y-1.5">
             <legend class="mb-1 font-medium">Notes</legend>
             <label class="flex items-center gap-2"><input v-model="form.noteMode" type="radio" value="none" :class="radio" /> No notes</label>
             <label class="flex items-center gap-2"><input v-model="form.noteMode" type="radio" value="all" :class="radio" /> All notes</label>

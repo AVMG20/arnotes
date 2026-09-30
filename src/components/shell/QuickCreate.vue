@@ -89,7 +89,7 @@ const mentionables = computed(() => (form.value.project_id != null ? data.value.
         <textarea ref="titleEl" v-model="form.title" rows="1" placeholder="Task title" maxlength="200"
           class="mt-3 w-full resize-none bg-transparent text-lg font-semibold tracking-tight outline-none placeholder:text-faint" @input="autoGrow" @keydown.enter.exact.prevent="submit" />
         <!-- Same rich editor as the task panel (TipTap JSON string; '' when empty). Uploads need a task, so they're off here. -->
-        <RichEditor v-model="form.description" class="mt-1 max-h-[40vh] overflow-y-auto" preset="simple" label="Description"
+        <RichEditor v-model="form.description" class="mt-1 mb-3 max-h-[40vh] overflow-y-auto [&_.ProseMirror]:min-h-16!" preset="simple" label="Description"
           placeholder="Add description, or type / for blocks…" :mentionables="mentionables" />
       </form>
       <div class="flex flex-wrap items-center gap-1.5 px-4 pb-3">

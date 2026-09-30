@@ -582,28 +582,28 @@ async fn notes_visibility_and_edit_matrix() {
     let project_note = create(json!({"title":"Spec","visibility":"project","project_id":project})).await.body["id"].as_i64().unwrap();
     let private = private.body["id"].as_i64().unwrap();
 
-    // Realtime audience: private → author only, workspace → employees only, project → project ACL.
+    // Realtime audience: private → author only, workspace → employees, project → project ACL; never Clients.
     let events = drain_events(&mut rx);
     let audience = |id: i64| events.iter().find(|(_, v)| v["type"] == "note" && v["note"]["id"].as_i64() == Some(id)).map(|(e, _)| (e.target_member_id, e.employees_only, e.project_id)).unwrap();
-    assert_eq!(audience(private), (Some(author), false, None));
+    assert_eq!(audience(private), (Some(author), true, None));
     assert_eq!(audience(workspace), (None, true, None));
-    assert_eq!(audience(project_note), (None, false, Some(project)));
+    assert_eq!(audience(project_note), (None, true, Some(project)));
 
     let list = |c: String| async move { ids(&t.call("GET", "/api/notes", Some(&c), None).await) };
     assert_eq!(list(author_cookie.clone()).await, vec![private, workspace, project_note]);
     assert_eq!(list(other_cookie.clone()).await, vec![workspace], "no project access, never someone else's private note");
     assert_eq!(list(viewer_cookie.clone()).await, vec![workspace, project_note]);
-    assert_eq!(list(client_cookie.clone()).await, vec![project_note], "Clients never see workspace notes");
+    assert_eq!(t.call("GET", "/api/notes", Some(&client_cookie), None).await.status, StatusCode::FORBIDDEN, "Clients never get notes, not even project notes");
     assert_eq!(list(admin_cookie.clone()).await, vec![workspace, project_note], "Admins see every non-private note");
     assert!(list(outsider_cookie.clone()).await.is_empty());
 
     let get = |c: String, id: i64| async move { t.call("GET", &format!("/api/notes/{id}"), Some(&c), None).await };
     assert_eq!(get(other_cookie.clone(), private).await.status, StatusCode::NOT_FOUND);
     assert_eq!(get(outsider_cookie.clone(), workspace).await.status, StatusCode::NOT_FOUND);
-    assert_eq!(get(client_cookie.clone(), workspace).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(get(client_cookie.clone(), workspace).await.status, StatusCode::FORBIDDEN);
     assert_eq!(get(other_cookie.clone(), workspace).await.body["can_edit"], true);
     assert_eq!(get(viewer_cookie.clone(), project_note).await.body["can_edit"], false);
-    assert_eq!(get(client_cookie.clone(), project_note).await.body["can_edit"], false);
+    assert_eq!(get(client_cookie.clone(), project_note).await.status, StatusCode::FORBIDDEN);
     assert_eq!(get(admin_cookie.clone(), project_note).await.body["can_edit"], true);
 
     let patch = |c: String, id: i64, body: Value| async move { t.call("PATCH", &format!("/api/notes/{id}"), Some(&c), Some(body)).await.status };
@@ -627,7 +627,10 @@ async fn notes_visibility_and_edit_matrix() {
     // Clients may only keep private notes.
     assert_eq!(t.call("POST", "/api/notes", Some(&client_cookie), Some(json!({"visibility":"workspace"}))).await.status, StatusCode::FORBIDDEN);
     assert_eq!(t.call("POST", "/api/notes", Some(&client_cookie), Some(json!({"visibility":"project","project_id":project}))).await.status, StatusCode::FORBIDDEN);
-    assert_eq!(t.call("POST", "/api/notes", Some(&client_cookie), Some(json!({"title":"client scratch"}))).await.status, StatusCode::OK);
+    assert_eq!(t.call("POST", "/api/notes", Some(&client_cookie), Some(json!({"title":"client scratch"}))).await.status, StatusCode::FORBIDDEN);
+    for path in ["/api/notes/tags", "/api/notes/trash", "/api/notes/search?q=spec"] {
+        assert_eq!(t.call("GET", path, Some(&client_cookie), None).await.status, StatusCode::FORBIDDEN, "{path}");
+    }
     // Viewers cannot file notes under a project they can't edit.
     assert_eq!(t.call("POST", "/api/notes", Some(&viewer_cookie), Some(json!({"visibility":"project","project_id":project}))).await.status, StatusCode::FORBIDDEN);
 

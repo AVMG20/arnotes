@@ -18,7 +18,7 @@ import {
 } from '@/lib/search'
 import { tagChipStyle } from '@/lib/tags'
 import { newNote } from '@/stores/notes'
-import { canEdit, commandOpen, dark, data, navigate, newTask, openProject, peekTaskId, project } from '@/stores/workspace'
+import { canEdit, commandOpen, dark, data, isEmployee, navigate, newTask, openProject, peekTaskId, project } from '@/stores/workspace'
 
 /*
  * Global search + command menu (Ctrl/Cmd K, `/`). Server-side search (`/api/search`, debounced,
@@ -49,6 +49,8 @@ watch(exact, v => { try { localStorage.setItem('folio-search-exact', v ? '1' : '
 watch(commandOpen, open => {
   if (!open) return
   input.value = ''; tags.value = []; scope.value = 'all'; projectId.value = null; result.value = null; active.value = 0; limit.value = 30
+  // Notes are for the team: Clients get no note tags (the server refuses them anyway).
+  if (!isEmployee.value) { knownTags.value = []; return }
   get<{ tag: string }[]>('/notes/tags').then(r => { knownTags.value = r.map(t => t.tag) }).catch(() => { knownTags.value = [] })
 })
 
@@ -97,16 +99,16 @@ const run = (action: () => void) => () => { commandOpen.value = false; action() 
 const commands = computed<Item[]>(() => {
   const list: Item[] = []
   if (canEdit.value) list.push({ id: 'new-task', group: 'Actions', icon: SquarePen, label: 'Create task', hint: 'C', run: run(() => newTask()) })
-  list.push({ id: 'new-note', group: 'Actions', icon: Plus, label: text.value ? `Create note “${text.value}”` : 'New note', run: run(() => { void newNote({ title: text.value || undefined }) }) })
+  if (isEmployee.value) list.push({ id: 'new-note', group: 'Actions', icon: Plus, label: text.value ? `Create note “${text.value}”` : 'New note', run: run(() => { void newNote({ title: text.value || undefined }) }) })
   if (canEdit.value) list.push({ id: 'new-project', group: 'Actions', icon: FolderPlus, label: 'Create project', run: run(() => { projectDialog.value = true }) })
   list.push({ id: 'theme', group: 'Actions', icon: dark.value ? Sun : Moon, label: `Switch to ${dark.value ? 'light' : 'dark'} theme`, run: run(() => { dark.value = !dark.value }) })
   list.push(
     { id: 'go-home', group: 'Go to', icon: Home, label: 'Home', hint: 'G H', run: run(() => navigate({ name: 'home' })) },
     { id: 'go-my', group: 'Go to', icon: Inbox, label: 'My tasks', hint: 'G M', run: run(() => navigate({ name: 'my-tasks' })) },
-    { id: 'go-notes', group: 'Go to', icon: NotebookPen, label: 'Notes', hint: 'G N', run: run(() => navigate({ name: 'notes' })) },
     { id: 'go-members', group: 'Go to', icon: Users, label: 'Members', run: run(() => navigate({ name: 'members' })) },
     { id: 'go-settings', group: 'Go to', icon: Settings, label: 'Settings', run: run(() => navigate({ name: 'settings' })) },
   )
+  if (isEmployee.value) list.splice(list.findIndex(c => c.id === 'go-members'), 0, { id: 'go-notes', group: 'Go to', icon: NotebookPen, label: 'Notes', hint: 'G N', run: run(() => navigate({ name: 'notes' })) })
   return list
 })
 
@@ -159,9 +161,9 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 // ---------- filters ----------
-const scopes: { value: SearchScope; label: string }[] = [
-  { value: 'all', label: 'All' }, { value: 'task', label: 'Tasks' }, { value: 'note', label: 'Notes' }, { value: 'comment', label: 'Comments' },
-]
+const scopes = computed<{ value: SearchScope; label: string }[]>(() => [
+  { value: 'all', label: 'All' }, { value: 'task', label: 'Tasks' }, ...(isEmployee.value ? [{ value: 'note' as SearchScope, label: 'Notes' }] : []), { value: 'comment', label: 'Comments' },
+])
 function countFor(s: SearchScope) {
   const c = result.value?.counts
   if (!c || !searching.value) return null

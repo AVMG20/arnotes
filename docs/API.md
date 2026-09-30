@@ -577,12 +577,13 @@ interface TrashedNote extends NoteSummary { deleted_at: string; deleted_by: numb
 interface NoteSearchHit { id: number; title: string; snippet: string; tags: string[]; updated_at: string }
 interface NoteAttachment { id: number; name: string; mime: string; size: number; url: string /* /api/note-attachments/{id} */ }
 ```
-**Visibility** — `private`: author only · `workspace`: every Admin/Member of the group (never Clients) · `project`: anyone with
-access to `project_id` (Clients/viewers read-only). The author always sees and edits their own notes. Invisible notes are `404`.
+**Clients never use notes**: every `/notes*` and `/note-attachments/*` endpoint answers `403` for a Client, note comments
+`404`, search and MCP find no notes, and note realtime events are employees-only.
+**Visibility** — `private`: author only · `workspace`: every Admin/Member of the group · `project`: Admins/Members with
+access to `project_id` (project viewers read-only). The author always sees and edits their own notes. Invisible notes are `404`.
 **Edit** (`can_edit`) — author; workspace notes: any Admin/Member; project notes: project editor+. Otherwise `403`.
 **Manage** (delete, restore, purge, change `visibility`/`project_id`) — the author, or a workspace Admin for any non-private note.
-Targets are validated: `workspace` needs an Admin/Member (`403 "Clients can only keep private notes"`), `project` needs a
-`project_id` (`400`) the caller can edit (editor+, else `403`/`404`). Clients can therefore only create private notes.
+Targets are validated: `project` needs a `project_id` (`400`) the caller can edit (editor+, else `403`/`404`).
 **Tags** are recomputed server-side from title + content on every write: `#tag` per NOTES_SPEC §1 in text nodes (not inside
 `code` marks or `codeBlock`), lowercase, unique, in order, trailing `/`/`-` trimmed, ≤ 100 per note. Legacy plain-text content
 is scanned as a whole. Limits: title ≤ 200 chars (single line), content ≤ 500k chars (and the 1 MB body limit).
@@ -623,8 +624,8 @@ interface NoteComment { id: number; note_id: number; author_id: number | null; a
   resolved_at: string | null; resolved_by: number | null; created_at: string; updated_at: string }
 ```
 Access follows the note (trashed notes and notes of archived projects are `404`, like the note itself):
-**list / create** — anyone who can view the note (so a private note → its author only; read-only viewers and Clients with
-project access can comment too — their editor adds no mark, `anchor` is `null`) · **edit body** — the comment's author ·
+**list / create** — anyone who can view the note (so a private note → its author only; read-only project viewers
+can comment too — their editor adds no mark, `anchor` is `null`) · **edit body** — the comment's author ·
 **resolve / reopen** — anyone who can edit the note, or the comment's author · **delete** — the comment's author, the note's
 author, or a workspace Admin for non-private notes. Otherwise `403`.
 - `GET /notes/{id}/comments` → `NoteComment[]` (oldest first).

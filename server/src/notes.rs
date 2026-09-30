@@ -3,9 +3,10 @@
 //! * Content is a TipTap JSON string (legacy plain text accepted). On every write the server
 //!   recomputes `tags` (`#tag` in title + text nodes, not inside `code` marks / `codeBlock`), the
 //!   plain-text `excerpt` and the FTS5 row (`notes_fts`: title, body, tags; rowid = note id).
-//! * Visibility: `private` (author only), `workspace` (Admin/Member of the group, never Clients),
-//!   `project` (anyone with access to `project_id`, incl. Clients as read-only viewers). The author
-//!   always sees and edits their own notes.
+//! * Notes are for the team: Clients never see, create or touch any note (every endpoint answers
+//!   403, `*_as` helpers and search find nothing, realtime events are employees-only).
+//! * Visibility: `private` (author only), `workspace` (Admin/Member of the group), `project`
+//!   (employees with access to `project_id`). The author always sees and edits their own notes.
 //! * Edit: author; workspace notes: any Admin/Member; project notes: project editor+.
 //!   Delete / restore / purge and visibility changes: the author, or a workspace Admin for any
 //!   non-private note.
@@ -341,7 +342,7 @@ impl Viewer {
     }
 
     fn can_view(&self, db: &Connection, note: &Row) -> Result<bool, ApiError> {
-        if note.group_id != self.group_id { return Ok(false); }
+        if note.group_id != self.group_id || !self.employee() { return Ok(false); }
         if note.summary.author_id == Some(self.id) { return Ok(true); }
         Ok(match note.summary.visibility.as_str() {
             "workspace" => self.employee(),
@@ -351,7 +352,7 @@ impl Viewer {
     }
 
     fn can_edit(&self, db: &Connection, note: &Row) -> Result<bool, ApiError> {
-        if note.group_id != self.group_id { return Ok(false); }
+        if note.group_id != self.group_id || !self.employee() { return Ok(false); }
         if note.summary.author_id == Some(self.id) { return Ok(true); }
         Ok(match note.summary.visibility.as_str() {
             "workspace" => self.employee(),
@@ -362,14 +363,14 @@ impl Viewer {
 
     /// Delete / restore / purge / change visibility.
     fn can_manage(&self, note: &Row) -> bool {
-        note.group_id == self.group_id
+        note.group_id == self.group_id && self.employee()
             && (note.summary.author_id == Some(self.id) || (self.admin() && note.summary.visibility != "private"))
     }
 
     /// SQL condition (alias `n`) selecting the notes of the group this viewer can see; uses the
     /// named parameters from [`Viewer::sql_params`]. Project notes of archived projects are
     /// excluded (same condition as [`NOT_ARCHIVED`]).
-    const VISIBLE: &'static str = "n.group_id=:group
+    const VISIBLE: &'static str = "n.group_id=:group AND :employee
         AND NOT EXISTS(SELECT 1 FROM projects ap WHERE n.visibility='project' AND ap.id=n.project_id AND ap.archived_at IS NOT NULL)
         AND (n.author_id=:me
         OR (n.visibility='workspace' AND :employee)
@@ -384,9 +385,12 @@ fn visible_note(db: &Connection, viewer: &Viewer, id: i64) -> Result<Row, ApiErr
     Ok(note)
 }
 
+/// The caller of a notes endpoint; Clients are refused outright (notes are for the team).
 fn viewer(state: &AppState, headers: &HeaderMap) -> Result<Viewer, ApiError> {
     let (member, group_id, role) = active_group(state, headers)?;
-    Ok(Viewer { id: member.id, group_id, role })
+    let v = Viewer { id: member.id, group_id, role };
+    if !v.employee() { return Err(ApiError(StatusCode::FORBIDDEN, "Notes are only available to workspace admins and members".into())); }
+    Ok(v)
 }
 fn viewer_of(member_id: i64, group_id: i64, role: &str) -> Viewer { Viewer { id: member_id, group_id, role: role.to_string() } }
 
@@ -397,12 +401,9 @@ fn no_manage() -> ApiError { ApiError(StatusCode::FORBIDDEN, "Only the author or
 /// notes a project the caller can edit. Returns the normalized project id (only kept for
 /// `project` visibility).
 fn check_target(db: &Connection, viewer: &Viewer, visibility: &str, project_id: Option<i64>) -> Result<Option<i64>, ApiError> {
+    if !viewer.employee() { return Err(ApiError(StatusCode::FORBIDDEN, "Notes are only available to workspace admins and members".into())); }
     match visibility {
-        "private" => Ok(None),
-        "workspace" => {
-            if !viewer.employee() { return Err(ApiError(StatusCode::FORBIDDEN, "Clients can only keep private notes".into())); }
-            Ok(None)
-        }
+        "private" | "workspace" => Ok(None),
         "project" => {
             let pid = project_id.ok_or_else(|| bad_request("Choose a project for a project note"))?;
             access::require_project(db, viewer.id, viewer.group_id, &viewer.role, pid, ProjectRole::Editor)?;
@@ -430,10 +431,12 @@ fn audience(s: &NoteSummary) -> Audience {
 /// Adds the routing fields of `audience` to an event object; false when nobody can see the note.
 fn address(value: &mut Value, audience: Audience) -> bool {
     let obj = value.as_object_mut().expect("event object");
+    // Clients never get note events, whoever the audience is (realtime.rs checks all filters).
+    obj.insert("audience".into(), json!("employees"));
     match audience {
         Audience::Author(Some(author)) => { obj.insert("target_member_id".into(), json!(author)); }
         Audience::Author(None) => return false, // orphaned private note: nobody can see it
-        Audience::Employees => { obj.insert("audience".into(), json!("employees")); }
+        Audience::Employees => {}
         Audience::Project(pid) => { obj.insert("project_id".into(), json!(pid)); }
     }
     true
@@ -763,11 +766,9 @@ pub async fn trash(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
     let v = viewer(&state, &headers)?;
     state.read(move |db| {
         let sql = format!("SELECT {SUMMARY_COLS},n.deleted_at,n.deleted_by FROM notes n
-            WHERE n.group_id=:group AND n.deleted_at IS NOT NULL AND {NOT_ARCHIVED} AND (n.author_id=:me OR (:admin AND n.visibility<>'private'))
+            WHERE n.group_id=:group AND :employee AND n.deleted_at IS NOT NULL AND {NOT_ARCHIVED} AND (n.author_id=:me OR (:admin AND n.visibility<>'private'))
             ORDER BY n.deleted_at DESC, n.id DESC LIMIT {TRASH_LIMIT}");
-        let p = sql_params(&v);
-        let params: Vec<(&str, &dyn rusqlite::ToSql)> = p.iter().filter(|(k, _)| *k != ":employee").copied().collect();
-        let rows = db.prepare(&sql)?.query_map(&params[..], |r| Ok(TrashedNote { summary: summary_row(r)?, deleted_at: r.get(10)?, deleted_by: r.get(11)? }))?
+        let rows = db.prepare(&sql)?.query_map(&sql_params(&v)[..], |r| Ok(TrashedNote { summary: summary_row(r)?, deleted_at: r.get(10)?, deleted_by: r.get(11)? }))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(Json(rows))
     }).await

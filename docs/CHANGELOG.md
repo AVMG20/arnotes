@@ -15,6 +15,11 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-09-30 — Notes are for the team only; copy the task key; roomier quick create
+- [decision] **Clients never use notes** (notes are internal knowledge; clients follow tasks). Server: `notes.rs` `viewer()` refuses Clients (`403` on every notes/note-attachment endpoint), `Viewer::can_view/can_edit/can_manage`, `VISIBLE` SQL and the trash query require an employee, `check_target` refuses Clients (no private notes either), every note realtime event (`note`, `note_comment`, `note_editing`) carries `audience: employees`; note comments `404`; global search (`search/mod.rs`) and MCP (`*_as` helpers) find no notes for Clients. Existing notes stay in the DB. UI: Notes hidden in the sidebar, `G N`, command palette (Notes scope, New note, Go to Notes, note tags) and the MCP token form; a Client on `#/notes` is sent home. Tests updated (notes matrix, note comments, search ACL, MCP scopes). — `notes.rs`, `search/mod.rs`, `App.vue`, `AppSidebar.vue`, `CommandPalette.vue`, `McpTokens.vue`
+- [ux] Task panel: the task key (`ST-27`) is a button that copies it ("ST-27 copied"). — `TaskPeek.vue`
+- [ux] Quick create (C): the description has a 4rem minimum height and space below it before the property chips. — `QuickCreate.vue`
+
 ### 2026-09-30 — Reasoning level per workspace, arrow keys in the Inbox
 - [feature] Workspace settings → AI → **Reasoning**: Off (default) · Minimal · Low · Medium · High · Extra high (OpenRouter's effort levels). Stored in `group_ai_settings.reasoning` (added by migration), `GET/PUT /workspace/ai` `reasoning` + `reasoning_levels`; applies to the server key too. Off sends `{enabled: false}` (→ `{effort: "low", exclude: true}` → none on 400/422), a level sends `{effort, exclude: true}` (→ none). — `ai_settings.rs`, `ai.rs`, `WorkspaceAiSettings.vue`
 - [ux] Inbox: ↑/↓ move through the list like j/k (hint updated). — `InboxPage.vue`

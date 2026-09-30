@@ -11,7 +11,7 @@ import { editableProjects, isEmployee, project } from '@/stores/workspace'
 
 /**
  * Who can see a note: Private (only me, the default) · Workspace (all admins and members) ·
- * a Project (everyone with access to it, Clients included). Projects I can edit are offered (server rule);
+ * a Project (team members with access to it; Clients never see notes). Projects I can edit are offered (server rule);
  * picking the current project again unshares the note (private).
  */
 const props = defineProps<{ visibility: NoteVisibility; projectId: number | null; disabled?: boolean }>()
@@ -57,7 +57,7 @@ function pick(visibility: NoteVisibility, projectId: number | null = null) {
         <DropdownMenuSub>
           <DropdownMenuSubTrigger class="h-auto items-start gap-2 py-1.5 text-[13px]">
             <FolderKanban class="mt-0.5 size-3.5 text-muted-foreground" />
-            <span class="flex-1"><span class="block">Project</span><span class="block text-xs text-muted-foreground">Everyone with access, incl. clients</span></span>
+            <span class="flex-1"><span class="block">Project</span><span class="block text-xs text-muted-foreground">Team members with access to it</span></span>
             <Check v-if="visibility === 'project'" class="mt-0.5 size-3.5" />
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent class="max-h-72 w-56 overflow-y-auto">

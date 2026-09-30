@@ -53,8 +53,8 @@ async fn search_respects_access_rules() {
     assert!(!has(&member_res, "task", secret_task) && !has(&member_res, "comment", comment) && !has(&member_res, "note", private));
 
     let client_res = t.search(&client_cookie, "q=plumbing").await;
-    assert_eq!(hits(&client_res).len(), 2, "{:?}", hits(&client_res));
-    assert!(has(&client_res, "task", open_task) && has(&client_res, "note", project_note), "Clients: granted project + its notes only");
+    assert_eq!(hits(&client_res).len(), 1, "{:?}", hits(&client_res));
+    assert!(has(&client_res, "task", open_task), "Clients: granted project only, never notes");
 
     // Trash hides a task and its comments; restore brings them back.
     assert_eq!(t.call("DELETE", &format!("/api/tasks/{secret_task}"), Some(&admin_cookie), None).await.status, StatusCode::NO_CONTENT);

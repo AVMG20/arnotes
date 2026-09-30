@@ -90,6 +90,9 @@ function copyLink() {
   const url = taskUrl(task.value)
   navigator.clipboard.writeText(url).then(() => toast.success('Link copied')).catch(() => toast.error('Could not copy link'))
 }
+function copyKey(key: string) {
+  navigator.clipboard.writeText(key).then(() => toast.success(`${key} copied`)).catch(() => toast.error('Could not copy the ID'))
+}
 
 const deleteConfirm = ref(false)
 async function confirmDelete() {
@@ -229,7 +232,7 @@ onUnmounted(() => { if (task.value) saveDescription(task.value.id); clearTimeout
             <button type="button" class="task-key rounded px-1 py-1 hover:bg-accent hover:text-foreground" @click="peekTaskId = parentTask.id">{{ taskKey(parentTask, taskProject) }}</button>
           </template>
           <span class="text-faint">/</span>
-          <span class="task-key text-foreground">{{ taskKey(task, taskProject) }}</span>
+          <button type="button" class="task-key rounded px-1 py-1 text-foreground hover:bg-accent" title="Copy ID" @click="copyKey(taskKey(task, taskProject))">{{ taskKey(task, taskProject) }}</button>
           <span v-if="blockedTaskIds.has(task.id)" class="ml-1 inline-flex h-5 items-center rounded bg-destructive/15 px-1.5 text-[11px] font-medium text-destructive">Blocked</span>
           <span v-if="checklistProgress(task.description)" class="ml-1 inline-flex items-center gap-0.5 text-[11px] tabular-nums text-faint" title="Checklist">
             <ListChecks class="size-3" />{{ checklistProgress(task.description)!.done }}/{{ checklistProgress(task.description)!.total }}

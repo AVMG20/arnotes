@@ -33,7 +33,7 @@ import CyclesPage from '@/components/cycles/CyclesPage.vue'
 import { get, post } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import {
-  activeProject, authReady, boot, commandOpen, cyclesEnabled, dark, data, loadError, loading, loadGroups, me, navigate, newTask,
+  activeProject, authReady, boot, commandOpen, cyclesEnabled, dark, data, isEmployee, loadError, loading, loadGroups, me, navigate, newTask,
   noWorkspace, openProject, refresh, route,
 } from '@/stores/workspace'
 
@@ -56,6 +56,10 @@ watch(route, () => { mobileNav.value = false })
 watch([route, cyclesEnabled, () => data.value.group.id], () => {
   const r = route.value
   if (r.name === 'cycles' && data.value.group.id && !cyclesEnabled.value) openProject(r.projectId, 'list')
+}, { immediate: true })
+// Notes are for the team (server/src/notes.rs refuses Clients): a Client landing on #/notes goes home.
+watch([route, () => data.value.group.id], () => {
+  if (route.value.name === 'notes' && data.value.group.id && !isEmployee.value) navigate({ name: 'home' })
 }, { immediate: true })
 
 // ---------- invite links: /invite/{token} ----------
@@ -110,7 +114,7 @@ function onKey(e: KeyboardEvent) {
     else if (key === 'm') navigate({ name: 'my-tasks' })
     else if (key === 's') navigate({ name: 'settings' })
     else if (key === 'i') navigate({ name: 'inbox' })
-    else if (key === 'n') navigate({ name: 'notes' })
+    else if (key === 'n' && isEmployee.value) navigate({ name: 'notes' })
     return
   }
   if (key === 'g') { pendingG = true; clearTimeout(gTimer); gTimer = setTimeout(() => (pendingG = false), 800); return }
@@ -175,7 +179,7 @@ const currentView = computed(() => (route.value.name === 'project' ? views[route
           <ProjectSettings v-else-if="route.name === 'project-settings' && activeProject" :key="`s${activeProject.id}`" />
           <CyclesPage v-else-if="route.name === 'cycles' && activeProject" :key="`c${activeProject.id}`" />
           <InboxPage v-else-if="route.name === 'inbox' || route.name === 'my-tasks'" />
-          <NotesPage v-else-if="route.name === 'notes'" />
+          <NotesPage v-else-if="route.name === 'notes' && isEmployee" />
           <ProfilePage v-else-if="route.name === 'profile'" />
           <MembersPage v-else-if="route.name === 'members'" />
           <WorkspaceSettings v-else-if="route.name === 'settings'" />

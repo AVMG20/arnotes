@@ -400,9 +400,10 @@ impl Scope {
             Kind::Note => {
                 let project_note = d.visibility == "project";
                 if project_note && d.project_id.is_some_and(|p| self.archived.contains(&p)) { return None; }
-                let ok = d.author_id == Some(self.me)
-                    || (d.visibility == "workspace" && self.employee)
-                    || (project_note && d.project_id.is_some_and(|p| self.accessible.contains(&p)));
+                // Notes are for the team: Clients never find any, not even old notes of their own.
+                let ok = self.employee && (d.author_id == Some(self.me)
+                    || d.visibility == "workspace"
+                    || (project_note && d.project_id.is_some_and(|p| self.accessible.contains(&p))));
                 ok.then_some(if project_note { d.project_id } else { None })
             }
         }

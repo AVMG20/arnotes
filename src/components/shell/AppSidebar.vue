@@ -90,7 +90,7 @@ const navActive = 'bg-sidebar-accent text-foreground font-medium'
           <span v-if="inboxBadge" class="ml-auto rounded bg-primary px-1.5 text-[11px] font-semibold tabular-nums text-primary-foreground">{{ inboxBadge > 99 ? '99+' : inboxBadge }}</span>
           <span v-else-if="myOpen" class="ml-auto text-[11px] tabular-nums text-faint">{{ myOpen }}</span>
         </button>
-        <button :class="cn(navItem, isActive('notes') && navActive)" title="Notes  G N" @click="navigate({ name: 'notes' })"><NotebookPen class="size-4" /> Notes</button>
+        <button v-if="isEmployee" :class="cn(navItem, isActive('notes') && navActive)" title="Notes  G N" @click="navigate({ name: 'notes' })"><NotebookPen class="size-4" /> Notes</button>
         <button :class="cn(navItem, isActive('members') && navActive)" @click="navigate({ name: 'members' })"><Users class="size-4" /> Members</button>
         <button :class="cn(navItem, isActive('settings') && navActive)" @click="navigate({ name: 'settings' })"><Settings class="size-4" /> Settings</button>
       </div>
