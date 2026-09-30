@@ -34,7 +34,7 @@ describe('groupByTask', () => {
 })
 
 describe('needsYou', () => {
-  it('keeps mentions / assignments / reminders (read ones too, never archived), one per task, and counts the unread rest', () => {
+  it('keeps mentions / assignments / reminders (read ones too, never archived), one per task, and counts every unread one not shown', () => {
     const list = [
       n(1, 'mentioned', '2026-09-30 12:00:00'),
       n(1, 'assigned', '2026-09-30 11:00:00'),
@@ -46,7 +46,7 @@ describe('needsYou', () => {
     ]
     const r = needsYou(list)
     expect(r.items.map(x => x.task_id)).toEqual([1, 4, 5])
-    expect(r.others).toBe(2)
+    expect(r.others).toBe(3)   // task 1's assignment + the comment + the status change
   })
   it('respects the limit; overflow counts as others', () => {
     const list = [1, 2, 3].map(t => n(t, 'assigned', `2026-09-30 0${t}:00:00`))

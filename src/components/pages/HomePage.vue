@@ -113,7 +113,7 @@ const inReview = computed(() => data.value.tasks
           <div v-if="needsGroups.length || needs.others" class="divide-y overflow-hidden rounded-lg border bg-card">
             <NotificationRow v-for="g in needsGroups" :key="g.taskId" :group="g" compact :selected="peekTaskId === g.taskId" @open="openNeed(g)" />
             <button v-if="needs.others" type="button" class="flex h-9 w-full items-center gap-1 px-3 text-xs text-muted-foreground hover:bg-hover hover:text-foreground" @click="openInbox('unread')">
-              + {{ needs.others }} other update{{ needs.others === 1 ? '' : 's' }} on tasks you follow · Inbox <ArrowRight class="size-3" />
+              + {{ needs.others }} more unread · Inbox <ArrowRight class="size-3" />
             </button>
           </div>
           <p v-else class="px-1.5 text-xs text-muted-foreground">Nothing needs you right now</p>

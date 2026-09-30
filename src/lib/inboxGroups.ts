@@ -39,7 +39,7 @@ export const NEEDS_YOU_KINDS: NotificationKind[] = ['mentioned', 'assigned', 'du
 /**
  * Home "Needs you": the latest unarchived mentions / assignments / due reminders, read or not (opening
  * one must not make it vanish; the unread dot shows what's new), newest first, one per task, at most
- * `limit`. `others` = the remaining unread notifications (any kind) on tasks not shown.
+ * `limit`. `others` = every unread notification not shown as a row (other tasks, or more on a shown task).
  */
 export function needsYou<T extends Note & Pick<InboxNotification, 'archived_at'>>(list: T[], limit = 5): { items: T[]; others: number } {
   const live = list.filter(n => !n.archived_at)
@@ -52,7 +52,8 @@ export function needsYou<T extends Note & Pick<InboxNotification, 'archived_at'>
     seen.add(n.task_id)
     items.push(n)
   }
-  return { items, others: unread.filter(n => !seen.has(n.task_id)).length }
+  const shown = new Set(items.map(n => n.id))
+  return { items, others: unread.filter(n => !shown.has(n.id)).length }
 }
 
 /**
