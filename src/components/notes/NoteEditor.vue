@@ -8,14 +8,16 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import RichEditor from '@/components/editor/RichEditor.vue'
+import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import NoteVisibilityMenu from '@/components/notes/NoteVisibilityMenu.vue'
 import ExtractTasksDialog from '@/components/notes/ExtractTasksDialog.vue'
 import { ApiError } from '@/lib/api'
 import { plainText, timeAgo } from '@/lib/meta'
 import { appendTagToContent, tagChipStyle } from '@/lib/tags'
-import type { Note, NotePatch, NoteVisibility } from '@/lib/types'
+import type { Member, Note, NotePatch, NoteVisibility } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { data, isAdmin, me, member, memberHasAccess } from '@/stores/workspace'
+import { editingNote, noteEditingActivity, stopNoteEditing } from '@/stores/realtime'
 import {
   aiAvailable, aiJson, deleteNote, fail, fetchNote, focusTitleOf, knownTags, noteById, remoteNote, saveNote, saveNoteOnUnload,
   setPinned, uploadNoteFile,
@@ -96,7 +98,7 @@ async function load(id: number) {
   } finally { if (seq === loadSeq) loading.value = false }
 }
 watch(() => props.noteId, (id, old) => {
-  if (old != null) flush()
+  if (old != null) { stopNoteEditing(); flush() }
   suggested.value = []
   note.value = null
   void load(id)
@@ -140,13 +142,19 @@ function flush() {
   })
   return chain
 }
-watch(title, v => { if (note.value && v !== saved.title) schedule() })
+watch(title, v => { if (note.value && v !== saved.title) { schedule(); signalEditing() } })
 function onContent(v: string) {
   content.value = v
-  if (note.value && v !== saved.content) schedule()
+  if (note.value && v !== saved.content) { schedule(); signalEditing() }
+}
+function onFocus() {
+  focused.value = true
+  signalEditing()
 }
 function onBlur() {
   focused.value = false
+  // Title → body (or back) is not "stopped editing": only tell others once focus really left.
+  setTimeout(() => { if (!focused.value) stopNoteEditing() })
   flush()
   if (stale.value && !busy()) void load(props.noteId)
 }
@@ -157,7 +165,18 @@ function beforeUnload() {
   if (n?.can_edit && patch) saveNoteOnUnload(n.id, patch)
 }
 onMounted(() => window.addEventListener('beforeunload', beforeUnload))
-onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload); flush() })
+onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload); stopNoteEditing(); flush() })
+
+// ---------- live presence: "X is editing" (websocket `note_editing`, shared notes only) ----------
+function signalEditing() {
+  const n = note.value
+  if (n && n.can_edit && n.visibility !== 'private' && focused.value) noteEditingActivity(n.id)
+}
+const editors = computed(() => editingNote(props.noteId).map(id => member(id)).filter((m): m is Member => !!m))
+const editorsText = computed(() => {
+  const names = editors.value.map(m => m.name.split(' ')[0])
+  return names.length ? `${names.join(' and ')} ${names.length > 1 ? 'are' : 'is'} editing` : ''
+})
 
 // ---------- realtime ----------
 watch(remoteNote, ev => {
@@ -243,10 +262,11 @@ async function extractTasks() {
     extractOpen.value = true
   } catch (e) { fail(e) } finally { extracting.value = false }
 }
-/** Summarize via the editor's AI when it exposes a runner (spec §3 lists only focus/clear/editor). */
-type AiRunner = { runAi?: (action: string) => void }
-const editorAi = computed(() => (editorRef.value as unknown as AiRunner | null)?.runAi)
-function summarize() { editorAi.value?.('summarize') }
+/** Streams a summary into the editor's AI preview at the top of the note (Insert / Discard there). */
+function summarize() {
+  if (!editorRef.value?.runAi({ action: 'summarize' }, { at: 'start' })) toast('Write something first, or wait for the current AI result')
+}
+const hasBody = computed(() => !!plainText(content.value).trim())
 </script>
 
 <template>
@@ -266,6 +286,15 @@ function summarize() { editorAi.value?.('summarize') }
       <button v-if="stale" class="chip border-primary/40 text-primary" title="Someone else changed this note" @click="reloadRemote">
         <RefreshCw class="size-3" /> Newer version · Reload
       </button>
+      <div v-if="editors.length" class="flex min-w-0 items-center gap-1.5 rounded-md text-[11px] font-medium"
+        :class="focused ? 'bg-accent px-2 py-0.5 text-foreground' : 'text-muted-foreground'" aria-live="polite">
+        <span class="relative flex size-2 shrink-0">
+          <span class="absolute inline-flex size-full animate-ping rounded-full opacity-60 motion-reduce:hidden" :style="{ background: editors[0].color }" />
+          <span class="relative inline-flex size-2 rounded-full" :style="{ background: editors[0].color }" />
+        </span>
+        <MemberAvatar v-for="m in editors" :key="m.id" :member="m" :size="16" class="max-sm:hidden" />
+        <span class="truncate">{{ editorsText }}…<template v-if="focused"> · the last save wins</template></span>
+      </div>
       <div class="flex-1" />
 
       <template v-if="note">
@@ -280,7 +309,7 @@ function summarize() { editorAi.value?.('summarize') }
             <DropdownMenuLabel class="text-xs font-normal text-muted-foreground">AI for this note</DropdownMenuLabel>
             <DropdownMenuItem class="h-7 text-[13px]" :disabled="!canEdit" @select="suggestTags"><Tags class="size-3.5" /> Suggest tags</DropdownMenuItem>
             <DropdownMenuItem class="h-7 text-[13px]" @select="extractTasks"><ListTodo class="size-3.5" /> Create tasks from note</DropdownMenuItem>
-            <DropdownMenuItem v-if="editorAi && canEdit" class="h-7 text-[13px]" @select="summarize"><Text class="size-3.5" /> Summarize</DropdownMenuItem>
+            <DropdownMenuItem v-if="canEdit" class="h-7 text-[13px]" :disabled="!hasBody" @select="summarize"><Text class="size-3.5" /> Summarize</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
         <NoteVisibilityMenu :visibility="note.visibility" :project-id="note.project_id" :disabled="!canShare" @change="changeVisibility" />
@@ -314,7 +343,7 @@ function summarize() { editorAi.value?.('summarize') }
       <div v-else-if="note" class="mx-auto max-w-[760px] px-5 pt-6 pb-24 sm:px-8">
         <textarea ref="titleEl" v-model="title" rows="1" placeholder="Untitled" aria-label="Note title" maxlength="300" :readonly="!canEdit"
           class="block w-full resize-none overflow-hidden bg-transparent text-[22px] leading-tight font-semibold tracking-tight outline-none placeholder:text-faint"
-          @input="autosize" @keydown="onTitleKey" @focus="focused = true" @blur="onBlur" />
+          @input="autosize" @keydown="onTitleKey" @focus="onFocus" @blur="onBlur" />
         <div class="mt-1.5 mb-4 flex flex-wrap items-center gap-x-1.5 text-[11px] text-faint">
           <span v-if="author">{{ author.name }}</span><span v-if="author">·</span>
           <span :title="note.updated_at">Edited {{ timeAgo(note.updated_at) }}</span>
@@ -328,7 +357,7 @@ function summarize() { editorAi.value?.('summarize') }
         <RichEditor :key="`${note.id}:${editorKey}`" ref="editorRef" :model-value="content" preset="full" label="Note content"
           placeholder="Write something… use #tags to organise, / for blocks" :editable="canEdit" :mentionables="mentionables"
           :tags="knownTags" :upload="canEdit ? upload : undefined" :ai="aiAvailable && canEdit"
-          @update:model-value="onContent" @focus="focused = true" @blur="onBlur" />
+          @update:model-value="onContent" @focus="onFocus" @blur="onBlur" />
       </div>
       <div v-else class="grid h-full place-items-center text-xs text-faint"><NotebookPen class="size-5" /></div>
     </div>

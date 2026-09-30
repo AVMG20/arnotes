@@ -54,6 +54,11 @@ Backend clarifications (implemented in `notes.rs`/`ai.rs`, details in `docs/API.
   Deleting a project turns its notes into private notes of their author.
 - `GET /api/notes/trash` → `NoteSummary & {deleted_at, deleted_by}`[]; permanent delete requires the note to be in the trash.
 - `ask` takes the question in `instruction` (falls back to `text`); rewrite actions need `text` (400 otherwise).
+- (follow-up) Stream action `draft-description`: `text` = task title (400 without), `context` = task details → a short description.
+- (follow-up) Websocket client message `{type:"note_editing", note_id, active?}` → relayed as `{type:"note_editing", group_id, actor_id, note_id, active}`
+  to the note's audience when the sender can edit the live, non-private note (never echoed to the sending socket).
+- (follow-up) Note attachments no stored text references (notes, task descriptions, private descriptions, comments, task updates) are deleted
+  after > 24 h unreferenced by the hourly job (`note_attachments.unreferenced_since`).
 
 ## 3. Shared editor — `src/components/editor/` + `src/lib/editor/`
 `src/components/editor/RichEditor.vue` replaces `TaskRichEditor.vue`; `src/components/editor/RichView.vue` replaces `TaskRichView.vue`
@@ -85,8 +90,9 @@ Emits `update:modelValue`, `focus`, `blur`, `submit`. Exposes `focus()`, `clear(
   `placeholder` optional. `preset`/`variant` are read once at creation (remount with a `:key` to change them).
 - `upload` result `url` must pass the media rule (same-origin `/api/...`); `image/png|jpeg|gif|webp` become `image` nodes, anything
   else a `fileAttachment` chip. Tasks use `taskUploader(taskId)` from `src/lib/attachments.ts`.
-- Exposes `focus()`, `clear()`, `editor` and additionally `runAi(request)` (`{action, instruction?, text?}` → streams into the
-  preview at the caret; returns false when AI is unavailable).
+- Exposes `focus()`, `clear()`, `editor` and additionally `runAi(request, {at?})` (`{action, instruction?, text?, context?}`; rewrite
+  actions → the selection or the whole document, others → the caret or `at:'start'` = top; returns false when AI is unavailable or
+  busy) and `aiBusy`. Simple preset: `aiDraft?: {label, request()}` adds a "draft" entry to the toolbar AI menu while empty.
 - `focus`/`blur` are emitted for the whole editor (content, toolbar, bubble and its popovers), not just the contenteditable.
 - `RichView` props: `content: string`, `preset?: 'simple'|'full'` (full = highlight `#tags`), `small?`, `empty?` (text for '').
 - Pure helpers for other code: `src/lib/editor/{content,markdown,tags,urls,schema,ai}.ts` (e.g. `plainText`, `docToMarkdown`,

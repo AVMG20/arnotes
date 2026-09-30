@@ -78,7 +78,10 @@ pub struct Event {
 }
 
 /// Publish a persisted-mutation event (`{type, group_id, actor_id, ...}`) to every socket.
-pub fn publish(tx: &broadcast::Sender<Event>, value: Value) {
+pub fn publish(tx: &broadcast::Sender<Event>, value: Value) { publish_from(tx, value, None) }
+
+/// [`publish`] with an origin socket that must not receive the event back (relayed signals).
+fn publish_from(tx: &broadcast::Sender<Event>, value: Value, origin: Option<u64>) {
     let Some(group_id) = value.get("group_id").and_then(Value::as_i64) else { return };
     let kind = value.get("type").and_then(Value::as_str).unwrap_or_default();
     // A deleted project can no longer pass an access check, so its deletion is group-wide.
@@ -88,7 +91,7 @@ pub fn publish(tx: &broadcast::Sender<Event>, value: Value) {
     let invalidate = matches!(kind, "member_changed" | "group_changed" | "project_changed" | "project_deleted" | "project_members_changed" | "project_access_changed" | "project_archived" | "project_restored");
     let target_member_id = value.get("target_member_id").and_then(Value::as_i64);
     let employees_only = value.get("audience").and_then(Value::as_str) == Some("employees");
-    let _ = tx.send(Event { group_id, project_id, origin: None, invalidate, target_member_id, employees_only, payload: Payload::Json(value.to_string().into()) });
+    let _ = tx.send(Event { group_id, project_id, origin, invalidate, target_member_id, employees_only, payload: Payload::Json(value.to_string().into()) });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -162,6 +165,8 @@ enum ClientMessage {
     Presence { #[serde(default)] task_id: Option<i64>, #[serde(default)] project_id: Option<i64> },
     Typing { task_id: i64, #[serde(default)] target: Option<String>, #[serde(default)] active: Option<bool> },
     Draft { task_id: i64, field: String, content: String },
+    /// "I am editing this note" (heartbeat while the note editor is focused; `active:false` on leave).
+    NoteEditing { note_id: i64, #[serde(default)] active: Option<bool> },
     Ping,
 }
 
@@ -380,6 +385,12 @@ impl Conn {
                 let Some(project_id) = self.task_project(state, task_id) else { return Outcome::Skip };
                 if !can_edit_project(state, self.member_id, self.group_id, &self.role, project_id) { return Outcome::Skip; } // project ACL: viewers can't draft
                 self.relay(state, project_id, json!({"type":"draft","group_id":group_id,"actor_id":actor_id,"task_id":task_id,"project_id":project_id,"field":field,"content":content}));
+                Outcome::Skip
+            }
+            ClientMessage::NoteEditing { note_id, active } => {
+                // notes.rs checks edit rights and addresses the note's audience (like `note` events).
+                let event = reader(&state.db).ok().and_then(|db| crate::notes::editing_event(&db, actor_id, group_id, &self.role, note_id, active.unwrap_or(true)));
+                if let Some(value) = event { publish_from(&state.events, value, Some(self.id)); }
                 Outcome::Skip
             }
         }

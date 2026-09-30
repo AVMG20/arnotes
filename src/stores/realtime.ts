@@ -21,6 +21,7 @@ export type ClientMessage =
   | { type: 'presence'; task_id: number | null; project_id: number | null }
   | { type: 'typing'; task_id: number; target: 'comment'; active?: boolean }
   | { type: 'draft'; task_id: number; field: DraftField; content: string }
+  | { type: 'note_editing'; note_id: number; active?: boolean }
   | { type: 'ping' }
 export interface ServerEvent {
   type: string; group_id?: number; actor_id?: number; task_id?: number; project_id?: number
@@ -30,6 +31,7 @@ export interface ServerEvent {
   member_ids?: number[]    // watchers_changed
   view?: SavedView; view_id?: number; owner_id?: number   // view_changed
   note?: NoteSummary; id?: number   // note: {note} or {id, deleted: true}
+  note_id?: number                  // note_editing
 }
 
 const TYPING_TTL = 4000
@@ -37,6 +39,9 @@ const DRAFT_TTL = 5000
 const TYPING_THROTTLE = 2000
 const DRAFT_THROTTLE = 250
 const HEARTBEAT = 25000
+/** "X is editing" on a note: sent on focus and while typing (≤ 1 per 10 s); receivers expire it after 30 s. */
+const NOTE_EDITING_TTL = 30000
+const NOTE_EDITING_THROTTLE = 10000
 
 // ---------- state ----------
 /** Members online in this workspace and what they are looking at (includes me). */
@@ -49,12 +54,15 @@ export const viewersOf = (taskId: number) => online.value.filter(o => o.task_id 
 export const lastActivityEvent = shallowRef<ServerEvent | null>(null)
 
 const typing = ref<Record<number, Record<number, number>>>({})
+const noteEditors = ref<Record<number, Record<number, number>>>({})
 const drafts = ref<Record<string, RemoteDraft>>({})
 const timers = new Map<string, ReturnType<typeof setTimeout>>()
 const draftKey = (taskId: number, field: DraftField) => `${taskId}:${field}`
 
 /** Member ids currently typing a comment on `taskId` (never me). */
 export const typingIn = (taskId: number): number[] => Object.keys(typing.value[taskId] ?? {}).map(Number)
+/** Member ids currently editing note `noteId` (never me). */
+export const editingNote = (noteId: number): number[] => Object.keys(noteEditors.value[noteId] ?? {}).map(Number)
 /** Live remote draft of a task field, or null. */
 export const draftFor = (taskId: number, field: DraftField): RemoteDraft | null => drafts.value[draftKey(taskId, field)] ?? null
 
@@ -71,6 +79,15 @@ function setTyping(taskId: number, memberId: number, active: boolean) {
   if (Object.keys(current).length) next[taskId] = current; else delete next[taskId]
   typing.value = next
 }
+function setNoteEditor(noteId: number, memberId: number, active: boolean) {
+  const key = `note:${noteId}:${memberId}`
+  const current = { ...(noteEditors.value[noteId] ?? {}) }
+  if (active) { current[memberId] = Date.now(); expire(key, NOTE_EDITING_TTL, () => setNoteEditor(noteId, memberId, false)) }
+  else { delete current[memberId]; clearTimeout(timers.get(key)); timers.delete(key) }
+  const next = { ...noteEditors.value }
+  if (Object.keys(current).length) next[noteId] = current; else delete next[noteId]
+  noteEditors.value = next
+}
 function setDraft(taskId: number, field: DraftField, draft: RemoteDraft | null) {
   const key = draftKey(taskId, field)
   const next = { ...drafts.value }
@@ -80,6 +97,7 @@ function setDraft(taskId: number, field: DraftField, draft: RemoteDraft | null) 
 }
 function clearMember(memberId: number) {
   for (const [taskId, members] of Object.entries(typing.value)) if (memberId in members) setTyping(Number(taskId), memberId, false)
+  for (const [noteId, members] of Object.entries(noteEditors.value)) if (memberId in members) setNoteEditor(Number(noteId), memberId, false)
   for (const [key, d] of Object.entries(drafts.value)) if (d.member_id === memberId) {
     const [taskId, field] = key.split(':')
     setDraft(Number(taskId), field as DraftField, null)
@@ -89,6 +107,7 @@ function resetEphemeral() {
   for (const t of timers.values()) clearTimeout(t)
   timers.clear()
   typing.value = {}
+  noteEditors.value = {}
   drafts.value = {}
   online.value = []
 }
@@ -121,6 +140,7 @@ export function connectRealtime() {
     everConnected = true
     lastPresence = ''
     syncPresence()
+    if (myNoteEditing) { myNoteEditing.sentAt = 0; noteEditingActivity(myNoteEditing.noteId) }
     clearInterval(heartbeat)
     heartbeat = setInterval(() => send({ type: 'ping' }), HEARTBEAT)
   }
@@ -172,6 +192,7 @@ function handle(m: ServerEvent) {
       const ids = onlineIds.value
       for (const d of Object.values(drafts.value)) if (!ids.has(d.member_id)) clearMember(d.member_id)
       for (const members of Object.values(typing.value)) for (const id of Object.keys(members)) if (!ids.has(Number(id))) clearMember(Number(id))
+      for (const members of Object.values(noteEditors.value)) for (const id of Object.keys(members)) if (!ids.has(Number(id))) clearMember(Number(id))
       return
     }
     case 'typing':
@@ -180,6 +201,9 @@ function handle(m: ServerEvent) {
     case 'draft':
       if (!mine && m.task_id != null && m.actor_id != null && (m.field === 'description' || m.field === 'title') && typeof m.content === 'string')
         setDraft(m.task_id, m.field, { member_id: m.actor_id, content: m.content, at: Date.now() })
+      return
+    case 'note_editing':
+      if (!mine && m.note_id != null && m.actor_id != null) setNoteEditor(m.note_id, m.actor_id, m.active !== false)
       return
     case 'resync': queueRefresh(); return
     case 'task_changed':
@@ -277,6 +301,24 @@ export function stopTyping(taskId: number) {
   if (!typingSentAt.has(taskId)) return
   typingSentAt.delete(taskId)
   send({ type: 'typing', task_id: taskId, target: 'comment', active: false })
+}
+
+let myNoteEditing: { noteId: number; sentAt: number } | null = null
+/**
+ * Call when I focus a shared note's editor and on every edit: tells the note's audience "I am
+ * editing" (server checks edit rights), at most every 10 s.
+ */
+export function noteEditingActivity(noteId: number) {
+  if (myNoteEditing && myNoteEditing.noteId !== noteId) stopNoteEditing()
+  const now = Date.now()
+  if (myNoteEditing && now - myNoteEditing.sentAt < NOTE_EDITING_THROTTLE) return
+  myNoteEditing = { noteId, sentAt: send({ type: 'note_editing', note_id: noteId }) ? now : 0 }
+}
+/** Call on blur / leaving the note, so others drop the indicator immediately. */
+export function stopNoteEditing() {
+  if (!myNoteEditing) return
+  send({ type: 'note_editing', note_id: myNoteEditing.noteId, active: false })
+  myNoteEditing = null
 }
 
 const draftState = new Map<string, { timer?: ReturnType<typeof setTimeout>; pending?: string; sent?: string }>()

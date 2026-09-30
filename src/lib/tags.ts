@@ -6,18 +6,11 @@
 // Nested tags (`#work/client`) are plain tags with a slash; an exact `#work` also covers its
 // children, so clicking a parent in the tag tree filters the whole branch.
 
-/** Same pattern as the server (NOTES_SPEC §1). Group 2 is the tag. */
-export const TAG_PATTERN = /(^|[^\p{L}\p{N}_/#&])#([\p{L}\p{N}_][\p{L}\p{N}_\-/]{0,62})/gu
+// The tag grammar itself (regex, extraction) lives in `lib/editor/tags.ts`, shared with the editor.
+import { extractTags, TAG_CHAR, TAG_WORD } from './editor/tags'
 
 /** Unique lowercase tags in plain text, in order of appearance (trailing slashes/dashes trimmed). */
-export function extractTags(text: string): string[] {
-  const out: string[] = []
-  for (const m of text.matchAll(TAG_PATTERN)) {
-    const tag = m[2].toLowerCase().replace(/[/-]+$/, '')
-    if (tag && !out.includes(tag)) out.push(tag)
-  }
-  return out
-}
+export { extractTags }
 
 /** One `#token` from the query: a tag, or the set of tags it could complete to. */
 export type TagRequirement = string | string[]
@@ -53,13 +46,16 @@ export interface ParsedQuery {
   trailing: string | null
 }
 
+/** A `#par` (possibly just `#`) at the very end of the query. */
+const TRAILING_TOKEN = new RegExp(`(^|\\s)#(${TAG_CHAR}*)$`, 'u')
+
 /** Splits `"#tag1 #tag2 free text"` into tag tokens and free text. */
 export function parseQuery(query: string): ParsedQuery {
   const tokens = query.split(/\s+/).filter(Boolean)
   const tags = tokens.filter(t => t.startsWith('#') && t.length > 1).map(t => t.slice(1).toLowerCase())
   const text = tokens.filter(t => !t.startsWith('#')).join(' ')
-  const trailing = /(?:^|\s)#([\p{L}\p{N}_\-/]*)$/u.exec(query)
-  return { tags, text, trailing: trailing ? trailing[1].toLowerCase() : null }
+  const trailing = TRAILING_TOKEN.exec(query)
+  return { tags, text, trailing: trailing ? trailing[2].toLowerCase() : null }
 }
 
 /** Adds `#tag` to the query, or removes it when present (tag panel clicks). */
@@ -78,7 +74,7 @@ export function toggleTagInQuery(query: string, tag: string): string {
 
 /** Replaces the trailing `#par` with a completed `#tag ` (autocomplete / Tab). */
 export function completeTrailingTag(query: string, tag: string): string {
-  return query.replace(/(^|\s)#[\p{L}\p{N}_\-/]*$/u, `$1#${tag} `)
+  return query.replace(TRAILING_TOKEN, `$1#${tag} `)
 }
 
 /** Every free-text word must appear in the haystack (case-insensitive). */
@@ -210,7 +206,7 @@ export function appendTagToContent(content: string, tag: string): string {
   if (extractTags(blocks.map(textOf).join('\n')).includes(clean)) return JSON.stringify(doc)
   const last = blocks[blocks.length - 1]
   const lastText = last?.type === 'paragraph' ? textOf(last).trim() : ''
-  const tagsOnly = !!lastText && lastText.split(/\s+/).every(w => /^#[\p{L}\p{N}_][\p{L}\p{N}_\-/]*$/u.test(w))
+  const tagsOnly = !!lastText && lastText.split(/\s+/).every(w => TAG_WORD.test(w))
   if (last && tagsOnly) last.content = [...(last.content ?? []), { type: 'text', text: ` #${clean}` }]
   else blocks.push({ type: 'paragraph', content: [{ type: 'text', text: `#${clean}` }] })
   return JSON.stringify({ ...doc, content: blocks })

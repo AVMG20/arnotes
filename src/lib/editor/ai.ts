@@ -6,7 +6,7 @@ import { ref } from 'vue'
 export type AiAction =
   | 'improve' | 'fix-spelling' | 'shorter' | 'longer' | 'simplify' | 'professional' | 'casual'
   | 'translate' | 'summarize' | 'continue' | 'outline' | 'brainstorm' | 'to-checklist' | 'explain'
-  | 'custom' | 'ask'
+  | 'custom' | 'ask' | 'draft-description'
 
 export interface AiRequest { action: AiAction; text?: string; context?: string; instruction?: string; language?: string }
 
@@ -21,14 +21,16 @@ export const REWRITE_ACTIONS: { id: AiAction; label: string; hint?: string }[] =
   { id: 'casual', label: 'More casual' },
   { id: 'to-checklist', label: 'Turn into checklist' },
 ]
-export const SIMPLE_ACTIONS: AiAction[] = ['improve', 'fix-spelling', 'shorter']
+export const SIMPLE_ACTIONS: AiAction[] = ['improve', 'fix-spelling', 'shorter', 'to-checklist']
+/** Actions that rewrite existing text (the selection, or the whole document from `runAi`). */
+export const REWRITES = new Set<AiAction>(['improve', 'fix-spelling', 'shorter', 'longer', 'simplify', 'professional', 'casual', 'translate', 'to-checklist', 'custom'])
 export const TRANSLATE_LANGUAGES = ['English', 'Dutch', 'German', 'French', 'Spanish', 'Italian', 'Portuguese', 'Polish', 'Swedish', 'Turkish', 'Japanese', 'Chinese (Simplified)']
 
 export const ACTION_LABELS: Record<AiAction, string> = {
   improve: 'Improve writing', 'fix-spelling': 'Fix spelling & grammar', shorter: 'Make shorter', longer: 'Make longer',
   simplify: 'Simplify', professional: 'More professional', casual: 'More casual', translate: 'Translate',
   summarize: 'Summary', continue: 'Continue writing', outline: 'Outline', brainstorm: 'Ideas', 'to-checklist': 'Checklist',
-  explain: 'Explanation', custom: 'Custom', ask: 'Answer',
+  explain: 'Explanation', custom: 'Custom', ask: 'Answer', 'draft-description': 'Draft description',
 }
 
 // ---------- config ----------

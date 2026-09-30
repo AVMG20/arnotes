@@ -1,7 +1,15 @@
-// `#tags` are plain text in the document; this module is the one place that knows what a tag is.
+// `#tags` are plain text in the document; this module is the one place that knows what a tag is
+// (the editor, `RichView` and the Notes helpers in `src/lib/tags.ts` all build on it).
 // The regex is shared with the server (docs/NOTES_SPEC.md §1): a tag starts after start-of-text or a
 // character that is not a letter/digit/_/`/`/`#`/`&` (so URLs' `/#anchor`, `&#39;` and `a#b` are not tags).
-export const TAG_SOURCE = String.raw`(^|[^\p{L}\p{N}_/#&])#([\p{L}\p{N}_][\p{L}\p{N}_\-/]{0,62})`
+/** Characters allowed after a tag's first character (letters, digits, `_`, `-`, `/`). */
+export const TAG_CHAR = String.raw`[\p{L}\p{N}_\-/]`
+/** Characters allowed as a tag's first character. */
+export const TAG_START = String.raw`[\p{L}\p{N}_]`
+export const TAG_SOURCE = String.raw`(^|[^\p{L}\p{N}_/#&])#(${TAG_START}${TAG_CHAR}{0,62})`
+
+/** A whole word that is exactly one `#tag` (e.g. `#work/client`). */
+export const TAG_WORD = new RegExp(`^#${TAG_START}${TAG_CHAR}*$`, 'u')
 
 export interface TagMatch {
   /** Lowercased tag without `#`. */
