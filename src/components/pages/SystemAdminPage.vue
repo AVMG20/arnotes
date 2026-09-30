@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // Instance admin page (#/admin): every workspace and user on this Folio instance, and the database
-// backups (list, back up now, download, restore an earlier one or an uploaded file). Server:
+// backups (list, back up now, download, restore an earlier one or an uploaded file), and the recent
+// log lines with level filters (in memory since the last restart). Server:
 // server/src/system.rs; who may open it: FOLIO_ADMIN_EMAILS, else the first account.
-import { computed, onMounted, ref } from 'vue'
-import { CloudUpload, Download, HardDrive, Loader2, RotateCcw, ShieldCheck, TriangleAlert, Upload } from '@lucide/vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { CloudUpload, Download, HardDrive, Loader2, RefreshCw, RotateCcw, Search, ShieldCheck, TriangleAlert, Upload } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { ApiError, get, post } from '@/lib/api'
@@ -18,6 +19,7 @@ interface Overview {
   backups: { interval_hours: number; keep: number; s3: { bucket: string; endpoint: string } | null; restore_pending: boolean }
 }
 interface BackupFile { file: string; bytes: number; modified: number; pre_restore: boolean }
+interface LogLine { id: number; time: number; level: 'error' | 'warn' | 'info' | 'debug' | 'trace'; target: string; message: string; fields: string }
 
 const overview = ref<Overview | null>(null)
 const backups = ref<BackupFile[]>([])
@@ -40,7 +42,43 @@ async function load() {
     loadError.value = e instanceof ApiError && e.status === 403 ? 'Only instance admins can open this page.' : message(e)
   }
 }
-onMounted(load)
+onMounted(() => { void load(); void loadLogs() })
+
+// ---------- logs ----------
+type LogFilter = 'all' | 'warn' | 'error'
+const LOG_FILTERS: { value: LogFilter; label: string }[] = [{ value: 'all', label: 'All' }, { value: 'warn', label: 'Warnings & errors' }, { value: 'error', label: 'Errors' }]
+const logFilter = ref<LogFilter>('warn')
+const logQuery = ref('')
+const logs = ref<LogLine[]>([])
+const logCounts = ref({ errors: 0, warnings: 0 })
+const logsLoading = ref(false)
+const moreLogs = ref(false)
+const LOG_PAGE = 200
+async function loadLogs(older = false) {
+  logsLoading.value = true
+  const params = new URLSearchParams({ limit: String(LOG_PAGE) })
+  if (logFilter.value !== 'all') params.set('level', logFilter.value)
+  if (logQuery.value.trim()) params.set('q', logQuery.value.trim())
+  if (older && logs.value.length) params.set('before', String(logs.value[logs.value.length - 1].id))
+  try {
+    const r = await get<{ lines: LogLine[]; errors: number; warnings: number }>(`/system/logs?${params}`)
+    logs.value = older ? [...logs.value, ...r.lines] : r.lines
+    logCounts.value = { errors: r.errors, warnings: r.warnings }
+    moreLogs.value = r.lines.length === LOG_PAGE
+  } catch (e) { if (!loadError.value) toast.error(message(e)) }
+  finally { logsLoading.value = false }
+}
+let logTimer: ReturnType<typeof setTimeout> | undefined
+watch(logFilter, () => loadLogs())
+watch(logQuery, () => { clearTimeout(logTimer); logTimer = setTimeout(() => loadLogs(), 250) })
+const clock = (ms: number) => {
+  const d = new Date(ms)
+  const sameDay = d.toDateString() === new Date().toDateString()
+  return (sameDay ? '' : `${d.toLocaleDateString('en-CA')} `) + d.toLocaleTimeString('en-GB', { hour12: false })
+}
+const LEVEL_CLASS: Record<string, string> = {
+  error: 'bg-destructive/15 text-destructive', warn: 'bg-amber-500/15 text-amber-500', info: 'bg-muted text-muted-foreground', debug: 'bg-muted text-faint', trace: 'bg-muted text-faint',
+}
 
 const schedule = computed(() => {
   const b = overview.value?.backups
@@ -155,6 +193,47 @@ function reload() { location.reload() }
               </Button>
             </div>
             <p v-if="!backups.length" class="px-3 py-4 text-center text-xs text-faint">No backups yet — click “Back up now”.</p>
+          </div>
+        </section>
+
+        <!-- Logs -->
+        <section>
+          <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 class="flex items-center gap-2 text-[13px] font-semibold">
+              Logs
+              <span v-if="logCounts.errors" class="rounded bg-destructive/15 px-1.5 text-[11px] font-medium text-destructive tabular-nums">{{ logCounts.errors }} errors</span>
+              <span v-if="logCounts.warnings" class="rounded bg-amber-500/15 px-1.5 text-[11px] font-medium text-amber-500 tabular-nums">{{ logCounts.warnings }} warnings</span>
+            </h2>
+            <div class="flex flex-wrap items-center gap-2">
+              <nav class="flex items-center rounded-lg bg-muted p-0.5" aria-label="Log level">
+                <button v-for="f in LOG_FILTERS" :key="f.value" type="button" :aria-pressed="logFilter === f.value"
+                  class="h-6 rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+                  :class="logFilter === f.value && 'bg-background text-foreground shadow-sm'" @click="logFilter = f.value">{{ f.label }}</button>
+              </nav>
+              <label class="relative">
+                <Search class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-faint" />
+                <input v-model="logQuery" placeholder="Search logs…" aria-label="Search logs" spellcheck="false"
+                  class="h-7 w-44 rounded-md border bg-transparent pr-2 pl-7 text-xs outline-none placeholder:text-faint focus:border-ring" />
+              </label>
+              <Button size="sm" variant="outline" class="h-7 w-7 p-0" title="Refresh" aria-label="Refresh logs" :disabled="logsLoading" @click="loadLogs()">
+                <RefreshCw class="size-3.5" :class="logsLoading && 'animate-spin'" />
+              </Button>
+            </div>
+          </div>
+          <p class="mb-2 text-[11px] text-faint">The last 2000 lines since the server started, newest first. The full log is in Coolify / <span class="font-mono">docker logs</span>.</p>
+          <div class="max-h-[28rem] overflow-y-auto rounded-lg border font-mono text-[11px] leading-relaxed">
+            <div v-for="l in logs" :key="l.id" class="flex gap-2 border-b px-3 py-1 last:border-b-0">
+              <span class="shrink-0 text-faint tabular-nums">{{ clock(l.time) }}</span>
+              <span class="h-fit shrink-0 rounded px-1 text-[10px] font-semibold uppercase" :class="LEVEL_CLASS[l.level]">{{ l.level }}</span>
+              <span class="min-w-0 flex-1 break-words">
+                <span :class="l.level === 'error' ? 'text-destructive' : 'text-foreground'">{{ l.message }}</span>
+                <span v-if="l.fields" class="ml-1.5 text-faint">{{ l.fields }}</span>
+              </span>
+            </div>
+            <p v-if="!logs.length && !logsLoading" class="px-3 py-4 text-center font-sans text-xs text-faint">
+              {{ logQuery.trim() ? 'No log lines match.' : logFilter === 'all' ? 'No log lines yet.' : 'Nothing at this level — all good.' }}
+            </p>
+            <button v-if="moreLogs" type="button" class="w-full px-3 py-2 text-center font-sans text-xs text-muted-foreground hover:bg-accent" :disabled="logsLoading" @click="loadLogs(true)">Load older</button>
           </div>
         </section>
 

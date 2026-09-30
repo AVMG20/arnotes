@@ -503,6 +503,12 @@ async fn instance_admin_page_backups_and_restore() {
     assert_eq!(pre.len(), 1, "{:?}", list.body);
     let copy = Connection::open(backup::backup_dir(t.state.db.path()).join(pre[0]["file"].as_str().unwrap())).unwrap();
     assert_eq!(copy.query_row("SELECT COUNT(*) FROM members", [], |r| r.get::<_, i64>(0)).unwrap(), 3, "the replaced data is kept");
+
+    // Logs: instance admins only; filters are validated.
+    assert_eq!(t.call("GET", "/api/system/logs", Some(&user), None).await.status, StatusCode::FORBIDDEN);
+    let res = t.call("GET", "/api/system/logs?level=error&q=nothing-matches-this&limit=5", Some(&admin), None).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    assert!(res.body["lines"].as_array().unwrap().is_empty() && res.body["errors"].is_u64());
 }
 
 #[tokio::test]

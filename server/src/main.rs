@@ -28,6 +28,7 @@ mod comments;
 mod cycles;
 mod db;
 mod inbox;
+mod logbuf;
 mod mcp;
 mod note_comments;
 mod notes;
@@ -844,6 +845,7 @@ fn build_app(state: AppState) -> Router {
         .route("/system/backups", get(system::backups).post(system::backup_now))
         .route("/system/backups/{file}", get(system::download))
         .route("/system/backups/{file}/restore", post(system::restore_backup))
+        .route("/system/logs", get(system::logs))
         .route("/system/restore", post(system::restore_upload).layer(DefaultBodyLimit::max(system::MAX_RESTORE_BYTES + 64 * 1024)))
         .merge(transfer::routes()) // duplicate, templates, export/import
         .merge(mcp::token_routes()) // personal MCP tokens (mcp/tokens.rs)

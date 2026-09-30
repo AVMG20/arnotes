@@ -702,6 +702,9 @@ updated_at, updated_by)`. The key is write-only: it is stored as given (so it is
     file is checked (`400` with a reason otherwise), parked as `folio-restore-pending.db` and the server shuts down
     gracefully; on the next start the current DB is saved as `backups/folio-pre-restore-<stamp>-<rand>.db` (never pruned)
     and replaced. `400` on a demo instance.
+  - `GET /system/logs?level=error|warn|info|debug&q=&before=<id>&limit=` (≤ 1000, default 300) → `{lines: {id, time (unix ms),
+    level, target, message, fields}[], errors, warnings}`: the last 2000 log lines since start (`logbuf.rs`, same `RUST_LOG`
+    filter as stdout), newest first; `level` = that severity or worse, `q` = case-insensitive text match; counts cover the whole buffer.
 - Every response carries `x-request-id` (the incoming one is kept, else a UUID is generated).
 - During graceful shutdown websockets close with `1001 "server shutting down"` and new `/ws` upgrades get `503`.
 

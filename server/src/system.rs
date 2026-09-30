@@ -9,6 +9,7 @@
 //! * `GET  /system/backups/{file}`             download one snapshot
 //! * `POST /system/backups/{file}/restore`     restore that snapshot
 //! * `POST /system/restore` (multipart `file`) restore an uploaded database
+//! * `GET  /system/logs?level=&q=&before=&limit=` recent log lines (logbuf.rs), newest first
 //!
 //! Restores never swap the database under the running app: the checked file is parked as
 //! `folio-restore-pending.db` next to the database and the server shuts down gracefully (Docker's
@@ -105,6 +106,29 @@ pub async fn overview(State(state): State<AppState>, headers: HeaderMap) -> ApiR
             },
         })))
     }).await
+}
+
+// ---------------------------------------------------------------------------------------------
+// Logs
+// ---------------------------------------------------------------------------------------------
+
+#[derive(serde::Deserialize)]
+pub struct LogsQuery {
+    /// Minimum severity: `error`, `warn`, `info`, `debug` (absent = all).
+    #[serde(default)] level: Option<String>,
+    #[serde(default)] q: Option<String>,
+    /// Page backwards: only lines with a smaller id.
+    #[serde(default)] before: Option<u64>,
+    #[serde(default)] limit: Option<usize>,
+}
+
+/// `GET /system/logs` → `{lines, errors, warnings}` (counts over the whole buffer).
+pub async fn logs(State(state): State<AppState>, headers: HeaderMap, axum::extract::Query(q): axum::extract::Query<LogsQuery>) -> ApiResult<Value> {
+    require_admin(&state, &headers).await?;
+    let level = q.level.as_deref().filter(|l| matches!(*l, "error" | "warn" | "info" | "debug"));
+    let query: String = q.q.unwrap_or_default().chars().take(200).collect();
+    let (lines, errors, warnings) = crate::logbuf::query(level, &query, q.before, q.limit.unwrap_or(300).clamp(1, 1000));
+    Ok(Json(json!({"lines": lines, "errors": errors, "warnings": warnings})))
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -25,12 +25,14 @@ use tracing::Span;
 use crate::AppState;
 
 pub fn init_logging() {
-    use tracing_subscriber::{fmt, EnvFilter};
+    use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter, Layer};
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let json = std::env::var("FOLIO_LOG_JSON").is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"));
     let ansi = std::io::IsTerminal::is_terminal(&std::io::stdout()); // no colour codes in docker logs
-    let builder = fmt().with_env_filter(filter).with_target(false).with_ansi(ansi);
-    let _ = if json { builder.json().flatten_event(true).with_current_span(true).with_span_list(false).try_init() } else { builder.try_init() };
+    let stdout = fmt::layer().with_target(false).with_ansi(ansi);
+    let stdout = if json { stdout.json().flatten_event(true).with_current_span(true).with_span_list(false).boxed() } else { stdout.boxed() };
+    // Same lines also go to an in-memory buffer for the admin page (logbuf.rs).
+    let _ = tracing_subscriber::registry().with(filter).with(stdout).with(crate::logbuf::BufferLayer).try_init();
 }
 
 /// Replaces secret path segments (invite tokens) so they never reach the logs.
