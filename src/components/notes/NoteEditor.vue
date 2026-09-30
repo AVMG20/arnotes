@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
-  ArrowLeft, Check, CircleAlert, Ellipsis, Link2, Loader2, MessageSquare, NotebookPen, Pin, PinOff, RefreshCw, Trash2,
+  ArrowLeft, Check, CircleAlert, Download, Ellipsis, Link2, Loader2, MessageSquare, NotebookPen, Pin, PinOff, RefreshCw, Trash2,
 } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import {
@@ -24,7 +24,7 @@ import { cn } from '@/lib/utils'
 import { data, isAdmin, me, member, memberHasAccess } from '@/stores/workspace'
 import { editingNote, noteEditingActivity, stopNoteEditing } from '@/stores/realtime'
 import {
-  deleteNote, fail, fetchNote, focusTitleOf, noteById, projectTagHints, suggestTags as tagSuggestions, remoteNote, saveNote, saveNoteOnUnload,
+  deleteNote, exportNote, fail, fetchNote, focusTitleOf, noteById, projectTagHints, suggestTags as tagSuggestions, remoteNote, saveNote, saveNoteOnUnload,
   setPinned, uploadNoteFile,
 } from '@/stores/notes'
 import { addComment, commentsByNote, deleteComment, loadComments, unloadComments } from '@/stores/noteComments'
@@ -236,6 +236,9 @@ async function remove() {
 function copyLink() {
   navigator.clipboard?.writeText(`${location.origin}/#/notes/${props.noteId}`).then(() => toast.success('Link copied'), () => toast.error("Couldn't copy the link"))
 }
+function exportMarkdown() {
+  if (note.value) exportNote({ title: title.value, content: content.value })
+}
 async function upload(file: File) {
   const r = await uploadNoteFile(props.noteId, file)
   return r ? { url: r.url, name: r.name, mime: r.mime, size: r.size } : null
@@ -346,6 +349,7 @@ async function removeComment(c: NoteComment) {
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" class="w-48">
             <DropdownMenuItem class="h-7 text-[13px]" @select="copyLink"><Link2 class="size-3.5" /> Copy link</DropdownMenuItem>
+            <DropdownMenuItem class="h-7 text-[13px]" @select="exportMarkdown"><Download class="size-3.5" /> Export as Markdown</DropdownMenuItem>
             <DropdownMenuItem v-if="canEdit" class="h-7 text-[13px]" @select="togglePin"><PinOff v-if="pinned" class="size-3.5" /><Pin v-else class="size-3.5" /> {{ pinned ? 'Unpin' : 'Pin to top' }}</DropdownMenuItem>
             <template v-if="canDelete">
               <DropdownMenuSeparator />

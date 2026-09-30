@@ -92,6 +92,8 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 
 ## 7. Notes & editor
 Contract: `docs/NOTES_SPEC.md`.
+- [x] Notes: export as Markdown — one note (note menu → Export as Markdown → `<title>.md`) or all visible notes as a `.zip` (notes list ⋯ → Export all as Markdown); images/files stay links (`lib/noteExport.ts`, `lib/zip.ts`)
+- [x] Editor: smart Markdown paste verified by tests (`lib/editor/smartPaste.test.ts`); `*italic*` alone now triggers it
 - [x] Notes backend (U): `server/src/notes.rs` — schema + FTS5 index, server-side `#tag` extraction, visibility/edit rules (private/workspace/project), trash/restore/purge (30-day auto purge), note attachments, audience-scoped realtime `note` events — backend agent
 - [x] AI proxy (U): `server/src/ai.rs` — OpenAI-compatible streaming `/api/ai/stream` (16 actions) + validated `/api/ai/json` (tags / tasks / title), `/api/ai/config`; employees only, per-member rate limit — backend agent
 - [x] AI: per-workspace OpenRouter key + model picker + editable "Improve" prompt (Workspace settings → AI, `ai_settings.rs`); no server-wide env fallback, no key = AI off (U)

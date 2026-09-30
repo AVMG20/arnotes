@@ -1,10 +1,12 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { ApiError, del, get, patch, post } from '@/lib/api'
+import { buildExportFiles, downloadFile, mapLimit, noteFileName, noteMarkdown } from '@/lib/noteExport'
 import { runSearch, segmentsToMarked } from '@/lib/search'
+import { makeZip } from '@/lib/zip'
 import { projectTag } from '@/lib/tags'
 import type { Note, NotePatch, NoteSearchHit, NoteSummary, NoteUpload, NoteVisibility } from '@/lib/types'
-import { connected, data, me, navigate, offerUndo, route } from '@/stores/workspace'
+import { connected, data, me, navigate, offerUndo, project, route } from '@/stores/workspace'
 import { onServerEvent } from '@/stores/realtime'
 
 /*
@@ -115,6 +117,39 @@ export async function newNote(input: Parameters<typeof createNote>[0] = {}) {
 export const focusTitleOf = ref<number | null>(null)
 
 export const fetchNote = (id: number) => get<Note>(`/notes/${id}`)
+
+// ---------- export as Markdown ----------
+/** Downloads one note as `<title>.md` (what the editor holds now, unsaved edits included). */
+export function exportNote(n: { title: string; content: string }) {
+  downloadFile(noteFileName(n.title), noteMarkdown(n, { origin: location.origin }), 'text/markdown;charset=utf-8')
+}
+export const exportingNotes = ref(false)
+/**
+ * Every note I can see as one `.zip` (one `.md` each). The list only has excerpts, so each note is
+ * fetched (6 at a time); notes that fail to load are skipped and counted in the final toast.
+ */
+export async function exportAllNotes() {
+  if (exportingNotes.value) return
+  const list = [...notes.value].sort(compareNotes)
+  if (!list.length) { toast.info('No notes to export'); return }
+  exportingNotes.value = true
+  const toastId = toast.loading(`Exporting ${list.length} note${list.length === 1 ? '' : 's'}…`)
+  try {
+    let done = 0
+    const fetched = await mapLimit(list, 6, async n => {
+      try { return await fetchNote(n.id) } catch { return null } finally { toast.loading(`Exporting notes… ${++done}/${list.length}`, { id: toastId }) }
+    })
+    const ok = fetched.filter((n): n is Note => n !== null)
+    if (!ok.length) throw new Error('Could not load any note')
+    const files = buildExportFiles(ok, { projectName: id => project(id)?.name, origin: location.origin })
+    const stamp = new Date().toLocaleDateString('en-CA')
+    downloadFile(`arnotes-notes-${stamp}.zip`, makeZip(files), 'application/zip')
+    const skipped = list.length - ok.length
+    toast.success(`Exported ${ok.length} note${ok.length === 1 ? '' : 's'}${skipped ? ` (${skipped} could not be loaded)` : ''}`, { id: toastId })
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : String(e), { id: toastId })
+  } finally { exportingNotes.value = false }
+}
 
 /** PATCH; updates the list summary; throws on failure (the editor shows the save state). */
 export async function saveNote(id: number, changes: NotePatch) {
