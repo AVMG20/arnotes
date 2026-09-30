@@ -4,6 +4,7 @@ import { ArrowRight, Bell, Plus, Sparkles } from '@lucide/vue'
 import OptionPicker from '@/components/props/OptionPicker.vue'
 import ProjectIcon from '@/components/ProjectIcon.vue'
 import NotificationRow from '@/components/inbox/NotificationRow.vue'
+import TaskContextMenu from '@/components/views/TaskContextMenu.vue'
 import HomeTaskRow from '@/components/home/HomeTaskRow.vue'
 import HomeFilterMenu from '@/components/home/HomeFilterMenu.vue'
 import HomeScratchpad from '@/components/home/HomeScratchpad.vue'
@@ -13,7 +14,7 @@ import { isClosed, taskKey, todayISO } from '@/lib/meta'
 import { BUCKETS, bucketOf, compareByDue, type Bucket } from '@/lib/taskBuckets'
 import { groupByTask, needsYou, type TaskGroup } from '@/lib/inboxGroups'
 import { emptyHomeFilters, HOME_FILTERS_KEY, matchesHomeFilters, readHomeFilters, writeHomeFilters, type HomeFilters } from '@/lib/homeFilters'
-import { data, me, peekTaskId, project } from '@/stores/workspace'
+import { data, me, peekTaskId, project, taskById } from '@/stores/workspace'
 import { inboxFilter, liveTask, loadInbox, markRead, notifications, openInbox, showArchived } from '@/stores/inbox'
 import { recentTasks } from '@/stores/recentTasks'
 
@@ -116,7 +117,12 @@ const reviewShown = computed(() => (reviewExpanded.value ? inReview.value : inRe
             <button type="button" class="chip ml-auto h-6 px-1.5" title="Open Inbox" aria-label="Open Inbox" @click="openInbox()"><Bell class="size-3.5" /></button>
           </header>
           <div v-if="needsGroups.length || needs.others" class="divide-y overflow-hidden rounded-lg border bg-card">
-            <NotificationRow v-for="g in needsGroups" :key="g.taskId" :group="g" compact :selected="peekTaskId === g.taskId" @open="openNeed(g)" />
+            <template v-for="g in needsGroups" :key="g.taskId">
+              <TaskContextMenu v-if="taskById.get(g.taskId)" :task="taskById.get(g.taskId)!">
+                <NotificationRow :group="g" compact :selected="peekTaskId === g.taskId" @open="openNeed(g)" />
+              </TaskContextMenu>
+              <NotificationRow v-else :group="g" compact :selected="peekTaskId === g.taskId" @open="openNeed(g)" />
+            </template>
             <button v-if="needs.others" type="button" class="flex h-9 w-full items-center gap-1 px-3 text-xs text-muted-foreground hover:bg-hover hover:text-foreground" @click="openInbox('unread')">
               + {{ needs.others }} more unread · Inbox <ArrowRight class="size-3" />
             </button>

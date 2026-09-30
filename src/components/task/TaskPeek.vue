@@ -16,7 +16,7 @@ import { blockedTaskIds } from '@/stores/states'
 import { isNarrow } from '@/lib/viewport'
 import type { Member } from '@/lib/types'
 import {
-  canEditTask, deleteTask, editableProjects, member, peekTaskId, project, taskById, taskUrl, viewTasks,
+  canEditTask, deleteTask, editableProjects, member, openTaskInProject, peekTaskId, project, taskById, taskUrl, viewTasks,
 } from '@/stores/workspace'
 import { duplicateTask, requestMove, requestSaveTemplate } from '@/stores/transfer'
 import { viewersOf } from '@/stores/realtime'
@@ -108,7 +108,9 @@ const viewers = computed(() => (task.value ? viewersOf(task.value.id).map(id => 
       <template v-if="task">
         <!-- Header -->
         <div class="flex h-11 shrink-0 items-center gap-1 border-b px-2.5">
-          <button v-if="taskProject" type="button" class="flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">
+          <!-- Opens the task's project with this panel kept open (from Home, Inbox, another project…). -->
+          <button v-if="taskProject" type="button" class="flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+            :title="`Open ${taskProject.name}`" @click="openTaskInProject(task)">
             <ProjectIcon v-if="taskProject" :project="taskProject" :size="15" />
             <span class="font-mono">{{ taskProject.identifier }}</span>
           </button>
