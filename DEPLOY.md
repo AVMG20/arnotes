@@ -64,7 +64,10 @@ pre-wires the domain/origin and production defaults.
    - `ARNOTES_UPLOAD_DIR` *(not in compose)* — where attachment files are stored. Defaults to
      `uploads/` next to the database, i.e. `/data/uploads` on the same volume.
    - `ARNOTES_ADMIN_EMAILS` — comma-separated emails that may open the instance
-     admin page (`#/admin`); empty = the first account created on the instance.
+     admin page (`#/admin`); empty = the first account created on the instance. The admin page
+     downloads and restores the whole database, so on a fresh instance with sign-up open, register
+     your own account **before** exposing it (the server logs a warning at start while no account
+     exists and this is unset), or pin it to your address here.
    - AI writing assistant (optional, off by default; "Improve" on selected text in
      notes, task descriptions and comments) has **no env config**: workspace Admins
      add an **OpenRouter key and model under Workspace settings → AI** (the server

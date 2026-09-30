@@ -314,11 +314,12 @@ async fn check_status(s: &Resolved, resp: reqwest::Response) -> Result<reqwest::
     let detail = read_capped(resp, 16 * 1024).await.ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .and_then(|v| v.pointer("/error/message").or_else(|| v.get("message")).and_then(Value::as_str).map(|m| m.chars().take(200).collect::<String>()));
-    tracing::warn!(status = status.as_u16(), model = %s.model, "AI provider returned an error");
+    // The provider's own text (which may name the account, credits or billing) stays in the log.
+    tracing::warn!(status = status.as_u16(), model = %s.model, detail = detail.as_deref().unwrap_or(""), "AI provider returned an error");
     let message = match status.as_u16() {
         401 | 403 => "The AI provider rejected the workspace's API key".to_string(),
         429 => "The AI provider is rate limiting requests. Try again in a moment.".to_string(),
-        _ => detail.map(|d| format!("AI request failed: {d}")).unwrap_or_else(|| format!("AI request failed ({status})")),
+        _ => format!("AI request failed ({status})"),
     };
     Err(ApiError(if status.as_u16() == 429 { StatusCode::TOO_MANY_REQUESTS } else { StatusCode::BAD_GATEWAY }, message))
 }

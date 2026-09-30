@@ -19,7 +19,6 @@ export interface SearchHit {
   tags?: string[]
   author?: string
   updated_at: string
-  score: number
   typos: number
 }
 export interface SearchResponse { hits: SearchHit[]; total: number; counts: Partial<Record<SearchType, number>>; took_ms: number }

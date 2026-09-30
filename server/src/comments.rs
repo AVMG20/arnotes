@@ -128,8 +128,7 @@ pub async fn create_as(state: &AppState, member_id: i64, group_id: i64, role: St
         let (task, _) = access::require_task(&db, member_id, group_id, &role, task_id, ProjectRole::Viewer)?;
         let mut parent: Option<(i64, Option<i64>)> = None; // (top-level comment id, its author)
         if let Some(pid) = input.parent_id {
-            let p = get(&db, pid).map_err(|_| bad_request("The comment you replied to no longer exists"))?;
-            if p.task_id != task_id { return Err(bad_request("Replies must be on the same task")); }
+            let p = get(&db, pid).ok().filter(|p| p.task_id == task_id).ok_or_else(|| bad_request("The comment you replied to no longer exists"))?;
             let top = match p.parent_id { Some(top) => get(&db, top)?, None => p };
             parent = Some((top.id, top.member_id));
         }

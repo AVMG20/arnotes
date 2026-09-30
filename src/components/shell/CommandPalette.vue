@@ -116,7 +116,7 @@ const recentTasks = computed<Item[]>(() => [...data.value.tasks]
   .sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 5)
   .map(t => ({ id: `recent-${t.id}`, group: 'Recent', run: run(() => { peekTaskId.value = t.id }),
     hit: { type: 'task', id: t.id, task_id: t.id, project_id: t.project_id, key: taskKey(t, project(t.project_id)), title: t.title,
-      title_segments: [{ text: t.title, match: false }], snippet_segments: [], updated_at: t.updated_at, score: 0, typos: 0 } })))
+      title_segments: [{ text: t.title, match: false }], snippet_segments: [], updated_at: t.updated_at, typos: 0 } })))
 
 function openHit(h: SearchHit) {
   if (h.type === 'task') peekTaskId.value = h.id

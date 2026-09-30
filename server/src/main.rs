@@ -517,9 +517,10 @@ async fn workspace(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
         let visible = access::accessible_project_ids(&db, member.id, group_id, &role)?;
         let mut projects = db.prepare("SELECT id,name,description,color,icon,identifier,lead_id,created_at,property_order FROM projects WHERE group_id=? ORDER BY id")?.query_map([group_id], project_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         projects.retain(|p| visible.contains(&p.id));
-        let members = db.prepare("SELECT m.id,m.name,m.email,m.color,gm.role,m.status,m.status_text,m.status_until FROM members m JOIN group_members gm ON gm.member_id=m.id WHERE gm.group_id=? ORDER BY m.id")?.query_map([group_id], member_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut members = db.prepare("SELECT m.id,m.name,m.email,m.color,gm.role,m.status,m.status_text,m.status_until FROM members m JOIN group_members gm ON gm.member_id=m.id WHERE gm.group_id=? ORDER BY m.id")?.query_map([group_id], member_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         let mut tasks = tasks::list_tasks_for_group(&db, group_id)?;
         tasks.retain(|t| visible.contains(&t.project_id));
+        if role == "Client" { restrict_members_for_client(&db, &mut members, member.id, &visible, &tasks)?; }
         let labels = db.prepare("SELECT id,name,color FROM labels WHERE group_id=? ORDER BY id")?
             .query_map([group_id], |r| Ok(Label { id: r.get(0)?, name: r.get(1)?, color: r.get(2)? }))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let mut fields = db.prepare("SELECT f.id,f.project_id,f.name,f.kind,f.options,f.position FROM fields f JOIN projects p ON p.id=f.project_id WHERE p.group_id=? ORDER BY f.project_id,f.position,f.id")?
@@ -536,6 +537,21 @@ async fn workspace(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
         let (cycles, estimate_scales) = (cycles::list_for_group(&db, group_id, &visible)?, cycles::scales_for_group(&db, group_id, &visible)?);
         Ok(Workspace { group: Group { id: group_id, name: group_name, role, cycles_enabled }, projects, members, tasks, labels, fields, project_members, saved_views, states, relations, cycles, estimate_scales, project_prefs })
     }).await.map(Json)
+}
+
+/// A Client's view of the workspace roster: only the people on their projects (explicit project
+/// members, workspace Admins — who are implicit members of every project — and assignees of the
+/// tasks they can see), and no email addresses but their own. Employees and other Clients of
+/// unrelated projects are not disclosed to them.
+fn restrict_members_for_client(db: &Connection, members: &mut Vec<Member>, me: i64, visible: &std::collections::HashSet<i64>, tasks: &[Task]) -> Result<(), ApiError> {
+    let mut peers = std::collections::HashSet::new();
+    let mut stmt = db.prepare("SELECT member_id FROM project_members WHERE project_id=?")?;
+    for pid in visible { for id in stmt.query_map([pid], |r| r.get::<_, i64>(0))? { peers.insert(id?); } }
+    peers.extend(tasks.iter().filter_map(|t| t.assignee_id));
+    peers.insert(me);
+    members.retain(|m| m.role == "Admin" || peers.contains(&m.id));
+    for m in members.iter_mut() { if m.id != me { m.email = String::new(); } }
+    Ok(())
 }
 
 fn validate_project(input: &ProjectInput) -> Result<(), ApiError> {
@@ -878,6 +894,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ops::init_logging(); // RUST_LOG
     let db_path = env::var("DATABASE_URL").unwrap_or_else(|_| "arnotes.db".into());
     let state = open_state(&db_path).inspect_err(|e| tracing::error!(error = %e, "startup failed"))?;
+    system::warn_if_admin_unclaimed(&state.db);
     spawn_background(&state);
     let app = build_app(state.clone());
     let port = env::var("PORT").unwrap_or_else(|_| "3001".into()).parse::<u16>()?;

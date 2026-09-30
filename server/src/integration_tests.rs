@@ -1150,6 +1150,8 @@ mod property_order_tests;
 mod project_prefs_tests;
 // Personal Home scratchpad (scratchpad.rs).
 mod scratchpad_tests;
+// Security audit regressions (workspace isolation of body ids, Client roster, watchers, MCP tokens, search output).
+mod security_audit_tests;
 
 // Security audit: anonymous callers get 401 everywhere except the public routes — even with a
 // malformed body (the session check runs before body parsing), and even for routes whose

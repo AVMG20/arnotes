@@ -181,7 +181,9 @@ pub fn move_descendants(state: &AppState, db: &Connection, group_id: i64, actor_
         let st = states::state_for_category(db, to, states::category_for(&old.status))?;
         let seq: i64 = db.query_row("SELECT COALESCE(MAX(seq),0)+1 FROM tasks WHERE project_id=?", [to], |r| r.get(0))?;
         let estimate = crate::cycles::carry_estimate(db, to, old.estimate)?;
-        db.execute("UPDATE tasks SET project_id=?,seq=?,state_id=?,status=?,cycle_id=NULL,estimate=?,updated_at=datetime('now') WHERE id=?", params![to, seq, st.id, states::status_for(&st.category), estimate, id])?;
+        // Like the moved root task: an assignee without access to the destination is dropped.
+        let assignee = match old.assignee_id { Some(a) if access::member_has_project_access(db, a, group_id, to)? => Some(a), _ => None };
+        db.execute("UPDATE tasks SET project_id=?,seq=?,state_id=?,status=?,cycle_id=NULL,estimate=?,assignee_id=?,updated_at=datetime('now') WHERE id=?", params![to, seq, st.id, states::status_for(&st.category), estimate, assignee, id])?;
         remap_task_fields(db, group_id, id, &old.fields, from, to)?;
         record_event(db, id, actor_id, &format!("moved to {dest}"))?;
         if !crate::trash::is_deleted(db, id)? {
@@ -219,7 +221,7 @@ fn copy_task(db: &Connection, group_id: i64, actor_id: i64, src: &Task, target: 
     let fields = map_field_values(db, group_id, src.project_id, target, &src.fields)?;
     let same_project = target == src.project_id;
     let estimate = if same_project { src.estimate } else { crate::cycles::carry_estimate(db, target, src.estimate)? };
-    let cycle_id = src.cycle_id.filter(|c| same_project && crate::cycles::assignable_cycle(db, *c, target).is_ok());
+    let cycle_id = src.cycle_id.filter(|c| same_project && crate::cycles::assignable_cycle(db, *c, group_id, target).is_ok());
     insert_task(db, &NewTask {
         project_id: target, parent_id, title, description: src.description.clone(), state,
         priority: src.priority.clone(),

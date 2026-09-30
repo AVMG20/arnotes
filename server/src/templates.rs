@@ -120,7 +120,7 @@ fn validate_payload(db: &Connection, group_id: i64, project_id: i64, p: &mut Pay
     for (key, value) in &p.fields {
         let fid: i64 = key.parse().map_err(|_| bad_request("Invalid property id"))?;
         let field = tasks::get_field(db, fid)?;
-        if field.project_id != project_id { return Err(bad_request("Property does not belong to this project")); }
+        tasks::require_same_project(db, field.project_id, group_id, project_id, "Property does not belong to this project")?;
         tasks::validate_field_value(&field, group_id, db, value)?;
     }
     if p.due_in_days.is_some_and(|d| !(0..=3650).contains(&d)) { return Err(bad_request("Due date offset must be 0–3650 days")); }

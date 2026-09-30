@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { dropTrailingTag, extractTagChips, groupHits, hasMatch, searchQueryString, segmentsToMarked, suggestTags, trailingTag, type SearchHit } from './search'
 
 const hit = (type: SearchHit['type'], id: number): SearchHit =>
-  ({ type, id, title: '', title_segments: [], snippet_segments: [], updated_at: '', score: 1, typos: 0 })
+  ({ type, id, title: '', title_segments: [], snippet_segments: [], updated_at: '', typos: 0 })
 
 describe('search helpers', () => {
   it('builds the query string', () => {

@@ -106,9 +106,13 @@ pub fn parse_estimate(db: &Connection, project_id: i64, value: &serde_json::Valu
 }
 
 /// A cycle a task of `project_id` may be put in: same project and not completed.
-pub fn assignable_cycle(db: &Connection, cycle_id: i64, project_id: i64) -> Result<Cycle, ApiError> {
+pub fn assignable_cycle(db: &Connection, cycle_id: i64, group_id: i64, project_id: i64) -> Result<Cycle, ApiError> {
     let cycle = get_cycle(db, cycle_id).map_err(|_| bad_request("Unknown cycle"))?;
-    if cycle.project_id != project_id { return Err(bad_request("Cycle does not belong to this project")); }
+    if cycle.project_id != project_id {
+        // Another workspace's cycle looks exactly like an unknown one.
+        if crate::resource_group(db, cycle.project_id, group_id).is_err() { return Err(bad_request("Unknown cycle")); }
+        return Err(bad_request("Cycle does not belong to this project"));
+    }
     if cycle.completed_at.is_some() { return Err(bad_request("This cycle is completed")); }
     Ok(cycle)
 }
@@ -200,7 +204,7 @@ pub async fn complete(State(state): State<AppState>, headers: HeaderMap, Path(id
         if cycle.completed_at.is_some() { return Err(bad_request("This cycle is already completed")); }
         let target = match input.move_to {
             Some(t) if t == id => return Err(bad_request("Pick another cycle to move the unfinished tasks to")),
-            Some(t) => Some(assignable_cycle(&db, t, cycle.project_id)?),
+            Some(t) => Some(assignable_cycle(&db, t, group_id, cycle.project_id)?),
             None => None,
         };
         let open: Vec<i64> = db.prepare("SELECT id FROM tasks WHERE cycle_id=? AND deleted_at IS NULL AND status NOT IN ('done','cancelled')")?

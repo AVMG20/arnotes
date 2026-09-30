@@ -364,7 +364,8 @@ pub struct SearchHit {
     /// Comment author name.
     #[serde(skip_serializing_if = "Option::is_none")] pub author: Option<String>,
     pub updated_at: String,
-    pub score: f64,
+    // No `score`: BM25 idf / average length come from the instance-wide index, so a raw score would
+    // reveal how often a term occurs in documents the caller cannot see. Hits are already ranked.
     pub typos: u32,
 }
 
@@ -413,7 +414,7 @@ impl Scope {
         let Some(project) = self.visible_in(engine, d) else { return false };
         if self.project.is_some() && project != self.project { return false; }
         if let Some(extra) = &self.extra { if !extra(d.kind, d.id, &d.visibility, project) { return false; } }
-        if !self.tags.is_empty() && !(matches!(d.kind, Kind::Task | Kind::Note) && tags_match(&d.tags, &self.tags)) { return false; }
+        if !(self.tags.is_empty() || (matches!(d.kind, Kind::Task | Kind::Note) && tags_match(&d.tags, &self.tags))) { return false; }
         true
     }
 }
@@ -423,7 +424,7 @@ fn to_hit(engine: &Engine, h: &engine::Hit, terms: &HashSet<String>) -> Option<S
     let mut hit = SearchHit {
         kind: d.kind, id: d.id, task_id: None, project_id: d.project_id, note_id: None, key: None,
         title: d.title.clone(), title_segments: segments(&d.title, terms), snippet_segments: snippet(&d.body, terms, SNIPPET_CHARS),
-        tags: d.tags.clone(), author: None, updated_at: d.updated_at.clone(), score: (h.score * 1000.0).round() / 1000.0, typos: h.typos,
+        tags: d.tags.clone(), author: None, updated_at: d.updated_at.clone(), typos: h.typos,
     };
     match d.kind {
         Kind::Task => { hit.task_id = Some(d.id); hit.key = Some(d.key.clone()); }
