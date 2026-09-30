@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { Loader2, Lock, NotebookPen, Pin, Plus, Search, Users, X } from '@lucide/vue'
+import { Loader2, Lock, NotebookPen, Pin, Plus, Search, Trash2, Users, X } from '@lucide/vue'
 import NotesViewPicker from '@/components/notes/NotesViewPicker.vue'
 import ProjectIcon from '@/components/ProjectIcon.vue'
 import { timeAgo } from '@/lib/meta'
 import { completeTrailingTag, parseQuery, snippetParts, tagChipStyle } from '@/lib/tags'
 import type { NoteSummary } from '@/lib/types'
 import { cn } from '@/lib/utils'
-import { project } from '@/stores/workspace'
+import { isAdmin, me, project } from '@/stores/workspace'
+import { deleteNote } from '@/stores/notes'
 import type { NotesScope } from '@/stores/notes'
 
 export interface NoteRow { note: NoteSummary; snippet?: string }
@@ -20,7 +21,7 @@ const props = defineProps<{
 }>()
 const query = defineModel<string>('query', { required: true })
 const scope = defineModel<NotesScope>('scope', { required: true })
-const emit = defineEmits<{ open: [id: number]; move: [delta: number]; enter: []; create: []; trash: []; leaveTrash: [] }>()
+const emit = defineEmits<{ deleted: [id: number]; open: [id: number]; move: [delta: number]; enter: []; create: []; trash: []; leaveTrash: [] }>()
 
 const input = ref<HTMLInputElement>()
 defineExpose({ focusSearch: () => { input.value?.focus(); input.value?.select() } })
@@ -45,6 +46,10 @@ function onKeydown(e: KeyboardEvent) {
 
 
 const empty = computed(() => (query.value.trim() ? 'No notes match' : scope.value === 'pinned' ? 'No pinned notes' : scope.value === 'shared' ? 'No shared notes' : 'No notes yet'))
+// Same rule as the server (notes.rs can_manage): the author, or an Admin for non-private notes.
+const canDelete = (n: NoteSummary) => n.author_id === me.value?.id || (isAdmin.value && n.visibility !== 'private')
+// Trash is recoverable (undo toast + Trash view), so no confirmation.
+async function remove(n: NoteSummary) { if (await deleteNote(n.id)) emit('deleted', n.id) }
 const list = ref<HTMLElement>()
 watch(() => props.selectedId, id => nextTick(() => list.value?.querySelector(`[data-note-id="${id}"]`)?.scrollIntoView({ block: 'nearest' })))
 </script>
@@ -90,8 +95,9 @@ watch(() => props.selectedId, id => nextTick(() => list.value?.querySelector(`[d
           <Plus class="size-3.5" /> New note
         </button>
       </div>
-      <button v-for="row in rows" v-else :key="row.note.id" :data-note-id="row.note.id" :aria-current="row.note.id === selectedId ? 'true' : undefined"
-        :class="cn('group flex w-full flex-col gap-0.5 rounded-md px-2.5 py-2 text-left transition-colors',
+      <div v-for="row in rows" v-else :key="row.note.id" class="group/row relative">
+      <button :data-note-id="row.note.id" :aria-current="row.note.id === selectedId ? 'true' : undefined"
+        :class="cn('flex w-full flex-col gap-0.5 rounded-md px-2.5 py-2 text-left transition-colors',
           row.note.id === selectedId ? 'bg-selected' : 'hover:bg-hover')"
         @click="emit('open', row.note.id)">
         <span class="flex w-full items-center gap-1.5">
@@ -113,6 +119,12 @@ watch(() => props.selectedId, id => nextTick(() => list.value?.querySelector(`[d
           <span v-if="row.note.tags.length > 4" class="text-[11px] text-faint">+{{ row.note.tags.length - 4 }}</span>
         </span>
       </button>
+      <button v-if="canDelete(row.note)" type="button" title="Move to trash" :aria-label="`Move ${row.note.title || 'Untitled'} to trash`"
+        class="absolute right-1.5 bottom-1.5 grid size-6 place-items-center rounded-md text-faint opacity-0 transition-opacity group-hover/row:opacity-100 hover:bg-accent hover:text-destructive focus-visible:opacity-100"
+        @click.stop="remove(row.note)">
+        <Trash2 class="size-3.5" />
+      </button>
+      </div>
     </div>
   </section>
 </template>

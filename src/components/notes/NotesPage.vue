@@ -147,7 +147,7 @@ const mobilePane = computed(() => (noteId.value != null || inTrash.value ? 'edit
   <div class="flex min-h-0 flex-1">
     <!-- List (views + tags live in its dropdown) -->
     <div :class="['min-h-0 w-full shrink-0 flex-col border-r md:flex md:w-[300px] lg:w-[340px]', mobilePane === 'list' ? 'flex' : 'hidden']">
-      <NotesList ref="listRef" v-model:query="notesQuery" v-model:scope="notesScope"
+      <NotesList ref="listRef" @deleted="id => id === noteId && afterDelete()" v-model:query="notesQuery" v-model:scope="notesScope"
         :rows="rows" :selected-id="noteId" :loading="notesLoading && !notesLoaded" :searching="searching"
         :known-tags="knownTags" :matched-tags="matchedTags" :can-create="true"
         :notes="notes" :trash="inTrash" :trash-count="trash.length || undefined"
