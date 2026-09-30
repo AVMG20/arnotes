@@ -175,7 +175,8 @@ onUnmounted(() => { clearTimeout(reloadTimer); stopTyping(props.taskId) })
       </template>
     </div>
 
-    <div class="mt-3 border-t pt-1.5">
+    <!-- Composer pinned to the bottom of the panel (sticky while scrolling long threads). -->
+    <div class="sticky -bottom-4 z-10 -mx-4 mt-auto border-t bg-background px-4 pt-1.5 pb-4">
       <div class="flex h-5 items-center gap-1.5 text-[11px] text-muted-foreground" aria-live="polite">
         <template v-if="typers.length">
           <span class="typing-dots" aria-hidden="true"><i /><i /><i /></span>

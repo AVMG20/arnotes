@@ -270,7 +270,7 @@ onUnmounted(() => { if (task.value) saveDescription(task.value.id); clearTimeout
 
         <!-- Body -->
         <div class="flex min-h-0 flex-1">
-          <div class="min-w-0 flex-1 overflow-y-auto p-4">
+          <div class="flex min-w-0 flex-1 flex-col overflow-y-auto p-4">
             <textarea ref="titleEl" v-model="titleDraft" rows="1" placeholder="Task title" :disabled="!canEdit"
               class="w-full resize-none overflow-hidden bg-transparent text-[20px] font-semibold leading-snug outline-none placeholder:text-faint disabled:opacity-100"
               @input="onTitleInput" @focus="titleFocused = true" @keydown.enter.prevent="($event.target as HTMLTextAreaElement).blur()" @blur="commitTitle" />
@@ -310,7 +310,7 @@ onUnmounted(() => { if (task.value) saveDescription(task.value.id); clearTimeout
                 class="mt-2 w-full resize-none rounded-md border bg-transparent p-2.5 text-[13px] outline-none placeholder:text-faint focus:border-ring" />
             </div>
 
-            <div class="mt-6 border-t pt-4">
+            <div class="mt-6 flex flex-1 flex-col border-t pt-4">
               <TaskActivity :task-id="task.id" :mentionables="mentionables" />
             </div>
           </div>
