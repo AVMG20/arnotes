@@ -85,6 +85,13 @@ pub fn estimate_fits(scale: &str, value: i64) -> bool {
     match scale { "points" => POINTS.contains(&value), "linear" => (0..=10).contains(&value), _ => false }
 }
 
+/// An existing estimate carried into `project_id` (task moved / duplicated there): kept when it
+/// fits that project's scale, else dropped.
+pub fn carry_estimate(db: &Connection, project_id: i64, estimate: Option<i64>) -> Result<Option<i64>, ApiError> {
+    let Some(n) = estimate else { return Ok(None) };
+    Ok(estimate_fits(&project_scale(db, project_id)?, n).then_some(n))
+}
+
 /// Parses + validates a JSON estimate for a project (`null` clears and is always allowed).
 pub fn parse_estimate(db: &Connection, project_id: i64, value: &serde_json::Value) -> Result<Option<i64>, ApiError> {
     if value.is_null() { return Ok(None); }

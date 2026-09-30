@@ -15,6 +15,7 @@ import QuickCreate from '@/components/shell/QuickCreate.vue'
 import CommandPalette from '@/components/shell/CommandPalette.vue'
 import ShortcutsDialog from '@/components/shell/ShortcutsDialog.vue'
 import ConfirmDialog from '@/components/shell/ConfirmDialog.vue'
+import TaskTransferDialogs from '@/components/task/TaskTransferDialogs.vue'
 import TaskPeek from '@/components/task/TaskPeek.vue'
 import ListView from '@/components/views/ListView.vue'
 import BoardView from '@/components/views/BoardView.vue'
@@ -182,6 +183,7 @@ const currentView = computed(() => (route.value.name === 'project' ? views[route
       <CommandPalette />
       <ShortcutsDialog v-model:open="shortcutsOpen" />
       <ConfirmDialog />
+      <TaskTransferDialogs />
     </div>
   </TooltipProvider>
 </template>

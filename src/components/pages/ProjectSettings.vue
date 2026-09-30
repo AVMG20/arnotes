@@ -19,6 +19,8 @@ import AssigneePicker from '@/components/props/AssigneePicker.vue'
 import OptionPicker from '@/components/props/OptionPicker.vue'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import ProjectTrash from '@/components/pages/ProjectTrash.vue'
+import ProjectTemplates from '@/components/pages/ProjectTemplates.vue'
+import ProjectImportExport from '@/components/pages/ProjectImportExport.vue'
 import ProjectStates from '@/components/states/ProjectStates.vue'
 import EstimateScaleSetting from '@/components/cycles/EstimateScaleSetting.vue'
 import { canEditProject } from '@/stores/workspace'
@@ -146,6 +148,8 @@ function removeOption(field: Field, id: string) {
           <TabsTrigger value="states" class="text-xs">States</TabsTrigger>
           <TabsTrigger value="properties" class="text-xs">Properties</TabsTrigger>
           <TabsTrigger value="access" class="text-xs">Access</TabsTrigger>
+          <TabsTrigger v-if="canEditProject(proj.id)" value="templates" class="text-xs">Templates</TabsTrigger>
+          <TabsTrigger value="transfer" class="text-xs">Import / Export</TabsTrigger>
           <TabsTrigger v-if="canEditProject(proj.id)" value="trash" class="text-xs">Trash</TabsTrigger>
         </TabsList>
         <p v-if="!canAdmin" class="-mt-2 mb-4 text-xs text-faint">Only project admins can change these settings.</p>
@@ -312,6 +316,12 @@ function removeOption(field: Field, id: string) {
             </div>
             <Button size="sm" :disabled="addDraft.memberId == null" @click="grantAccess">Add</Button>
           </div>
+        </TabsContent>
+        <TabsContent v-if="canEditProject(proj.id)" value="templates">
+          <ProjectTemplates :project-id="proj.id" />
+        </TabsContent>
+        <TabsContent value="transfer">
+          <ProjectImportExport :project-id="proj.id" />
         </TabsContent>
         <TabsContent v-if="canEditProject(proj.id)" value="trash">
           <ProjectTrash :project-id="proj.id" />

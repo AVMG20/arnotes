@@ -1,0 +1,152 @@
+import { reactive, ref } from 'vue'
+import { toast } from 'vue-sonner'
+import { del, get, post, put } from '@/lib/api'
+import { taskKey } from '@/lib/meta'
+import type { FieldValue, Priority, Status, Task } from '@/lib/types'
+import { onServerEvent } from '@/stores/realtime'
+import { clearSelection } from '@/components/views/selection'
+import { canEditProject, canEditTask, peekTaskId, project, refresh, taskById, updateTask } from '@/stores/workspace'
+
+/*
+ * Move / duplicate tasks, task templates, CSV/JSON export + CSV import (docs/API.md → "Move, duplicate,
+ * templates, import / export"). Kept out of stores/workspace.ts on purpose; it only builds on its exports.
+ */
+const fail = (e: unknown) => toast.error(e instanceof Error ? e.message : String(e))
+
+// ---------- dialogs (mounted once in App.vue via TaskTransferDialogs.vue) ----------
+/** Task ids waiting for a destination project (opens the "Move to project" picker). */
+export const moveRequest = ref<number[] | null>(null)
+/** Task waiting for a template name (opens the "Save as template" dialog). */
+export const templateRequest = ref<number | null>(null)
+
+/** Drops tasks I can't edit and sub-tasks whose parent is moving too (they follow their parent). */
+function movable(ids: number[]) {
+  const set = new Set(ids)
+  return ids.filter(id => {
+    const t = taskById.value.get(id)
+    if (!t || !canEditTask(t)) return false
+    for (let p = t.parent_id, n = 0; p != null && n < 32; n++) { if (set.has(p)) return false; p = taskById.value.get(p)?.parent_id ?? null }
+    return true
+  })
+}
+export function requestMove(ids: number[]) {
+  const list = movable(ids)
+  if (!list.length) { toast.error("You can't move these tasks"); return }
+  moveRequest.value = list
+}
+export function requestSaveTemplate(taskId: number) { templateRequest.value = taskId }
+
+/** Moves tasks (with their sub-tasks) into another project: state by category, properties by name. */
+export async function moveTasks(ids: number[], projectId: number) {
+  const list = movable(ids)
+  const results = await Promise.all(list.map(id => updateTask(id, { project_id: projectId })))
+  const moved = results.filter((t): t is Task => !!t)
+  if (moved.length) {
+    clearSelection()
+    await refresh() // sub-tasks moved along with their parents
+    toast.success(moved.length === 1 ? `Moved to ${project(projectId)?.name ?? 'project'}` : `Moved ${moved.length} tasks to ${project(projectId)?.name ?? 'project'}`)
+  }
+  return moved
+}
+
+export interface DuplicateResult { task: Task; subtasks: Task[] }
+/** Copies a task (with its sub-tasks unless `includeSubtasks` is false) into the same or another project. */
+export async function duplicateTask(id: number, opts: { projectId?: number; includeSubtasks?: boolean } = {}) {
+  try {
+    const res = await post<DuplicateResult>(`/tasks/${id}/duplicate`, { project_id: opts.projectId, include_subtasks: opts.includeSubtasks })
+    await refresh()
+    announceCreated(res, 'Duplicated as')
+    return res.task
+  } catch (e) { fail(e) }
+}
+function announceCreated(res: DuplicateResult, verb: string) {
+  const key = taskKey(res.task, project(res.task.project_id))
+  toast.success(`${verb} ${key}`, { action: { label: 'Open', onClick: () => { peekTaskId.value = res.task.id } } })
+}
+
+// ---------- templates ----------
+export interface TemplateSubtask { title: string; description: string; priority: Priority; status: Status }
+export interface TemplatePayload {
+  title: string; description: string; priority: Priority; status: Status
+  assignee_id: number | null; label_ids: number[]; fields: Record<string, FieldValue>
+  due_in_days: number | null; subtasks: TemplateSubtask[]
+}
+export interface TaskTemplate { id: number; project_id: number; name: string; payload: TemplatePayload; created_by: number | null; created_at: string }
+export const blankPayload = (): TemplatePayload => ({
+  title: '', description: '', priority: 'none', status: 'todo', assignee_id: null, label_ids: [], fields: {}, due_in_days: null, subtasks: [],
+})
+
+const cache = reactive(new Map<number, TaskTemplate[]>())
+const loading = new Set<number>()
+/** Templates of a project (editors only; call `loadTemplates` to fill/refresh). */
+export const templatesFor = (projectId: number | null | undefined): TaskTemplate[] => (projectId == null ? [] : cache.get(projectId) ?? [])
+export async function loadTemplates(projectId: number) {
+  if (!canEditProject(projectId) || loading.has(projectId)) return
+  loading.add(projectId)
+  try { cache.set(projectId, await get<TaskTemplate[]>(`/projects/${projectId}/templates`)) }
+  catch { /* no access / offline: keep what we have */ }
+  finally { loading.delete(projectId) }
+}
+let reloadTimer: ReturnType<typeof setTimeout> | undefined
+onServerEvent(m => {
+  if (m.type !== 'template_changed' || m.project_id == null || !cache.has(m.project_id)) return
+  const id = m.project_id
+  clearTimeout(reloadTimer)
+  reloadTimer = setTimeout(() => loadTemplates(id), 100)
+})
+
+export async function saveTemplateFromTask(taskId: number, name: string, includeSubtasks: boolean) {
+  const task = taskById.value.get(taskId)
+  if (!task) return
+  try {
+    const t = await post<TaskTemplate>(`/projects/${task.project_id}/templates`, { name, task_id: taskId, include_subtasks: includeSubtasks })
+    await loadTemplates(task.project_id)
+    toast.success(`Saved template "${t.name}"`)
+    return t
+  } catch (e) { fail(e) }
+}
+export async function createTemplate(projectId: number, name: string, payload: TemplatePayload) {
+  try { const t = await post<TaskTemplate>(`/projects/${projectId}/templates`, { name, payload }); await loadTemplates(projectId); return t } catch (e) { fail(e) }
+}
+export async function updateTemplate(t: TaskTemplate, changes: { name?: string; payload?: TemplatePayload }) {
+  try { const r = await put<TaskTemplate>(`/templates/${t.id}`, changes); await loadTemplates(t.project_id); return r } catch (e) { fail(e) }
+}
+export async function deleteTemplate(t: TaskTemplate) {
+  try { await del(`/templates/${t.id}`); await loadTemplates(t.project_id); return true } catch (e) { fail(e); return false }
+}
+/** Creates a task (+ sub-tasks) from a template and opens it. */
+export async function useTemplate(t: TaskTemplate, title?: string) {
+  try {
+    const res = await post<DuplicateResult>(`/templates/${t.id}/use`, { title })
+    await refresh()
+    peekTaskId.value = res.task.id
+    announceCreated(res, 'Created')
+    return res.task
+  } catch (e) { fail(e) }
+}
+
+// ---------- export / import ----------
+/** Downloads the project's tasks (server sets Content-Disposition: attachment; same-origin cookie auth). */
+export function exportProject(projectId: number, format: 'csv' | 'json') {
+  const a = document.createElement('a')
+  a.href = `/api/projects/${projectId}/export?format=${format}`
+  a.rel = 'noopener'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+}
+
+export interface ImportMapping {
+  title?: number | null; description?: number | null; status?: number | null; priority?: number | null
+  assignee?: number | null; start_date?: number | null; due_date?: number | null; labels?: number | null
+  fields: Record<string, number>
+}
+export interface ImportReport {
+  columns: string[]; sample: string[][]; suggested: ImportMapping
+  total: number; created: number; skipped: number; labels_created: number; dry_run: boolean
+  errors: { row: number; message: string }[]
+}
+/** Without a mapping: parse only (columns, sample, suggested mapping). With one: validate (`dryRun`) or import. */
+export function importCsv(projectId: number, csv: string, opts: { mapping?: ImportMapping; dryRun?: boolean; createLabels?: boolean } = {}) {
+  return post<ImportReport>(`/projects/${projectId}/import`, { csv, mapping: opts.mapping, dry_run: !!opts.dryRun, create_labels: !!opts.createLabels })
+}

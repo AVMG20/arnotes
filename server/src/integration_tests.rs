@@ -994,3 +994,6 @@ async fn project_notes_of_archived_projects_are_invisible() {
 // Cycles + estimates (cycles.rs); uses the TestApp helpers above.
 #[path = "cycles_tests.rs"]
 mod cycles_tests;
+
+// Move / duplicate, templates, export / import (own file to keep this one merge-friendly).
+mod transfer_tests;

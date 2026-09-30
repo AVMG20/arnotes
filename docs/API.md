@@ -197,6 +197,7 @@ their author too, until the project is restored.
   Defaults: status `todo`, priority `none`, position = max in column + 1024.
 - `PATCH /tasks/{id}` body: any subset of `title, description, status, priority, assignee_id, start_date, due_date, position, project_id, parent_id, label_ids` (replace set), `estimate`, `cycle_id`, `fields` (merge map; `null` value clears). Explicit `null` clears nullable fields. → Task.
   Status change to `done`/`cancelled` sets completed_at; away from it clears. Every meaningful change writes a `kind:'event'` activity row like "changed status from To do to In progress".
+- `POST /tasks/{id}/duplicate`, moving with `project_id`, templates, export/import: see "Move, duplicate, templates, import / export" below.
 - `DELETE /tasks/{id}` → 204 — **soft delete**: the task and its live sub-tasks move to the project trash (see "Trash"); emits one `task_deleted` per task + `trash_changed`.
 - `GET /tasks/{id}/activity` → `{ updates: ActivityItem[] /* note + event, chronological */, comments: ActivityItem[] }`
 - `POST /tasks/{id}/comments {content, parent_id?}` (project viewer+) → Comment / `POST /tasks/{id}/updates {content}` (project editor+) → ActivityItem
@@ -265,7 +266,7 @@ Personal events carry `target_member_id` and are only delivered to that member's
 (`read_sync:true` = read/archive state changed in another tab; just refetch). Every mutation emits
 `{type, group_id, ...}` with type in: `task_changed, task_deleted, project_changed, project_deleted,
 member_changed, field_changed, label_changed, group_changed, comment, task_update, private_description_changed,
-attachments_changed, project_access_changed, project_archived, project_restored, watchers_changed, trash_changed, view_changed, state_changed, relation_changed, note, cycle_changed` (`attachments_changed` carries `task_id`, `project_id`;
+attachments_changed, project_access_changed, project_archived, project_restored, watchers_changed, trash_changed, view_changed, state_changed, relation_changed, note, cycle_changed, template_changed, tasks_imported` (`attachments_changed` carries `task_id`, `project_id`;
 `project_access_changed` carries `project_id`, `member_id`).
 Each event carries `actor_id` (member id who caused it).
 Project ACL on the socket: events with a `project_id` are only delivered to members who can access that
@@ -368,6 +369,93 @@ Cycles are date-boxed sprints per project; estimates are per-task numbers on a p
 - Every cycle change emits `cycle_changed {project_id, cycle_id, deleted}` (clients refetch).
 - Current / upcoming / ended are derived client-side from the dates (`src/lib/cycles.ts → cycleStatus`);
   the burndown is computed client-side from the cycle's tasks' `completed_at` (`burndownSeries`).
+
+## Move, duplicate, templates, import / export (`server/src/transfer.rs`, `templates.rs`)
+
+```ts
+interface TemplateSubtask { title: string; description: string; priority: Priority; status: Status }
+interface TemplatePayload {                      // what a task made from the template starts with
+  title: string; description: string             // description = TipTap JSON string or ''
+  priority: Priority; status: Status             // status → the project's first state of that category
+  assignee_id: number | null; label_ids: number[]
+  fields: Record<string, FieldValue>             // by field id, like Task.fields
+  due_in_days: number | null                     // due date = creation day + N (0–3650)
+  subtasks: TemplateSubtask[]                    // flat list, ≤ 50
+}
+interface TaskTemplate { id: number; project_id: number; name: string; payload: TemplatePayload; created_by: number | null; created_at: string }
+interface ImportMapping {                        // column indexes (0-based) of the CSV header row
+  title?: number; description?: number; status?: number; priority?: number; assignee?: number
+  start_date?: number; due_date?: number; labels?: number; fields?: Record<string, number>   // property id → column
+}
+interface ImportReport {
+  columns: string[]; sample: string[][]; suggested: ImportMapping   // parse result (first 5 rows, mapping guessed from headers)
+  total: number; created: number; skipped: number; labels_created: number; dry_run: boolean
+  errors: { row: number; message: string }[]     // first 200 rejected rows; row 1 = header, first data row = 2
+}
+```
+
+**Move** — `PATCH /tasks/{id} {project_id}` (already documented under Tasks) needs editor on the task's project **and** on
+the destination (`404` if you can't see it, `403` if you can only view it). What travels with the task:
+- workflow state → the destination's first state of the **same category** (`Testing`(started) → `In Progress`), `status`
+  re-derived, `completed_at` kept; a new `seq` (`WEB-4` → `API-9`); the task keeps `position`;
+- labels (workspace-wide) and attachments stay; a moved sub-task is detached from its parent (a parent shares its project);
+- custom-field values follow when the destination has a property with the **same name (case-insensitive) and kind**;
+  select / multi-select options are matched by label, person values need access to the destination; everything else is dropped;
+- the task's **sub-tasks (all levels, trashed ones too) move with it**: same rules, fresh `seq`, one `moved to X` event each,
+  `task_changed` per live sub-task. Assignees are kept.
+- cycle and estimate: the task and its sub-tasks leave their cycle (cycles are per project); estimates are kept only if they
+  fit the destination's estimate scale.
+- archived projects are never a destination (`404`), like for duplicate, templates, export and import.
+
+**Duplicate** — `POST /tasks/{id}/duplicate {project_id?, include_subtasks?}` (viewer+ on the source, editor+ on the target
+project) → `{task: Task, subtasks: Task[]}`. `project_id` defaults to the task's project (title becomes `"… (copy)"`, a
+sub-task stays under its parent); another project keeps the title and drops the parent. `include_subtasks` defaults to `true`
+(live sub-tasks, all levels, max 500 → `400`). Copied: description, priority, dates, labels, custom fields (mapped as for a
+move), state (same state in the same project, else by category), assignee (only if they can see the target project), estimate
+(in another project only if it fits its scale), cycle (same project only, and only while that cycle is not completed). **Not**
+copied: comments, attachments, relations, watchers, private notes, activity. The copy gets `duplicated from WEB-3`,
+`created_by` = caller, is placed at the end of its column, and is announced like a normal create (`task_changed` per task,
+inbox assigned/mention notifications).
+
+**Templates** (`task_templates(id, project_id, name, payload JSON, created_by, created_at, updated_at)`, ≤ 100 per project)
+- `GET /projects/{id}/templates` (editor+) → `TaskTemplate[]` by name. Viewers/Clients: `403`.
+- `POST /projects/{id}/templates {name (1–80), task_id?, include_subtasks?, payload?}` (editor+) → `TaskTemplate`. With `task_id`
+  (a task of this project) the payload is built from it ("Save as template"): closed statuses reset to `todo`, no dates,
+  direct live sub-tasks (≤ 50) if `include_subtasks` (default true). Otherwise `payload` (missing keys default; validated:
+  priority/status, label ids in the workspace, property values valid for the project, assignee with access → `400`).
+- `PUT /templates/{id} {name?, payload?}` and `DELETE /templates/{id}` → creator (still editor+) or project admin; others `403`.
+- `POST /templates/{id}/use {title?, state_id?}` (editor+) → `{task, subtasks}`. Title = `title` ‖ payload title ‖ template name.
+  References that went stale (deleted labels/properties/options, an assignee who lost access) are skipped, not errors.
+  Writes a `created from template "X"` event.
+- Events: `template_changed {project_id, template_id, deleted}` (only members with project access).
+
+**Export** — `GET /projects/{id}/export?format=csv|json` (default `csv`; project **viewer+**) → file download
+(`Content-Disposition: attachment; filename="web-tasks.csv"`). Trashed tasks and private notes are excluded; ordered by key.
+- CSV: UTF-8 with BOM, CRLF. Columns `Key, Title, Description (plain text, one line per block), Status (state name), Priority,
+  Assignee (email), Start date, Due date, Labels (", "-separated), Parent (key), Created, Completed`, then one column per
+  custom property (select → option label, multi-select → labels joined by ", ", person → email, checkbox → true/false).
+  **Injection-safe:** every cell starting with `=`, `+`, `-`, `@` (or tab / CR) is prefixed with a single quote
+  (`'=SUM(A1)`, `'-4`). The importer strips that quote again, so exports round-trip.
+- JSON: `{format:"folio-project", version:1, exported_at, project, states, properties, tasks:[{key, title, description
+  (plain), description_doc (TipTap object), status, state, priority, assignee (email), start_date, due_date, labels
+  (names), parent (key), created_at, completed_at, fields:{name: value}}]}` — raw values, no CSV escaping.
+- `400` for another `format`; `404` without project access.
+
+**Import CSV** — `POST /projects/{id}/import {csv, mapping?, dry_run?, create_labels?}` (project **editor+**) → `ImportReport`.
+The whole file is in the JSON body (≤ 1 MB, ≤ 5,000 data rows, ≤ 100 columns; else `400`). RFC 4180 parser (quotes, embedded
+newlines, BOM, delimiter `,` `;` or tab detected from the header).
+- Without `mapping`: parse only → `columns`, first 5 rows in `sample`, `suggested` mapping (by header names), `total`.
+- With `mapping` (`title` required; column indexes must exist; property ids must belong to the project → `400`) every row is
+  validated server-side and either **created** or **skipped** (never partially): title 1–500 chars; description plain
+  text → paragraphs; status = state name (case-insensitive) or `todo/in progress/done/…` → that category's first state
+  (blank → first `unstarted` state); priority `urgent|high|medium|low|none` (blank = none); assignee = email of a workspace
+  member **with access to the project**; dates real `YYYY-MM-DD`; labels split on `, ; |`, unknown labels are an error
+  unless `create_labels` (then created, max 500 labels, 20 per task); mapped properties parsed per kind (select by label,
+  checkbox yes/no/true/false, numbers, dates, urls `http(s)/mailto`, person by email). A leading `'` before `= + - @` is removed.
+  Sub-tasks/parents are not imported.
+- `dry_run: true` validates and returns the same report without writing (`created` = rows that would be created).
+- One transaction; created tasks get the event `created from a CSV import`, no inbox notifications. Emits a single
+  `tasks_imported {project_id, count}` (clients refetch) instead of one `task_changed` per row.
 
 ## Comments, watchers, trash, saved views
 

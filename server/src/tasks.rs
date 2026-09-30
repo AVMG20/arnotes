@@ -26,8 +26,8 @@ fn format_date(s: &str) -> String {
     if month == 0 || month > 12 { return s.to_string(); }
     format!("{} {}", MONTHS[month - 1], day)
 }
-const MAX_TITLE: usize = 500;
-const MAX_DESCRIPTION: usize = 200_000;
+pub const MAX_TITLE: usize = 500;
+pub const MAX_DESCRIPTION: usize = 200_000;
 pub fn validate_date(s: &str) -> Result<(), ApiError> {
     let b = s.as_bytes();
     let ok = s.len() == 10 && b[4] == b'-' && b[7] == b'-'
@@ -163,7 +163,7 @@ fn member_name(db: &Connection, member_id: i64) -> Result<String, ApiError> {
 fn project_name(db: &Connection, project_id: i64) -> Result<String, ApiError> {
     db.query_row("SELECT name FROM projects WHERE id=?", [project_id], |r| r.get(0)).optional()?.ok_or_else(not_found)
 }
-fn get_field(db: &Connection, id: i64) -> Result<Field, ApiError> {
+pub fn get_field(db: &Connection, id: i64) -> Result<Field, ApiError> {
     db.query_row("SELECT id,project_id,name,kind,options,position FROM fields WHERE id=?", [id], field_row).optional()?.ok_or_else(not_found)
 }
 pub fn field_row(row: &rusqlite::Row) -> rusqlite::Result<Field> {
@@ -172,7 +172,7 @@ pub fn field_row(row: &rusqlite::Row) -> rusqlite::Result<Field> {
     Ok(Field { id: row.get(0)?, project_id: row.get(1)?, name: row.get(2)?, kind: row.get(3)?, options, position: row.get(5)? })
 }
 
-fn validate_field_value(field: &Field, group_id: i64, db: &Connection, value: &serde_json::Value) -> Result<(), ApiError> {
+pub fn validate_field_value(field: &Field, group_id: i64, db: &Connection, value: &serde_json::Value) -> Result<(), ApiError> {
     match field.kind.as_str() {
         "text" => {
             let s = value.as_str().ok_or_else(|| bad_request("Expected a text value"))?;
@@ -437,7 +437,7 @@ pub async fn patch_task(State(state): State<AppState>, headers: HeaderMap, Path(
                 estimate = crate::cycles::parse_estimate(&db, project_id, v)?;
             }
         } else if project_id != old.project_id {
-            estimate = estimate.filter(|n| crate::cycles::project_scale(&db, project_id).is_ok_and(|s| crate::cycles::estimate_fits(&s, *n)));
+            estimate = crate::cycles::carry_estimate(&db, project_id, estimate)?;
         }
         let mut cycle_id = old.cycle_id;
         if raw.contains_key("cycle_id") {
@@ -495,8 +495,9 @@ pub async fn patch_task(State(state): State<AppState>, headers: HeaderMap, Path(
             for lid in ids { db.execute("INSERT OR IGNORE INTO task_labels(task_id,label_id) VALUES(?,?)", params![id, lid])?; }
         }
         if project_id != old.project_id {
-            // Values of the old project's custom fields don't apply in the new project.
-            db.execute("DELETE FROM task_field_values WHERE task_id=? AND field_id NOT IN (SELECT id FROM fields WHERE project_id=?)", params![id, project_id])?;
+            // Custom-field values follow by property name + kind (transfer.rs); sub-tasks move along.
+            crate::transfer::remap_task_fields(&db, group_id, id, &old.fields, old.project_id, project_id)?;
+            crate::transfer::move_descendants(&state, &db, group_id, actor.id, id, old.project_id, project_id)?;
         }
         for (field, _, new_val) in &field_changes {
             match new_val {

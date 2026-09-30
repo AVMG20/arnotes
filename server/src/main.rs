@@ -35,6 +35,8 @@ mod realtime;
 mod security;
 mod states;
 mod tasks;
+mod templates;
+mod transfer;
 mod trash;
 mod views;
 mod watchers;
@@ -664,6 +666,7 @@ fn open_state_with(db_path: &str, demo: bool) -> Result<AppState, Box<dyn std::e
     archive::init_schema(&conn)?; // projects.archived_at (before anything reads projects)
     notes::init_schema(&conn)?; // before the attachment sweep: it knows note attachment files too
     cycles::init_schema(&conn)?; // cycles + estimates (tasks.cycle_id/estimate, projects.estimate_scale)
+    templates::init_schema(&conn)?; // task templates (transfer.rs)
     attachments::startup_sweep(&conn);
     tracing::info!(dir = %upload_dir.display(), "attachments directory");
     let _ = dummy_password_hash();
@@ -787,6 +790,7 @@ fn build_app(state: AppState) -> Router {
         .route("/health", get(|| async { "ok" }))
         .route("/ready", get(ops::ready))
         .route("/admin/backup", post(backup::trigger))
+        .merge(transfer::routes()) // duplicate, templates, export/import
         .with_state(state.clone())
         // 1 MB JSON bodies; routes that need more (uploads) set their own DefaultBodyLimit.
         .layer(DefaultBodyLimit::max(1024 * 1024))
