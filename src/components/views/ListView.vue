@@ -12,6 +12,7 @@ import StateMenu from '@/components/states/StateMenu.vue'
 import StateName from '@/components/states/StateName.vue'
 import AddStateColumn from '@/components/states/AddStateColumn.vue'
 import { activeProject, canAdminProject, canEdit, createTask, data, filters, newTask, peekTaskId, subtasksOf, updateTask, viewTasks, groupBy } from '@/stores/workspace'
+import { RENDER_PAGE, useRenderLimit } from './renderLimit'
 import { groupTasks, type TaskGroup } from './grouping'
 import { useDragReorder } from './dragReorder'
 import { subtaskLabel } from './taskHelpers'
@@ -23,6 +24,8 @@ import BulkActionBar from './BulkActionBar.vue'
 
 // `tasks`/`defaults`: render a subset (e.g. one cycle, CycleDetail.vue) instead of the project view.
 const props = defineProps<{ tasks?: Task[]; defaults?: Partial<TaskCreate>; hideCycle?: boolean }>()
+// Render at most 20 rows per group (+ "Show more"); filters/search still see every task.
+const limit = useRenderLimit(() => [activeProject.value?.id, groupBy.value, JSON.stringify(filters)])
 const groups = computed(() => groupTasks(props.tasks ?? viewTasks.value, groupBy.value, { members: data.value.members, labels: data.value.labels, states: statesFor(activeProject.value?.id), cycles: cyclesFor(activeProject.value?.id) }))
 const showPoints = computed(() => estimateScale(activeProject.value?.id) !== 'off')
 // Workflow states are editable from the group headers (project admins).
@@ -132,7 +135,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
         </div>
 
         <div v-show="!collapsed(group.id)" @dragover="onGroupDragOver($event, group)" @drop="onDrop(group)">
-          <template v-for="task in group.tasks" :key="task.id">
+          <template v-for="task in limit.visible(group.id, group.tasks)" :key="task.id">
             <TaskContextMenu :task="task">
               <div
                 class="group flex h-9 items-center gap-2 border-t border-transparent px-2 first:border-t-0"
@@ -187,6 +190,9 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
             </template>
           </template>
 
+          <button v-if="limit.hidden(group.id, group.tasks.length)" type="button" class="flex h-8 w-full items-center gap-1 border-t px-2 pl-[88px] text-left text-xs text-muted-foreground hover:bg-hover hover:text-foreground" @click="limit.more(group.id)">
+            Show {{ Math.min(RENDER_PAGE, limit.hidden(group.id, group.tasks.length)) }} more <span class="text-faint">· {{ limit.hidden(group.id, group.tasks.length) }} hidden</span>
+          </button>
           <div v-if="canEdit && (group.tasks.length || addingGroupId === group.id || dragging)" class="border-t px-2" :class="isDropEnd(group) && '!border-t-2 !border-t-primary'">
             <form v-if="addingGroupId === group.id" @submit.prevent="submitAdd(group)">
               <input ref="addInputEl" v-model="addingValue" class="h-9 w-full bg-transparent text-[13px] outline-none placeholder:text-faint" placeholder="Task title, press Enter" @keydown.esc="addingGroupId = null" />

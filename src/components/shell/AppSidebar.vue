@@ -118,14 +118,17 @@ const navActive = 'bg-sidebar-accent text-foreground font-medium'
 
     <!-- Me -->
     <div class="flex items-center gap-2 border-t px-3 py-2.5">
-      <button class="rounded-full" title="Profile & status" @click="navigate({ name: 'profile' })"><MemberAvatar :member="me" :size="24" show-status /></button>
-      <div class="min-w-0 flex-1 leading-tight">
-        <div class="truncate text-[13px] font-medium">{{ me?.name }}</div>
-        <div class="flex items-center gap-1.5 text-[11px] text-faint">
-          <span :class="cn('size-1.5 rounded-full', connected ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse')" />
-          {{ connected ? 'Live' : 'Connecting' }} · {{ data.group.role }}
-        </div>
-      </div>
+      <!-- Avatar + name + status: one target for Profile & status -->
+      <button type="button" class="-my-1 -ml-1 flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1 text-left hover:bg-sidebar-accent" title="Profile & status" @click="navigate({ name: 'profile' })">
+        <MemberAvatar :member="me" :size="24" show-status />
+        <span class="min-w-0 flex-1 leading-tight">
+          <span class="block truncate text-[13px] font-medium">{{ me?.name }}</span>
+          <span class="flex items-center gap-1.5 text-[11px] text-faint">
+            <span :class="cn('size-1.5 rounded-full', connected ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse')" />
+            {{ connected ? 'Live' : 'Connecting' }} · {{ data.group.role }}
+          </span>
+        </span>
+      </button>
       <button class="grid size-7 place-items-center rounded-md text-faint hover:bg-sidebar-accent hover:text-foreground" :title="dark ? 'Light mode' : 'Dark mode'" @click="dark = !dark">
         <Sun v-if="dark" class="size-4" /><Moon v-else class="size-4" />
       </button>

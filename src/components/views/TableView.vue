@@ -15,7 +15,8 @@ import CyclePicker from '@/components/props/CyclePicker.vue'
 import { estimateScale } from '@/stores/cycles'
 import { isClosed, isOverdue, taskKey } from '@/lib/meta'
 import type { Field, FieldValue } from '@/lib/types'
-import { activeProject, canAdminProject, canEdit, createTask, cyclesEnabled, data, fieldsFor, newTask, peekTaskId, propertiesFor, updateTask, viewTasks } from '@/stores/workspace'
+import { activeProject, canAdminProject, canEdit, createTask, cyclesEnabled, data, fieldsFor, filters, newTask, peekTaskId, propertiesFor, updateTask, viewTasks } from '@/stores/workspace'
+import { RENDER_PAGE, useRenderLimit } from './renderLimit'
 import AddFieldPopover from './AddFieldPopover.vue'
 import FieldHeaderMenu from './FieldHeaderMenu.vue'
 import BulkActionBar from './BulkActionBar.vue'
@@ -87,6 +88,8 @@ function toggleSort(key: string) {
   else sort.key = null
 }
 const sortedTasks = computed(() => sortTasks(viewTasks.value, sort, data.value.members, fields.value))
+// Render at most 20 rows (+ "Show more"); filters/search/sort still run over every task.
+const limit = useRenderLimit(() => [activeProject.value?.id, JSON.stringify(filters), JSON.stringify(sort)])
 
 // ---------- selection ----------
 const visibleIds = computed(() => sortedTasks.value.map(t => t.id))
@@ -187,7 +190,7 @@ function submitAdd() {
           </tr>
         </thead>
         <tbody class="props-quiet">
-          <tr v-for="t in sortedTasks" :key="t.id" class="group h-9" :class="peekTaskId !== t.id && 'hover:bg-hover'">
+          <tr v-for="t in limit.visible('table', sortedTasks)" :key="t.id" class="group h-9" :class="peekTaskId !== t.id && 'hover:bg-hover'">
             <td v-if="canEdit" class="sticky left-0 z-10 border-b border-r p-0" :class="peekTaskId === t.id ? 'bg-selected' : 'bg-background group-hover:bg-hover'">
               <button type="button" class="flex h-full w-full items-center justify-center" @click.stop="handleSelectClick($event, t.id, visibleIds)">
                 <Checkbox :model-value="isSelected(t.id)" class="pointer-events-none" :class="isSelected(t.id) ? '' : 'opacity-0 group-hover:opacity-100'" />
@@ -218,6 +221,13 @@ function submitAdd() {
             </td>
             <td class="border-b" />
             <td class="border-b" />
+          </tr>
+          <tr v-if="limit.hidden('table', sortedTasks.length)" class="h-9">
+            <td :colspan="visibleColumns.length + (canEdit ? 4 : 3)" class="border-b p-0">
+              <button type="button" class="sticky left-0 flex h-9 items-center gap-1 px-3 text-xs text-muted-foreground hover:text-foreground" @click="limit.more('table')">
+                Show {{ Math.min(RENDER_PAGE, limit.hidden('table', sortedTasks.length)) }} more <span class="text-faint">· {{ limit.hidden('table', sortedTasks.length) }} hidden</span>
+              </button>
+            </td>
           </tr>
           <tr class="h-9">
             <td v-if="canEdit" class="sticky left-0 z-10 border-r bg-background" />

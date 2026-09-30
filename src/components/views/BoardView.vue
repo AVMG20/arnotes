@@ -4,7 +4,8 @@ import { KanbanSquare, Paperclip, Plus, Triangle } from '@lucide/vue'
 import StatusIcon from '@/components/props/StatusIcon.vue'
 import { isClosed, isClosedCategory, taskKey } from '@/lib/meta'
 import type { GroupBy } from '@/lib/types'
-import { activeProject, canAdminProject, canEdit, createTask, data, groupBy, newTask, peekTaskId, viewTasks } from '@/stores/workspace'
+import { activeProject, canAdminProject, canEdit, createTask, data, filters, groupBy, newTask, peekTaskId, viewTasks } from '@/stores/workspace'
+import { RENDER_PAGE, useRenderLimit } from './renderLimit'
 import { statesFor } from '@/stores/states'
 import { cyclesFor, estimateScale } from '@/stores/cycles'
 import { sumEstimates } from '@/lib/cycles'
@@ -21,6 +22,8 @@ import TaskContextMenu from './TaskContextMenu.vue'
 const effectiveGroupBy = computed<GroupBy>(() => (groupBy.value === 'none' ? 'status' : groupBy.value))
 const states = computed(() => statesFor(activeProject.value?.id))
 const groups = computed(() => groupTasks(viewTasks.value, effectiveGroupBy.value, { members: data.value.members, labels: data.value.labels, states: states.value, cycles: cyclesFor(activeProject.value?.id) }))
+// Render at most 20 cards per column (+ "Show more"); filters/search still see every task.
+const limit = useRenderLimit(() => [activeProject.value?.id, effectiveGroupBy.value, JSON.stringify(filters)])
 const showPoints = computed(() => estimateScale(activeProject.value?.id) !== 'off')
 // Workflow states are editable right on the board (project admins): header menu + "Add column".
 const manageStates = computed(() => effectiveGroupBy.value === 'status' && canAdminProject(activeProject.value?.id))
@@ -104,7 +107,7 @@ const { onDragStart, onItemDragOver, onGroupDragOver, onDrop, resetDrag, isDropB
         </div>
 
         <div class="min-h-0 flex-1 overflow-y-auto rounded-b-lg bg-muted/20 px-2 pb-2" @dragover="onGroupDragOver($event, group)" @drop="onDrop(group)">
-          <template v-for="task in group.tasks" :key="task.id">
+          <template v-for="task in limit.visible(group.id, group.tasks)" :key="task.id">
             <div v-if="isDropBefore(group, task)" class="my-1 h-0.5 rounded-full bg-primary" />
             <TaskContextMenu :task="task">
               <div
@@ -130,6 +133,9 @@ const { onDragStart, onItemDragOver, onGroupDragOver, onDrop, resetDrag, isDropB
               </div>
             </TaskContextMenu>
           </template>
+          <button v-if="limit.hidden(group.id, group.tasks.length)" type="button" class="mb-2 flex h-8 w-full items-center justify-center gap-1 rounded-md border border-dashed text-xs text-muted-foreground hover:bg-accent hover:text-foreground" @click="limit.more(group.id)">
+            Show {{ Math.min(RENDER_PAGE, limit.hidden(group.id, group.tasks.length)) }} more <span class="text-faint">· {{ limit.hidden(group.id, group.tasks.length) }} hidden</span>
+          </button>
           <div v-if="isDropEnd(group)" class="my-1 h-0.5 rounded-full bg-primary" />
 
           <div v-if="canEdit" class="mt-1">
