@@ -23,6 +23,7 @@ import TaskProperties from '@/components/task/TaskProperties.vue'
 import { get, put } from '@/lib/api'
 import { taskUploader } from '@/lib/attachments'
 import { taskKey } from '@/lib/meta'
+import { isNarrow } from '@/lib/viewport'
 import type { Member } from '@/lib/types'
 import {
   canEditTask, data, deleteTask, editableProjects, isEmployee, label, member, memberHasAccess, peekTaskId, project, subtasksOf, taskById, taskUrl, updateTask,
@@ -38,6 +39,40 @@ const parentTask = computed(() => (task.value?.parent_id != null ? taskById.valu
 const taskProject = computed(() => project(task.value?.project_id))
 
 const open = computed({ get: () => peekTaskId.value != null, set: v => { if (!v) peekTaskId.value = null } })
+
+// ---------- resizable panel width (desktop; drag the left edge, double-click resets) ----------
+const DEFAULT_WIDTH = 880
+const MIN_WIDTH = 560
+const clampWidth = (w: number) => Math.round(Math.max(MIN_WIDTH, Math.min(w, window.innerWidth - 64)))
+function readWidth() { try { return Number(localStorage.getItem('folio-task-panel-width')) || DEFAULT_WIDTH } catch { return DEFAULT_WIDTH } }
+const panelWidth = ref(readWidth())
+const resizing = ref(false)
+function saveWidth() { try { localStorage.setItem('folio-task-panel-width', String(panelWidth.value)) } catch { /* ignore */ } }
+function startResize(e: PointerEvent) {
+  const handle = e.currentTarget as HTMLElement
+  handle.setPointerCapture(e.pointerId)
+  resizing.value = true
+  const move = (ev: PointerEvent) => { panelWidth.value = clampWidth(window.innerWidth - ev.clientX) }
+  const end = () => {
+    resizing.value = false
+    handle.removeEventListener('pointermove', move)
+    handle.removeEventListener('pointerup', end)
+    handle.removeEventListener('pointercancel', end)
+    saveWidth()
+  }
+  handle.addEventListener('pointermove', move)
+  handle.addEventListener('pointerup', end)
+  handle.addEventListener('pointercancel', end)
+}
+function resizeByKey(e: KeyboardEvent) {
+  const step = e.shiftKey ? 80 : 20
+  if (e.key === 'ArrowLeft') panelWidth.value = clampWidth(panelWidth.value + step)
+  else if (e.key === 'ArrowRight') panelWidth.value = clampWidth(panelWidth.value - step)
+  else return
+  e.preventDefault(); saveWidth()
+}
+function resetWidth() { panelWidth.value = clampWidth(DEFAULT_WIDTH); saveWidth() }
+const panelStyle = computed(() => (isNarrow.value ? undefined : { width: `${clampWidth(panelWidth.value)}px` }))
 
 // ---------- prev / next cycling through the currently filtered list ----------
 const siblingIndex = computed(() => (task.value ? viewTasks.value.findIndex(t => t.id === task.value!.id) : -1))
@@ -196,7 +231,13 @@ onUnmounted(() => { if (task.value) saveDescription(task.value.id); clearTimeout
 
 <template>
   <Sheet v-model:open="open">
-    <SheetContent :show-close-button="false" @open-auto-focus.prevent overlay-class="bg-black/25" class="w-full gap-0 p-0 sm:max-w-[min(760px,100vw)]">
+    <SheetContent :show-close-button="false" @open-auto-focus.prevent overlay-class="bg-black/25" class="w-full gap-0 p-0 sm:max-w-none" :class="resizing && 'select-none'" :style="panelStyle">
+      <div v-if="!isNarrow" role="separator" aria-orientation="vertical" aria-label="Resize task panel" tabindex="0"
+        :aria-valuenow="panelWidth" :aria-valuemin="MIN_WIDTH"
+        class="group absolute inset-y-0 left-0 z-10 w-2 cursor-col-resize touch-none outline-none" title="Drag to resize · double-click to reset"
+        @pointerdown.prevent="startResize" @dblclick="resetWidth" @keydown="resizeByKey">
+        <div :class="['mx-auto h-full w-px transition-colors group-hover:bg-primary/60 group-focus-visible:bg-primary', resizing && 'bg-primary']" />
+      </div>
       <SheetTitle class="sr-only">{{ task?.title || 'Task' }}</SheetTitle>
       <SheetDescription class="sr-only">Task details</SheetDescription>
 
