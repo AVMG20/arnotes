@@ -4,7 +4,7 @@ import { ApiError, del, get, patch, post, put } from '@/lib/api'
 import { isClosed, statusOfCategory } from '@/lib/meta'
 import { connectRealtime, disconnectRealtime } from '@/stores/realtime'
 import type {
-  Field, FieldKind, FieldOption, Filters, GroupBy, Group, Label, Member, Project, ProjectMember, ProjectRole, Route,
+  ArchivedProject, Field, FieldKind, FieldOption, Filters, GroupBy, Group, Label, Member, Project, ProjectMember, ProjectRole, Route,
   Task, TaskCreate, TaskPatch, ViewKind, Workspace,
 } from '@/lib/types'
 
@@ -385,7 +385,37 @@ export async function updateProject(id: number, input: ProjectInput) {
   try { const p = await put<Project>(`/projects/${id}`, input); await refresh(); return p } catch (e) { fail(e) }
 }
 export async function deleteProject(id: number) {
-  try { await del(`/projects/${id}`); navigate({ name: 'home' }); await refresh(); toast('Project deleted') } catch (e) { fail(e) }
+  try { await del(`/projects/${id}`); if (activeProjectId.value === id) navigate({ name: 'home' }); await Promise.all([refresh(), refreshArchivedIfLoaded()]); toast('Project deleted') } catch (e) { fail(e) }
+}
+
+// ---------- archived projects (server archive.rs; admins only) ----------
+/** Archived projects the signed-in admin may restore / delete (Workspace settings → Archived projects). */
+export const archivedProjects = ref<ArchivedProject[]>([])
+let archivedLoaded = false
+export async function loadArchivedProjects() {
+  try { archivedProjects.value = await get<ArchivedProject[]>('/projects/archived'); archivedLoaded = true } catch (e) { fail(e) }
+}
+/** Realtime hook: keeps the archived list current once it has been opened. */
+export function refreshArchivedIfLoaded() { return archivedLoaded ? loadArchivedProjects() : Promise.resolve() }
+/** Soft-archives a project (project admin): it disappears from the sidebar and snapshot, and can be restored. */
+export async function archiveProject(id: number) {
+  const name = projectById.value.get(id)?.name
+  try {
+    await post<ArchivedProject>(`/projects/${id}/archive`)
+    if (activeProjectId.value === id) navigate({ name: 'home' })
+    await Promise.all([refresh(), refreshArchivedIfLoaded()])
+    offerUndo(name ? `Archived "${name}"` : 'Project archived', () => restoreProject(id))
+    return true
+  } catch (e) { fail(e); return false }
+}
+export async function restoreProject(id: number) {
+  try {
+    await post<Project>(`/projects/${id}/restore`)
+    archivedProjects.value = archivedProjects.value.filter(p => p.id !== id)
+    await Promise.all([refresh(), refreshArchivedIfLoaded()])
+    toast.success('Project restored')
+    return true
+  } catch (e) { fail(e); return false }
 }
 
 // ---------- project access ----------

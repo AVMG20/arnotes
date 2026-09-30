@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { confirmDialog } from '@/lib/confirm'
-import { ref } from 'vue'
-import { Moon, Plus, Sun, Trash2 } from '@lucide/vue'
+import { onMounted, ref } from 'vue'
+import { Archive, Moon, Plus, RotateCcw, Sun, Trash2 } from '@lucide/vue'
+import ProjectIcon from '@/components/ProjectIcon.vue'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Switch } from '@/components/ui/switch'
 import { Button } from '@/components/ui/button'
-import type { Label } from '@/lib/types'
-import { PALETTE } from '@/lib/meta'
+import type { ArchivedProject, Label } from '@/lib/types'
+import { PALETTE, timeAgo } from '@/lib/meta'
 import HexColorInput from '@/components/HexColorInput.vue'
-import { dark, data, deleteLabel, createLabel, isAdmin, renameGroup, updateLabel } from '@/stores/workspace'
+import { archivedProjects, dark, data, deleteLabel, deleteProject, createLabel, isAdmin, loadArchivedProjects, renameGroup, restoreProject, updateLabel } from '@/stores/workspace'
 
 const nameDraft = ref(data.value.group.name)
 function saveName() {
@@ -24,6 +25,17 @@ function renameLabel(l: Label, value: string) {
 function recolorLabel(l: Label, color: string) { updateLabel(l.id, l.name, color) }
 function removeLabel(l: Label) {
   void confirmDialog({ title: `Delete label "${l.name}"?`, description: 'It will be removed from every task.', confirmLabel: 'Delete label' }).then(ok => { if (ok) void deleteLabel(l.id) })
+}
+
+// Archived projects: loaded when the page opens (admins only), kept current by realtime events.
+const archivedLoading = ref(isAdmin.value)
+onMounted(async () => { if (isAdmin.value) { await loadArchivedProjects(); archivedLoading.value = false } })
+function removeArchived(p: ArchivedProject) {
+  void confirmDialog({
+    title: `Delete "${p.name}" permanently?`,
+    description: `The project and its ${p.task_count} task${p.task_count === 1 ? '' : 's'}, comments and attachments will be deleted for good. This can't be undone.`,
+    confirmLabel: 'Delete permanently',
+  }).then(ok => { if (ok) void deleteProject(p.id) })
 }
 
 const newLabelName = ref('')
@@ -90,6 +102,24 @@ async function addLabel() {
             </Popover>
             <input v-model="newLabelName" placeholder="New label name" class="h-7 flex-1 bg-transparent text-[13px] outline-none placeholder:text-faint" @keydown.enter.prevent="addLabel" />
             <button type="button" class="grid size-6 shrink-0 place-items-center rounded text-faint hover:bg-accent hover:text-foreground" title="Add label" @click="addLabel"><Plus class="size-3.5" /></button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Archived projects (admins) -->
+      <section v-if="isAdmin">
+        <h2 class="mb-3 text-[13px] font-semibold">Archived projects</h2>
+        <div class="divide-y rounded-lg border">
+          <div v-if="archivedLoading" class="py-6 text-center text-xs text-faint">Loading…</div>
+          <div v-else-if="!archivedProjects.length" class="flex items-center justify-center gap-2 py-8 text-xs text-faint"><Archive class="size-3.5" /> No archived projects</div>
+          <div v-for="p in archivedProjects" v-else :key="p.id" class="flex h-10 items-center gap-2.5 px-3 text-[13px]">
+            <ProjectIcon :project="p" :size="15" muted />
+            <span class="min-w-0 flex-1 truncate">{{ p.name }}</span>
+            <span class="shrink-0 text-[11px] text-faint" :title="p.archived_at">{{ p.task_count }} task{{ p.task_count === 1 ? '' : 's' }} · archived {{ timeAgo(p.archived_at) }}</span>
+            <Button size="sm" variant="outline" class="h-7 gap-1 text-xs" @click="restoreProject(p.id)"><RotateCcw class="size-3" /> Restore</Button>
+            <button type="button" class="grid size-7 shrink-0 place-items-center rounded text-faint hover:bg-accent hover:text-destructive" title="Delete permanently" @click="removeArchived(p)">
+              <Trash2 class="size-3.5" />
+            </button>
           </div>
         </div>
       </section>

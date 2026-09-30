@@ -2,7 +2,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { ApiError, del, get, patch, post } from '@/lib/api'
 import type { Note, NotePatch, NoteSearchHit, NoteSummary, NoteUpload, NoteVisibility } from '@/lib/types'
-import { connected, data, me, navigate, offerUndo, role } from '@/stores/workspace'
+import { connected, data, me, navigate, offerUndo, role, route } from '@/stores/workspace'
 import { onServerEvent } from '@/stores/realtime'
 import { aiConfig, loadAiConfig } from '@/lib/editor/ai'
 
@@ -196,6 +196,22 @@ export function aiJson<T>(action: 'suggest-tags' | 'extract-tasks' | 'title', co
 // ---------- realtime ----------
 let trashTimer: ReturnType<typeof setTimeout> | undefined
 onServerEvent(m => {
+  if (m.type === 'project_archived' || m.type === 'project_restored' || m.type === 'project_deleted') {
+    // Project notes of an archived project are invisible (server: notes.rs NOT_ARCHIVED), a
+    // deleted project's notes become their author's private notes: drop what we know is gone
+    // right away (closing it if open), then refetch.
+    if (m.type === 'project_archived' && m.project_id != null) {
+      const gone = new Set(notes.value.filter(n => n.visibility === 'project' && n.project_id === m.project_id).map(n => n.id))
+      if (gone.size) {
+        notes.value = notes.value.filter(n => !gone.has(n.id))
+        const r = route.value
+        if (r.name === 'notes' && r.noteId != null && gone.has(r.noteId)) remoteNote.value = { id: r.noteId, deleted: true, mine: false, at: Date.now() }
+      }
+    }
+    if (notesLoaded.value) void loadNotes()
+    if (trashLoaded) { clearTimeout(trashTimer); trashTimer = setTimeout(loadTrash, 300) }
+    return
+  }
   if (m.type !== 'note') return
   const mine = m.actor_id != null && m.actor_id === me.value?.id
   const at = Date.now()

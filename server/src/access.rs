@@ -34,8 +34,26 @@ fn no_permission(min: ProjectRole) -> ApiError {
 
 /// The caller's effective role on a project, or `None` when the project is not in the group or
 /// the caller has no access (callers turn that into 404 so project existence is not leaked).
+/// Archived projects (archive.rs) are invisible here (`None` → 404) like deleted ones; only the
+/// archive endpoints and permanent deletion use [`project_role_any`].
 pub fn project_role(db: &Connection, member_id: i64, group_id: i64, group_role: &str, project_id: i64) -> Result<Option<ProjectRole>, ApiError> {
-    let in_group: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE id=? AND group_id=?)", params![project_id, group_id], |r| r.get(0))?;
+    project_role_scoped(db, member_id, group_id, group_role, project_id, false)
+}
+
+/// Like [`project_role`], but archived projects count too.
+pub fn project_role_any(db: &Connection, member_id: i64, group_id: i64, group_role: &str, project_id: i64) -> Result<Option<ProjectRole>, ApiError> {
+    project_role_scoped(db, member_id, group_id, group_role, project_id, true)
+}
+
+/// [`require_project`] for live *and* archived projects.
+pub fn require_project_any(db: &Connection, member_id: i64, group_id: i64, group_role: &str, project_id: i64, min: ProjectRole) -> Result<ProjectRole, ApiError> {
+    let role = project_role_any(db, member_id, group_id, group_role, project_id)?.ok_or_else(not_found)?;
+    if role < min { return Err(no_permission(min)); }
+    Ok(role)
+}
+
+fn project_role_scoped(db: &Connection, member_id: i64, group_id: i64, group_role: &str, project_id: i64, include_archived: bool) -> Result<Option<ProjectRole>, ApiError> {
+    let in_group: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE id=? AND group_id=? AND (?3 OR archived_at IS NULL))", params![project_id, group_id, include_archived], |r| r.get(0))?;
     if !in_group { return Ok(None); }
     if group_role == "Admin" { return Ok(Some(ProjectRole::Admin)); }
     let stored: Option<String> = db.query_row("SELECT role FROM project_members WHERE project_id=? AND member_id=?", params![project_id, member_id], |r| r.get(0)).optional()?;
@@ -63,9 +81,9 @@ pub fn require_task(db: &Connection, member_id: i64, group_id: i64, group_role: 
 /// Ids of every project in the group the member can see.
 pub fn accessible_project_ids(db: &Connection, member_id: i64, group_id: i64, group_role: &str) -> rusqlite::Result<HashSet<i64>> {
     let ids = if group_role == "Admin" {
-        db.prepare("SELECT id FROM projects WHERE group_id=?")?.query_map([group_id], |r| r.get(0))?.collect::<rusqlite::Result<HashSet<i64>>>()?
+        db.prepare("SELECT id FROM projects WHERE group_id=? AND archived_at IS NULL")?.query_map([group_id], |r| r.get(0))?.collect::<rusqlite::Result<HashSet<i64>>>()?
     } else {
-        db.prepare("SELECT p.id FROM projects p JOIN project_members pm ON pm.project_id=p.id WHERE p.group_id=? AND pm.member_id=?")?
+        db.prepare("SELECT p.id FROM projects p JOIN project_members pm ON pm.project_id=p.id WHERE p.group_id=? AND pm.member_id=? AND p.archived_at IS NULL")?
             .query_map(params![group_id, member_id], |r| r.get(0))?.collect::<rusqlite::Result<HashSet<i64>>>()?
     };
     Ok(ids)

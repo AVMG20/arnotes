@@ -84,8 +84,8 @@ pub fn publish(tx: &broadcast::Sender<Event>, value: Value) {
     // A deleted project can no longer pass an access check, so its deletion is group-wide.
     // `project_access_changed` is group-wide too: the member who just LOST access must still hear
     // about it (payload only carries ids) so their client drops the project.
-    let project_id = if matches!(kind, "project_deleted" | "project_access_changed") { None } else { value.get("project_id").and_then(Value::as_i64) };
-    let invalidate = matches!(kind, "member_changed" | "group_changed" | "project_changed" | "project_deleted" | "project_members_changed" | "project_access_changed");
+    let project_id = if matches!(kind, "project_deleted" | "project_access_changed" | "project_archived" | "project_restored") { None } else { value.get("project_id").and_then(Value::as_i64) };
+    let invalidate = matches!(kind, "member_changed" | "group_changed" | "project_changed" | "project_deleted" | "project_members_changed" | "project_access_changed" | "project_archived" | "project_restored");
     let target_member_id = value.get("target_member_id").and_then(Value::as_i64);
     let employees_only = value.get("audience").and_then(Value::as_str) == Some("employees");
     let _ = tx.send(Event { group_id, project_id, origin: None, invalidate, target_member_id, employees_only, payload: Payload::Json(value.to_string().into()) });

@@ -2,7 +2,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import type { ActivityItem, CommentItem, NoteSummary, SavedView, Task } from '@/lib/types'
 import {
-  activeProjectId, activityBus, applyRemoteTask, connected, me, noWorkspace, peekTaskId, queueRefresh, refresh, removeRemoteTask, taskById,
+  activeProjectId, activityBus, applyRemoteTask, connected, me, navigate, noWorkspace, peekTaskId, projectById, queueRefresh, refresh, refreshArchivedIfLoaded, removeRemoteTask, taskById,
 } from '@/stores/workspace'
 
 /*
@@ -214,6 +214,19 @@ function handle(m: ServerEvent) {
       queueRefresh()
       const open = peekTaskId.value
       if (open != null && m.related_ids?.includes(open)) bumpActivity({ ...m, type: 'task_changed', task_id: open, task: undefined })
+      return
+    }
+    case 'project_archived': case 'project_restored': case 'project_deleted': {
+      // Another client archived / restored / deleted a project: drop or re-add it in the sidebar
+      // (snapshot) and keep the "Archived projects" list current.
+      if (!mine && m.project_id != null && m.project_id === activeProjectId.value && m.type !== 'project_restored') {
+        const name = projectById.value.get(m.project_id)?.name
+        peekTaskId.value = null
+        navigate({ name: 'home' })
+        toast(`${name ? `"${name}"` : 'This project'} was ${m.type === 'project_archived' ? 'archived' : 'deleted'}`)
+      }
+      queueRefresh()
+      void refreshArchivedIfLoaded()
       return
     }
     default:

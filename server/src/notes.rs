@@ -249,13 +249,21 @@ fn summary_row(r: &rusqlite::Row) -> rusqlite::Result<NoteSummary> {
 /// A note row with everything the permission checks need.
 struct Row { summary: NoteSummary, content: String, group_id: i64, deleted_at: Option<String> }
 
+/// SQL condition (alias `n`): false for a project note whose project is archived (archive.rs).
+/// Such notes are invisible to everyone, their author included, like the project's tasks
+/// (`access::project_role` treats archived projects as missing); restoring the project brings
+/// them back.
+const NOT_ARCHIVED: &str = "NOT EXISTS(SELECT 1 FROM projects ap WHERE n.visibility='project' AND ap.id=n.project_id AND ap.archived_at IS NOT NULL)";
+
+/// Loads a note (live or trashed); project notes of archived projects are 404 (`NOT_ARCHIVED`).
 fn load(db: &Connection, id: i64) -> Result<Row, ApiError> {
-    db.query_row(&format!("SELECT {SUMMARY_COLS},n.content,n.group_id,n.deleted_at FROM notes n WHERE n.id=?"), [id], |r| {
+    db.query_row(&format!("SELECT {SUMMARY_COLS},n.content,n.group_id,n.deleted_at FROM notes n WHERE n.id=? AND {NOT_ARCHIVED}"), [id], |r| {
         Ok(Row { summary: summary_row(r)?, content: r.get(10)?, group_id: r.get(11)?, deleted_at: r.get(12)? })
     }).optional()?.ok_or_else(not_found)
 }
 
 /// The caller: member, active group and workspace role.
+#[derive(Clone)]
 struct Viewer { id: i64, group_id: i64, role: String }
 
 impl Viewer {
@@ -293,8 +301,11 @@ impl Viewer {
     }
 
     /// SQL condition (alias `n`) selecting the notes of the group this viewer can see; uses the
-    /// named parameters from [`Viewer::sql_params`].
-    const VISIBLE: &'static str = "n.group_id=:group AND (n.author_id=:me
+    /// named parameters from [`Viewer::sql_params`]. Project notes of archived projects are
+    /// excluded (same condition as [`NOT_ARCHIVED`]).
+    const VISIBLE: &'static str = "n.group_id=:group
+        AND NOT EXISTS(SELECT 1 FROM projects ap WHERE n.visibility='project' AND ap.id=n.project_id AND ap.archived_at IS NOT NULL)
+        AND (n.author_id=:me
         OR (n.visibility='workspace' AND :employee)
         OR (n.visibility='project' AND n.project_id IS NOT NULL AND (:admin
             OR EXISTS(SELECT 1 FROM project_members pm WHERE pm.project_id=n.project_id AND pm.member_id=:me))))";
@@ -589,7 +600,7 @@ pub async fn trash(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
     let v = viewer(&state, &headers)?;
     state.read(move |db| {
         let sql = format!("SELECT {SUMMARY_COLS},n.deleted_at,n.deleted_by FROM notes n
-            WHERE n.group_id=:group AND n.deleted_at IS NOT NULL AND (n.author_id=:me OR (:admin AND n.visibility<>'private'))
+            WHERE n.group_id=:group AND n.deleted_at IS NOT NULL AND {NOT_ARCHIVED} AND (n.author_id=:me OR (:admin AND n.visibility<>'private'))
             ORDER BY n.deleted_at DESC, n.id DESC LIMIT {TRASH_LIMIT}");
         let p = sql_params(&v);
         let params: Vec<(&str, &dyn rusqlite::ToSql)> = p.iter().filter(|(k, _)| *k != ":employee").copied().collect();
@@ -631,7 +642,7 @@ pub async fn upload(State(state): State<AppState>, headers: HeaderMap, Path(id):
         let note = visible_note(db, v, id)?;
         if v.can_edit(db, &note)? { Ok(()) } else { Err(no_edit()) }
     };
-    { let db = crate::reader(&state.db)?; check(&db, &v)?; }
+    { let v = v.clone(); state.read(move |db| check(db, &v)).await?; }
     let mut staged = attachments::Staged { paths: Vec::new(), armed: true };
     let mut file = None;
     while let Some(mut field) = multipart.next_field().await.map_err(attachments::multipart_error)? {

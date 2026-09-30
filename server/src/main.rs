@@ -20,6 +20,7 @@ use tower_http::{catch_panic::CatchPanicLayer, services::{ServeDir, ServeFile}};
 
 mod access;
 mod ai;
+mod archive;
 mod attachments;
 mod backup;
 mod comments;
@@ -121,11 +122,6 @@ fn bad_request(message: &str) -> ApiError { ApiError(StatusCode::BAD_REQUEST, me
 fn not_found() -> ApiError { ApiError(StatusCode::NOT_FOUND, "Not found".into()) }
 fn unauthorized() -> ApiError { ApiError(StatusCode::UNAUTHORIZED, "Sign in required".into()) }
 fn forbidden() -> ApiError { ApiError(StatusCode::FORBIDDEN, "Employees only".into()) }
-/// Legacy synchronous access to the writer connection (blocks the calling thread while another
-/// write runs). Prefer `state.read(..)` / `state.write(..)` in new code.
-fn lock(db: &Db) -> Result<std::sync::MutexGuard<'_, Connection>, ApiError> {
-    Ok(db.writer())
-}
 
 #[derive(Debug, Serialize)]
 struct Project {
@@ -294,7 +290,8 @@ async fn me(State(state): State<AppState>, headers: HeaderMap) -> Json<AuthOutpu
 }
 async fn logout(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     if let Some(token) = cookie_token(&headers) {
-        if let Ok(db) = lock(&state.db) { let _ = security::delete_session(&db, token); }
+        let (db, token) = (state.db.clone(), token.to_string());
+        let _ = tokio::task::spawn_blocking(move || { let _ = security::delete_session(&db.writer(), &token); }).await;
     }
     ([(header::SET_COOKIE, security::clear_session_cookie(&headers))], StatusCode::NO_CONTENT)
 }
@@ -565,7 +562,7 @@ async fn update_project(State(state): State<AppState>, headers: HeaderMap, Path(
 async fn delete_project(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
     let (actor, group_id, actor_role) = active_group(&state, &headers)?;
     state.clone().write(move |db| {
-        access::require_project(&db, actor.id, group_id, &actor_role, id, access::ProjectRole::Admin)?;
+        access::require_project_any(&db, actor.id, group_id, &actor_role, id, access::ProjectRole::Admin)?; // archived projects too
         if db.execute("DELETE FROM projects WHERE id=?", [id])? == 0 { return Err(not_found()); }
         state.emit(serde_json::json!({"type":"project_deleted","group_id":group_id,"project_id":id,"actor_id":actor.id}));
         Ok(StatusCode::NO_CONTENT)
@@ -662,6 +659,7 @@ fn open_state_with(db_path: &str, demo: bool) -> Result<AppState, Box<dyn std::e
     watchers::init_schema(&conn)?;
     trash::init_schema(&conn)?;
     views::init_schema(&conn)?;
+    archive::init_schema(&conn)?; // projects.archived_at (before anything reads projects)
     notes::init_schema(&conn)?; // before the attachment sweep: it knows note attachment files too
     attachments::startup_sweep(&conn);
     tracing::info!(dir = %upload_dir.display(), "attachments directory");
@@ -725,6 +723,9 @@ fn build_app(state: AppState) -> Router {
         .route("/workspace", get(workspace))
         .route("/projects", post(create_project))
         .route("/projects/{id}", axum::routing::put(update_project).delete(delete_project))
+        .route("/projects/archived", get(archive::list))
+        .route("/projects/{id}/archive", post(archive::archive))
+        .route("/projects/{id}/restore", post(archive::restore))
         .route("/projects/{id}/members", post(access::add_project_member))
         .route("/projects/{id}/members/{member_id}", axum::routing::put(access::update_project_member).delete(access::remove_project_member))
         .route("/projects/{id}/fields", post(tasks::create_field))
@@ -779,9 +780,10 @@ fn build_app(state: AppState) -> Router {
         .route("/health", get(|| async { "ok" }))
         .route("/ready", get(ops::ready))
         .route("/admin/backup", post(backup::trigger))
-        .with_state(state)
+        .with_state(state.clone())
         // 1 MB JSON bodies; routes that need more (uploads) set their own DefaultBodyLimit.
         .layer(DefaultBodyLimit::max(1024 * 1024))
+        .layer(axum::middleware::from_fn_with_state(state, security::write_rate_limit)) // per-member write limit (after api_guard)
         .layer(axum::middleware::from_fn(security::api_guard));
     let static_dir = env::var("STATIC_DIR").unwrap_or_else(|_| "../dist".into());
     let app = Router::new()
