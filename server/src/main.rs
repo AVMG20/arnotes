@@ -27,6 +27,7 @@ mod comments;
 mod cycles;
 mod db;
 mod inbox;
+mod mcp;
 mod notes;
 mod ops;
 mod pool;
@@ -670,6 +671,7 @@ fn open_state_with(db_path: &str, demo: bool) -> Result<AppState, Box<dyn std::e
     notes::init_schema(&conn)?; // before the attachment sweep: it knows note attachment files too
     cycles::init_schema(&conn)?; // cycles + estimates (tasks.cycle_id/estimate, projects.estimate_scale)
     templates::init_schema(&conn)?; // task templates (transfer.rs)
+    mcp::init_schema(&conn)?; // personal MCP tokens (mcp/tokens.rs)
     search::init_schema(&conn)?; // search change-log triggers (last: they reference the columns above)
     attachments::startup_sweep(&conn);
     tracing::info!(dir = %upload_dir.display(), "attachments directory");
@@ -718,6 +720,7 @@ fn spawn_background(state: &AppState) {
 
 /// The whole HTTP app (`/api` + the SPA). Used by `main` and the integration tests.
 fn build_app(state: AppState) -> Router {
+    let mcp_routes = mcp::routes(state.clone());
     let api = Router::new()
         .route("/auth/config", get(auth_config))
         .route("/auth/register", post(register))
@@ -797,6 +800,7 @@ fn build_app(state: AppState) -> Router {
         .route("/ready", get(ops::ready))
         .route("/admin/backup", post(backup::trigger))
         .merge(transfer::routes()) // duplicate, templates, export/import
+        .merge(mcp::token_routes()) // personal MCP tokens (mcp/tokens.rs)
         .with_state(state.clone())
         // 1 MB JSON bodies; routes that need more (uploads) set their own DefaultBodyLimit.
         .layer(DefaultBodyLimit::max(1024 * 1024))
@@ -805,6 +809,7 @@ fn build_app(state: AppState) -> Router {
     let static_dir = env::var("STATIC_DIR").unwrap_or_else(|_| "../dist".into());
     let app = Router::new()
         .nest("/api", api)
+        .merge(mcp_routes) // POST /mcp: bearer tokens only, outside the /api cookie/CSRF guard (mcp/mod.rs)
         .fallback_service(ServeDir::new(static_dir.clone()).fallback(ServeFile::new(format!("{static_dir}/index.html")))) // SPA deep links (e.g. /invite/…) get index.html with 200
         .layer(axum::middleware::from_fn(security::security_headers))
         .layer(CatchPanicLayer::custom(|_: Box<dyn std::any::Any + Send + 'static>| {

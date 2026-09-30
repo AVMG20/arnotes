@@ -5,6 +5,7 @@ import { Check, LogOut, Monitor, Moon, Sun, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import WorkspaceSelect from '@/components/WorkspaceSelect.vue'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
+import McpTokens from '@/components/pages/McpTokens.vue'
 import { put } from '@/lib/api'
 import type { Member, MemberStatus } from '@/lib/types'
 import { PALETTE } from '@/lib/meta'
@@ -234,6 +235,9 @@ const input = 'h-8 w-full rounded-md border bg-transparent px-2.5 text-[13px] ou
           </div>
         </form>
       </section>
+
+      <!-- MCP tokens (Claude Code) -->
+      <McpTokens />
 
       <!-- Appearance -->
       <section>

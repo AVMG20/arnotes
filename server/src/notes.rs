@@ -372,6 +372,7 @@ fn viewer(state: &AppState, headers: &HeaderMap) -> Result<Viewer, ApiError> {
     let (member, group_id, role) = active_group(state, headers)?;
     Ok(Viewer { id: member.id, group_id, role })
 }
+fn viewer_of(member_id: i64, group_id: i64, role: &str) -> Viewer { Viewer { id: member_id, group_id, role: role.to_string() } }
 
 fn no_edit() -> ApiError { ApiError(StatusCode::FORBIDDEN, "You can view this note but not edit it".into()) }
 fn no_manage() -> ApiError { ApiError(StatusCode::FORBIDDEN, "Only the author or a workspace Admin can do this".into()) }
@@ -461,11 +462,17 @@ fn sql_params(v: &Viewer) -> [(&'static str, &dyn rusqlite::ToSql); 4] {
 /// `GET /notes` → NoteSummary[] (visible, not deleted, newest `updated_at` first).
 pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Vec<NoteSummary>> {
     let v = viewer(&state, &headers)?;
-    state.read(move |db| {
-        let sql = format!("SELECT {SUMMARY_COLS} FROM notes n WHERE n.deleted_at IS NULL AND {} ORDER BY n.updated_at DESC, n.id DESC LIMIT {LIST_LIMIT}", Viewer::VISIBLE);
-        let rows = db.prepare(&sql)?.query_map(&sql_params(&v)[..], summary_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(Json(rows))
-    }).await
+    state.read(move |db| list_visible(db, &v).map(Json)).await
+}
+
+fn list_visible(db: &Connection, v: &Viewer) -> Result<Vec<NoteSummary>, ApiError> {
+    let sql = format!("SELECT {SUMMARY_COLS} FROM notes n WHERE n.deleted_at IS NULL AND {} ORDER BY n.updated_at DESC, n.id DESC LIMIT {LIST_LIMIT}", Viewer::VISIBLE);
+    Ok(db.prepare(&sql)?.query_map(&sql_params(v)[..], summary_row)?.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// `GET /notes` for an authenticated member (MCP tools, mcp/tools.rs).
+pub fn list_as(db: &Connection, member_id: i64, group_id: i64, role: &str) -> Result<Vec<NoteSummary>, ApiError> {
+    list_visible(db, &viewer_of(member_id, group_id, role))
 }
 
 #[derive(Serialize)]
@@ -516,12 +523,24 @@ pub async fn search(State(state): State<AppState>, headers: HeaderMap, Query(que
     }).await
 }
 
+/// Ids of the visible live notes matching `q` (FTS5, best first, ≤ 50) — MCP `list_notes`.
+pub fn search_ids_as(db: &Connection, member_id: i64, group_id: i64, role: &str, q: &str) -> Result<Vec<i64>, ApiError> {
+    let v = viewer_of(member_id, group_id, role);
+    let q: String = q.chars().take(200).collect();
+    let Some(fts) = fts_query(&q) else { return Ok(Vec::new()) };
+    let sql = format!("SELECT n.id FROM notes_fts JOIN notes n ON n.id = notes_fts.rowid WHERE notes_fts MATCH :q AND n.deleted_at IS NULL AND {}
+         ORDER BY bm25(notes_fts, 5.0, 1.0, 3.0), n.updated_at DESC LIMIT {SEARCH_LIMIT}", Viewer::VISIBLE);
+    let mut params: Vec<(&str, &dyn rusqlite::ToSql)> = sql_params(&v).to_vec();
+    params.push((":q", &fts));
+    Ok(db.prepare(&sql)?.query_map(&params[..], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?)
+}
+
 #[derive(Deserialize)]
 pub struct CreateInput {
-    #[serde(default)] title: Option<String>,
-    #[serde(default)] content: Option<String>,
-    #[serde(default)] visibility: Option<String>,
-    #[serde(default)] project_id: Option<i64>,
+    #[serde(default)] pub title: Option<String>,
+    #[serde(default)] pub content: Option<String>,
+    #[serde(default)] pub visibility: Option<String>,
+    #[serde(default)] pub project_id: Option<i64>,
 }
 
 fn clean_title(title: &str) -> Result<String, ApiError> { security::clean_line(title, "Title", 0, MAX_TITLE) }
@@ -536,6 +555,16 @@ fn note_out(db: &Connection, viewer: &Viewer, id: i64) -> Result<Note, ApiError>
 /// `POST /notes {title?, content?, visibility?='private', project_id?}` → Note.
 pub async fn create(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<CreateInput>) -> ApiResult<Note> {
     let v = viewer(&state, &headers)?;
+    create_by(&state, v, input).await.map(Json)
+}
+
+/// `POST /notes` for an authenticated member (MCP tools, mcp/tools.rs).
+pub async fn create_as(state: &AppState, member_id: i64, group_id: i64, role: &str, input: CreateInput) -> Result<Note, ApiError> {
+    create_by(state, viewer_of(member_id, group_id, role), input).await
+}
+
+async fn create_by(state: &AppState, v: Viewer, input: CreateInput) -> Result<Note, ApiError> {
+    let state = state.clone();
     let title = clean_title(input.title.as_deref().unwrap_or_default())?;
     let content = input.content.unwrap_or_default();
     check_content(&content)?;
@@ -551,7 +580,7 @@ pub async fn create(State(state): State<AppState>, headers: HeaderMap, Json(inpu
         index(db, id, &title, &derived)?;
         let note = note_out(db, &v, id)?;
         emit_note(&state, v.group_id, v.id, &note.summary);
-        Ok(Json(note))
+        Ok(note)
     }).await
 }
 
@@ -564,24 +593,41 @@ pub async fn get(State(state): State<AppState>, headers: HeaderMap, Path(id): Pa
     }).await
 }
 
+/// `GET /notes/{id}` for an authenticated member (MCP tools, token scope checks).
+pub fn get_as(db: &Connection, member_id: i64, group_id: i64, role: &str, id: i64) -> Result<Note, ApiError> {
+    let v = viewer_of(member_id, group_id, role);
+    visible_note(db, &v, id)?;
+    note_out(db, &v, id)
+}
+
 /// `Some(None)` for an explicit JSON null, `None` when the key is missing.
 fn double_option<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
     Option::<T>::deserialize(d).map(Some)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct PatchInput {
-    #[serde(default)] title: Option<String>,
-    #[serde(default)] content: Option<String>,
-    #[serde(default)] pinned: Option<bool>,
-    #[serde(default)] visibility: Option<String>,
-    #[serde(default, deserialize_with = "double_option")] project_id: Option<Option<i64>>,
+    #[serde(default)] pub title: Option<String>,
+    #[serde(default)] pub content: Option<String>,
+    #[serde(default)] pub pinned: Option<bool>,
+    #[serde(default)] pub visibility: Option<String>,
+    #[serde(default, deserialize_with = "double_option")] pub project_id: Option<Option<i64>>,
 }
 
 /// `PATCH /notes/{id} {title?, content?, pinned?, visibility?, project_id?}` → Note.
 /// A non-null `project_id` without `visibility` implies `visibility: 'project'`.
 pub async fn patch(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<PatchInput>) -> ApiResult<Note> {
     let v = viewer(&state, &headers)?;
+    patch_by(&state, v, id, input).await.map(Json)
+}
+
+/// `PATCH /notes/{id}` for an authenticated member (MCP tools, mcp/tools.rs).
+pub async fn patch_as(state: &AppState, member_id: i64, group_id: i64, role: &str, id: i64, input: PatchInput) -> Result<Note, ApiError> {
+    patch_by(state, viewer_of(member_id, group_id, role), id, input).await
+}
+
+async fn patch_by(state: &AppState, v: Viewer, id: i64, input: PatchInput) -> Result<Note, ApiError> {
+    let state = state.clone();
     let title = input.title.as_deref().map(clean_title).transpose()?;
     if let Some(c) = &input.content { check_content(c)?; }
     state.clone().write_tx(move |db| {
@@ -622,11 +668,11 @@ pub async fn patch(State(state): State<AppState>, headers: HeaderMap, Path(id): 
         if pin_changed { db.execute("UPDATE notes SET pinned=? WHERE id=?", params![input.pinned, id])?; }
 
         let note = note_out(db, &v, id)?;
-        if !(text_changed || moved || pin_changed) { return Ok(Json(note)); }
+        if !(text_changed || moved || pin_changed) { return Ok(note); }
         let after = audience(&note.summary);
         if after != before { emit_gone(&state, v.group_id, v.id, id, before); }
         emit_note(&state, v.group_id, v.id, &note.summary);
-        Ok(Json(note))
+        Ok(note)
     }).await
 }
 

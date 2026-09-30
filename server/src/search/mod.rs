@@ -334,14 +334,18 @@ fn indexer_loop(inner: Weak<Inner>, db: Weak<crate::pool::Database>) {
 
 #[derive(Deserialize, Default)]
 pub struct SearchParams {
-    #[serde(default)] q: String,
-    #[serde(default)] types: Option<String>,
-    #[serde(default)] project_id: Option<i64>,
-    #[serde(default)] tags: Option<String>,
-    #[serde(default)] fuzzy: Option<String>,
-    #[serde(default)] limit: Option<usize>,
-    #[serde(default)] offset: Option<usize>,
+    #[serde(default)] pub q: String,
+    #[serde(default)] pub types: Option<String>,
+    #[serde(default)] pub project_id: Option<i64>,
+    #[serde(default)] pub tags: Option<String>,
+    #[serde(default)] pub fuzzy: Option<String>,
+    #[serde(default)] pub limit: Option<usize>,
+    #[serde(default)] pub offset: Option<usize>,
 }
+
+/// Extra per-document filter on top of the member's access (MCP token scopes): gets the document
+/// kind, its id and the project it belongs to (comments: their task's; notes: project notes only).
+pub type ExtraFilter = Box<dyn Fn(Kind, i64, &str, Option<i64>) -> bool + Send>;
 
 #[derive(Serialize, Debug)]
 pub struct SearchHit {
@@ -376,6 +380,7 @@ struct Scope {
     archived: HashSet<i64>,
     project: Option<i64>,
     tags: Vec<String>,
+    extra: Option<ExtraFilter>,
 }
 
 impl Scope {
@@ -406,6 +411,7 @@ impl Scope {
     fn allows(&self, engine: &Engine, d: &DocInput) -> bool {
         let Some(project) = self.visible_in(engine, d) else { return false };
         if self.project.is_some() && project != self.project { return false; }
+        if let Some(extra) = &self.extra { if !extra(d.kind, d.id, &d.visibility, project) { return false; } }
         if !self.tags.is_empty() && !(matches!(d.kind, Kind::Task | Kind::Note) && tags_match(&d.tags, &self.tags)) { return false; }
         true
     }
@@ -442,7 +448,12 @@ fn parse_list(s: Option<&str>) -> Vec<String> {
 /// `GET /api/search?q=&types=&project_id=&tags=&fuzzy=auto|off&limit=&offset=`
 pub async fn search(State(state): State<AppState>, headers: HeaderMap, Query(p): Query<SearchParams>) -> ApiResult<SearchOutput> {
     let (member, group_id, role) = active_group(&state, &headers)?;
-    security::limiter().hit(&format!("search:{}:{}", state.db.path().display(), member.id), RATE_BURST, RATE_PER_SEC).map_err(security::too_many)?;
+    search_as(&state, member.id, group_id, role, p, None).await.map(Json)
+}
+
+/// `search` for an authenticated member, optionally narrowed by `extra` (MCP tools, mcp/tools.rs).
+pub async fn search_as(state: &AppState, member_id: i64, group_id: i64, role: String, p: SearchParams, extra: Option<ExtraFilter>) -> Result<SearchOutput, crate::ApiError> {
+    security::limiter().hit(&format!("search:{}:{}", state.db.path().display(), member_id), RATE_BURST, RATE_PER_SEC).map_err(security::too_many)?;
     let text: String = p.q.chars().take(MAX_QUERY_CHARS).collect();
     let mut types: HashSet<Kind> = parse_list(p.types.as_deref()).iter().filter_map(|t| Kind::parse(t)).collect();
     if types.is_empty() { types = Kind::ALL.into_iter().collect(); }
@@ -456,14 +467,14 @@ pub async fn search(State(state): State<AppState>, headers: HeaderMap, Query(p):
     state.read(move |db| {
         let started = Instant::now();
         search.sync(db)?;
-        let accessible = access::accessible_project_ids(db, member.id, group_id, &role)?;
+        let accessible = access::accessible_project_ids(db, member_id, group_id, &role)?;
         let archived = db.prepare_cached("SELECT id FROM projects WHERE group_id = ?1 AND archived_at IS NOT NULL")?
             .query_map([group_id], |r| r.get(0))?.collect::<rusqlite::Result<HashSet<i64>>>()?;
-        let scope = Scope { me: member.id, group_id, employee: role == "Admin" || role == "Member", accessible, archived, project: p.project_id, tags };
+        let scope = Scope { me: member_id, group_id, employee: role == "Admin" || role == "Member", accessible, archived, project: p.project_id, tags, extra };
         let engine = search.read_engine();
         let browse = !scope.tags.is_empty();
         let results = engine.search(&query, &|d| scope.allows(&engine, d), browse);
         let hits = results.hits.iter().filter_map(|h| to_hit(&engine, h, &results.terms)).collect();
-        Ok(Json(SearchOutput { hits, total: results.total, counts: results.counts, took_ms: started.elapsed().as_millis() as u64 }))
+        Ok(SearchOutput { hits, total: results.total, counts: results.counts, took_ms: started.elapsed().as_millis() as u64 })
     }).await
 }

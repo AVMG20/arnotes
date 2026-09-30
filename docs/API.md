@@ -495,6 +495,24 @@ task route (`access::require_task`), hidden from the inbox, and keep their attac
 - Emits `view_changed {view_id, project_id, owner_id, view | deleted:true}` — private views only to the owner
   (`target_member_id`); shared (or just un-shared) views to everyone with project access.
 
+## MCP tokens (`server/src/mcp/tokens.rs`) — any signed-in member
+Personal tokens for the MCP server (`POST /mcp`, bearer auth, **not** under `/api`; protocol, tools and client setup in
+`docs/MCP.md`). A token belongs to the caller and the active workspace; only `SHA-256(token)` is stored.
+`Scopes = {projects: 'all' | number[], project_access: 'read' | 'write', notes: 'none' | 'all' | number[], notes_access: 'read' | 'write'}`
+— always intersected with the owner's current rights (project roles, Client clamp, archived projects, note visibility);
+with `notes: 'all'` project notes also need their project in `projects`; `create_note` needs `notes: 'all'` + write.
+`McpToken = {id, name, prefix ("folio_mcp_" + 6 chars), scopes, created_at, last_used_at|null, expires_at|null, expired}`
+- `GET /mcp/tokens` → McpToken[] (own, active workspace, not revoked; newest first)
+- `POST /mcp/tokens {name (1–80), scopes, expires_in_days?: 1–365|null}` → `McpToken & {token}` — the token
+  (`folio_mcp_` + 43 base64url chars, 256 bits) is returned **only here**. Listed project / note ids must be visible to the
+  caller (400 otherwise); max 20 active tokens per member (400).
+- `DELETE /mcp/tokens/{id}` → 204 (revoke; own tokens only, else 404). Effective on the next MCP request.
+
+`POST /mcp` (outside the `/api` cookie/CSRF guard): `Authorization: Bearer folio_mcp_…` only (cookies ignored → 401 with
+`WWW-Authenticate: Bearer`), browser `Origin` must be the app's own (403), 120 req/min per token (429), 1 MB body, JSON-RPC 2.0
+(`initialize`, `notifications/*` → 202, `ping`, `tools/list`, `tools/call`), plain JSON responses, no session id. `GET /mcp` → 405.
+`last_used_at` is written at most once a minute. `/.well-known/*` → 404 JSON (no OAuth).
+
 ## Search (`server/src/search/`)
 `GET /search?q=&types=task,comment,note,project&project_id=&tags=a,b&fuzzy=auto|off&limit=20&offset=0` (any signed-in member of
 the active workspace; 60 burst / 10 per s per member → `429`). One in-memory index over tasks (key `WR-12`, title, description

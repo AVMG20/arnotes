@@ -1,0 +1,112 @@
+# Folio MCP server (Claude Code & other MCP clients)
+
+Folio speaks the [Model Context Protocol](https://modelcontextprotocol.io) so AI assistants such as Claude Code can
+read your boards and notes and create, move and edit tasks **as you**. Code: `server/src/mcp/`.
+
+- Endpoint: `POST <your Folio URL>/mcp` — MCP *Streamable HTTP* transport, plain JSON responses, protocol
+  `2025-06-18` (also `2025-03-26`, `2024-11-05`).
+- Auth: a personal MCP token in `Authorization: Bearer folio_mcp_…`. Cookies are never accepted on `/mcp`.
+- A token can never do more than its owner: the effective right is the token's scope **and** your current
+  rights (project roles, Clients stay read-only, archived projects and trashed items are invisible). Leaving the
+  workspace, revoking the token or its expiry cuts access on the next request.
+
+## 1. Create a token
+
+Profile (your avatar → Profile) → **MCP / Claude Code** → **Create token**:
+
+| Setting | Options |
+| --- | --- |
+| Projects | All projects · Specific projects (checkbox list) |
+| Allow changes | create / move / edit tasks and comment (off = read-only) |
+| Notes | No notes · All notes · Specific notes (searchable list) |
+| Allow editing notes | edit notes (and create new ones with "All notes") |
+| Expires | never · 30 days · 90 days |
+
+The token (`folio_mcp_…`) is shown **once**, together with a ready-to-paste command. Only a SHA-256 hash is
+stored. You can have up to 20 active tokens; revoke them from the same list. Tokens belong to the workspace that
+was active when you created them.
+
+## 2. Connect Claude Code
+
+```sh
+claude mcp add --transport http folio https://folio.example.com/mcp \
+  --header "Authorization: Bearer folio_mcp_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
+```
+
+- `--scope local` (default): only you, only the current directory. `--scope user`: every project on this
+  machine. `--scope project`: written to `.mcp.json` for the whole repo — never commit a token there; use
+  `"Authorization": "Bearer ${FOLIO_MCP_TOKEN}"` and set the env var instead.
+- Verify: `claude mcp list` in a terminal (should show `folio … ✓ Connected`), or `/mcp` inside Claude Code.
+- Remove: `claude mcp remove folio`, and revoke the token in Folio.
+
+Example prompts:
+
+- "Show the WEB board"
+- "What is assigned to me and due this week?"
+- "Create a task in WEB: *Fix the login redirect*, high priority, assign it to me, with a checklist of the steps"
+- "Move WEB-12 to Done" / "Put WEB-7 at the top of In Progress"
+- "Summarize the comments on WEB-3 and add a comment with next steps"
+- "Add a note tagged #meeting with today's standup notes" / "Append the decisions to note 14"
+
+## 3. Other clients
+
+**Claude Desktop / claude.ai**: add a *custom connector* with the URL `https://folio.example.com/mcp` where the
+client supports custom headers, or bridge with [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) in
+`claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "folio": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://folio.example.com/mcp", "--header", "Authorization:${FOLIO_AUTH}"],
+      "env": { "FOLIO_AUTH": "Bearer folio_mcp_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX" }
+    }
+  }
+}
+```
+
+Any client that speaks Streamable HTTP works the same way: `url` = `…/mcp`, header
+`Authorization: Bearer folio_mcp_…`. There is no OAuth flow (`/.well-known/*` answers 404).
+
+## 4. Tools
+
+Write tools are hidden from `tools/list` when the token can't use them. Tasks are referenced by key (`WEB-12`)
+or id, projects by key / name / id, states by name / id / category word (`done`, `in progress`), people by
+name, email, id or `me`. Rich text goes in and out as Markdown (`- [ ]` task lists become checklists, links
+are limited to http/https/mailto, `#tags` stay plain text, mentions come out as `@Name`).
+
+| Tool | Needs | What it does |
+| --- | --- | --- |
+| `list_projects` | – | Visible projects: key, name, states (board order + category), members; workspace labels; who you are |
+| `get_board {project, assignee?, state?, label?, query?, include_closed?, limit_per_state?}` | – | Tasks grouped by state in board order |
+| `list_tasks {project?, assignee?, state?, label?, due_before?, query?, include_closed?, limit?}` | – | Tasks across projects, by due date |
+| `get_task {task}` | – | Full task: description (Markdown), subtasks, comments, relations, custom properties |
+| `search {query, types?, project?, tags?, limit?}` | – | Global typo-tolerant search (tasks, comments, notes, projects), token scope applied |
+| `create_task {project, title, description_markdown?, state?, assignee?, priority?, due_date?, start_date?, labels?, parent?, estimate?}` | changes | Create a task (or subtask) |
+| `update_task {task, title?, description_markdown?, state?, assignee?, priority?, due_date?, start_date?, labels?, estimate?}` | changes | Edit fields; `null` clears |
+| `move_task {task, state?, project?, position?: top\|bottom, before?, after?}` | changes | Change column / order, or move to another project |
+| `add_comment {task, markdown}` | changes | Comment (notifies watchers) |
+| `list_notes {query?, tags?, limit?}` | notes | Notes, newest first (full-text `query`) |
+| `get_note {note}` | notes | Note as Markdown |
+| `create_note {title, markdown?, visibility?, project?}` | all notes + edit | New note (private by default) |
+| `update_note {note, title?, markdown?, append_markdown?}` | notes + edit | Replace or append content |
+
+Every change runs through the same code as the app (validation, activity log, inbox notifications, realtime
+updates) and is attributed to the token's owner.
+
+## 5. Limits & security
+
+- 120 requests per minute per token (429 + `Retry-After`), 1 MB request bodies, Markdown inputs ≤ 100k chars.
+- Requests with a browser `Origin` other than Folio's own (or `FOLIO_ORIGIN`) are rejected (DNS rebinding).
+- `last_used_at` is updated at most once a minute; the token list shows it.
+- Tool failures come back as `isError: true` results with a readable message; protocol problems as JSON-RPC
+  errors (`-32601` unknown method, `-32602` bad params / unknown tool).
+
+Quick check with curl:
+
+```sh
+curl -s https://folio.example.com/mcp -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_board","arguments":{"project":"WEB"}}}'
+```

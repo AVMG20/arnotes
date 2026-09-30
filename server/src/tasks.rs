@@ -250,6 +250,12 @@ pub struct TaskInput {
 
 pub async fn create_task(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<TaskInput>) -> ApiResult<Task> {
     let (actor, group_id, role) = active_group(&state, &headers)?;
+    create_task_as(&state, actor.id, group_id, role, input).await.map(Json)
+}
+
+/// `create_task` for an already authenticated member (also used by the MCP tools, mcp/tools.rs).
+pub async fn create_task_as(state: &AppState, actor_id: i64, group_id: i64, role: String, input: TaskInput) -> Result<Task, ApiError> {
+    let state = state.clone();
     let title = input.title.trim().to_string();
     if title.is_empty() { return Err(bad_request("Task title is required")); }
     crate::security::clean_line(&title, "Task title", 1, MAX_TITLE)?;
@@ -264,7 +270,7 @@ pub async fn create_task(State(state): State<AppState>, headers: HeaderMap, Json
     if let Some(d) = &input.due_date { validate_date(d)?; }
 
     state.clone().write_tx(move |db| {
-        access::require_project(&db, actor.id, group_id, &role, input.project_id, ProjectRole::Editor)?;
+        access::require_project(&db, actor_id, group_id, &role, input.project_id, ProjectRole::Editor)?;
         if let Some(id) = input.assignee_id { access::require_member_access(&db, id, group_id, input.project_id)?; }
         let mut parent_id = None;
         if let Some(pid) = input.parent_id {
@@ -306,7 +312,7 @@ pub async fn create_task(State(state): State<AppState>, headers: HeaderMap, Json
         let completed_at: Option<String> = if matches!(status.as_str(), "done" | "cancelled") { Some(db.query_row("SELECT datetime('now')", [], |r| r.get(0))?) } else { None };
         db.execute(
             "INSERT INTO tasks(project_id,seq,parent_id,title,description,status,priority,assignee_id,start_date,due_date,position,created_by,state_id,completed_at,estimate,cycle_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            params![input.project_id, seq, parent_id, title, input.description, status, priority, input.assignee_id, input.start_date, input.due_date, position, actor.id, wf_state.id, completed_at, estimate, input.cycle_id],
+            params![input.project_id, seq, parent_id, title, input.description, status, priority, input.assignee_id, input.start_date, input.due_date, position, actor_id, wf_state.id, completed_at, estimate, input.cycle_id],
         )?;
         let id = db.last_insert_rowid();
         if let Some(ids) = &input.label_ids {
@@ -320,9 +326,9 @@ pub async fn create_task(State(state): State<AppState>, headers: HeaderMap, Json
             }
         }
         let task = get_task(&db, id)?;
-        state.emit(serde_json::json!({"type":"task_changed","group_id":group_id,"task_id":task.id,"project_id":task.project_id,"task":task,"actor_id":actor.id}));
-        crate::inbox::on_task_created(&state, &db, group_id, actor.id, &task);
-        Ok(Json(task))
+        state.emit(serde_json::json!({"type":"task_changed","group_id":group_id,"task_id":task.id,"project_id":task.project_id,"task":task,"actor_id":actor_id}));
+        crate::inbox::on_task_created(&state, &db, group_id, actor_id, &task);
+        Ok(task)
     }).await
 }
 
@@ -330,14 +336,20 @@ pub async fn create_task(State(state): State<AppState>, headers: HeaderMap, Json
 /// nullable field. Emits one `event` activity row per meaningful change.
 pub async fn patch_task(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(raw): Json<serde_json::Map<String, serde_json::Value>>) -> ApiResult<Task> {
     let (actor, group_id, role) = active_group(&state, &headers)?;
+    patch_task_as(&state, actor.id, group_id, role, id, raw).await.map(Json)
+}
+
+/// `patch_task` for an already authenticated member (also used by the MCP tools, mcp/tools.rs).
+pub async fn patch_task_as(state: &AppState, actor_id: i64, group_id: i64, role: String, id: i64, raw: serde_json::Map<String, serde_json::Value>) -> Result<Task, ApiError> {
+    let state = state.clone();
     state.clone().write_tx(move |db| {
-        let (old, _) = access::require_task(&db, actor.id, group_id, &role, id, ProjectRole::Editor)?;
+        let (old, _) = access::require_task(&db, actor_id, group_id, &role, id, ProjectRole::Editor)?;
 
         let mut project_id = old.project_id;
         if let Some(v) = raw.get("project_id") {
             project_id = v.as_i64().ok_or_else(|| bad_request("Invalid project_id"))?;
             // Moving a task needs editor rights on the destination as well.
-            access::require_project(&db, actor.id, group_id, &role, project_id, ProjectRole::Editor)?;
+            access::require_project(&db, actor_id, group_id, &role, project_id, ProjectRole::Editor)?;
         }
         let mut title = old.title.clone();
         if let Some(v) = raw.get("title") {
@@ -497,7 +509,7 @@ pub async fn patch_task(State(state): State<AppState>, headers: HeaderMap, Path(
         if project_id != old.project_id {
             // Custom-field values follow by property name + kind (transfer.rs); sub-tasks move along.
             crate::transfer::remap_task_fields(&db, group_id, id, &old.fields, old.project_id, project_id)?;
-            crate::transfer::move_descendants(&state, &db, group_id, actor.id, id, old.project_id, project_id)?;
+            crate::transfer::move_descendants(&state, &db, group_id, actor_id, id, old.project_id, project_id)?;
         }
         for (field, _, new_val) in &field_changes {
             match new_val {
@@ -552,12 +564,12 @@ pub async fn patch_task(State(state): State<AppState>, headers: HeaderMap, Path(
                 None => format!("cleared {}", field.name),
             });
         }
-        for content in &events { record_event(&db, id, actor.id, content)?; }
+        for content in &events { record_event(&db, id, actor_id, content)?; }
 
         let task = get_task(&db, id)?;
-        state.emit(serde_json::json!({"type":"task_changed","group_id":group_id,"task_id":id,"project_id":task.project_id,"task":task,"actor_id":actor.id}));
-        crate::inbox::on_task_updated(&state, &db, group_id, actor.id, &old, &task);
-        Ok(Json(task))
+        state.emit(serde_json::json!({"type":"task_changed","group_id":group_id,"task_id":id,"project_id":task.project_id,"task":task,"actor_id":actor_id}));
+        crate::inbox::on_task_updated(&state, &db, group_id, actor_id, &old, &task);
+        Ok(task)
     }).await
 }
 

@@ -15,6 +15,38 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-09-30 — MCP server + tokens
+- [backend] **Personal MCP tokens** (`server/src/mcp/tokens.rs`, table `mcp_tokens`): `folio_mcp_<base64url 256-bit>` shown once,
+  SHA-256 stored (like invites), display prefix, JSON scopes `{projects: 'all'|ids, project_access, notes: 'none'|'all'|ids,
+  notes_access}`, optional expiry (1–365 days), revoke = `revoked_at`, max 20 active per member. Bound to member + the workspace
+  active at creation; every MCP request re-checks membership and role, so a token never outlives or exceeds its owner.
+  Endpoints `GET/POST /api/mcp/tokens`, `DELETE /api/mcp/tokens/{id}` (docs/API.md → "MCP tokens").
+- [backend] **MCP server** `POST /mcp` (`server/src/mcp/mod.rs`): Streamable HTTP, JSON-RPC 2.0, plain JSON responses, stateless
+  (no `Mcp-Session-Id`), protocol 2025-06-18 (+ 2025-03-26, 2024-11-05). Lives outside `/api` on purpose: bearer only, cookies
+  ignored, so the cookie/CSRF `api_guard` doesn't apply; instead Origin (DNS rebinding) check, per-token limit 120/min, 1 MB body,
+  `last_used_at` touched ≤ 1/min off the request path. `/.well-known/*` → JSON 404 so MCP clients never parse the SPA as OAuth
+  metadata. `GET /mcp` → 405.
+- [backend] **Tools** (`server/src/mcp/tools.rs`): list_projects, get_board, list_tasks, get_task, search, create_task, update_task,
+  move_task, add_comment, list_notes, get_note, create_note, update_note. Write tools are hidden from `tools/list` when the token
+  can't use them; failures are `isError` results with readable messages. **Writes reuse the UI code paths**: the handlers were
+  split into thin wrappers + `tasks::create_task_as` / `patch_task_as`, `comments::create_as`, `notes::create_as` / `patch_as`
+  (+ `notes::list_as` / `get_as` / `search_ids_as`, `search::search_as` with an `ExtraFilter` for token scopes) — same validation,
+  activity log, inbox and realtime events, attributed to the owner (no "via MCP" marker yet). move_task computes a board position
+  (top/bottom/before/after, bottom of the new column by default) and uses the existing cross-project move of `patch_task`.
+- [backend] **Markdown ⇄ TipTap** (`server/src/mcp/markdown.rs`, `pulldown-cmark` without default features): NOTES_SPEC §1 schema,
+  headings clamped to 1–3, task lists → `taskList`/`taskItem`, links only http/https/mailto, raw HTML kept as text, images →
+  links, GFM tables for notes only, single newlines kept as hard breaks; output renders mentions as `@Name`. Round-trip tests.
+- [frontend] Profile → **MCP / Claude Code** (`src/components/pages/McpTokens.vue`): token list (name, prefix, scope summary,
+  created / last used / expiry, Revoke via `confirmDialog`), create dialog with the minimal checkboxes (all / specific projects,
+  allow changes, no / all / specific notes with search, allow editing notes, expiry), token + ready-to-paste
+  `claude mcp add --transport http folio <origin>/mcp --header "Authorization: Bearer …"` shown once, collapsible guide.
+  Vite dev server proxies `/mcp` too.
+- [docs] `docs/MCP.md` (setup for Claude Code, Claude Desktop via `mcp-remote`, tools, limits), README link, ROADMAP §3.
+- [tests] `integration_tests/mcp_tests.rs`: token CRUD (hash only, shown once, validation, 20 max, owner-only revoke), handshake +
+  JSON-RPC errors + transport rules (401 cookie-only / bogus / revoked / expired, 403 foreign Origin, 405 GET, bearer is no /api
+  session), scope enforcement (specific projects, read-only, notes none/specific, Client clamp, archived project, member removed),
+  create/move/update/comment/note writes with realtime events + activity; unit tests for tokens and Markdown.
+
 ### 2026-09-30 — Global search engine
 - [backend] **`server/src/search/`**: a small Meilisearch/MiniSearch-style engine in plain Rust (no new crates). `text.rs`
   (tokenizer with lowercase + Latin diacritics folding and byte offsets, TipTap JSON → plain text, bounded Levenshtein),

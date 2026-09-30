@@ -117,9 +117,15 @@ pub struct CreateInput { pub content: String, #[serde(default)] pub parent_id: O
 /// attaches to that reply's top-level comment (one level of threading).
 pub async fn create(State(state): State<AppState>, headers: HeaderMap, Path(task_id): Path<i64>, Json(input): Json<CreateInput>) -> ApiResult<Comment> {
     let (member, group_id, role) = active_group(&state, &headers)?;
+    create_as(&state, member.id, group_id, role, task_id, input).await.map(Json)
+}
+
+/// `create` for an already authenticated member (also used by the MCP tools, mcp/tools.rs).
+pub async fn create_as(state: &AppState, member_id: i64, group_id: i64, role: String, task_id: i64, input: CreateInput) -> Result<Comment, ApiError> {
+    let state = state.clone();
     let content = validate_content(&input.content)?.to_string();
     state.clone().write(move |db| {
-        let (task, _) = access::require_task(&db, member.id, group_id, &role, task_id, ProjectRole::Viewer)?;
+        let (task, _) = access::require_task(&db, member_id, group_id, &role, task_id, ProjectRole::Viewer)?;
         let mut parent: Option<(i64, Option<i64>)> = None; // (top-level comment id, its author)
         if let Some(pid) = input.parent_id {
             let p = get(&db, pid).map_err(|_| bad_request("The comment you replied to no longer exists"))?;
@@ -127,11 +133,11 @@ pub async fn create(State(state): State<AppState>, headers: HeaderMap, Path(task
             let top = match p.parent_id { Some(top) => get(&db, top)?, None => p };
             parent = Some((top.id, top.member_id));
         }
-        db.execute("INSERT INTO comments(task_id,member_id,content,parent_id) VALUES(?,?,?,?)", params![task_id, member.id, content, parent.map(|p| p.0)])?;
+        db.execute("INSERT INTO comments(task_id,member_id,content,parent_id) VALUES(?,?,?,?)", params![task_id, member_id, content, parent.map(|p| p.0)])?;
         let comment = get(&db, db.last_insert_rowid())?;
-        emit_comment(&state, group_id, task.project_id, member.id, &comment);
-        crate::inbox::on_comment(&state, &db, group_id, member.id, &task, comment.id, &comment.content, parent.and_then(|p| p.1));
-        Ok(Json(comment))
+        emit_comment(&state, group_id, task.project_id, member_id, &comment);
+        crate::inbox::on_comment(&state, &db, group_id, member_id, &task, comment.id, &comment.content, parent.and_then(|p| p.1));
+        Ok(comment)
     }).await
 }
 

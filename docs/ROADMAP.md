@@ -50,7 +50,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 - [ ] Browser push / desktop notifications (opt-in)
 - [ ] Presence everywhere: online dots in sidebar members, cursors/avatars on board cards being viewed
 - [ ] Activity log per project (who changed what), filterable
-- [ ] Webhooks + public REST API tokens (personal access tokens) for integrations/agents
+- [~] Webhooks + public REST API tokens (personal access tokens) for integrations/agents — personal MCP tokens + MCP server for agents (Claude Code) done (`server/src/mcp/`, docs/MCP.md); webhooks and a token-authenticated REST API todo
 - [ ] GitHub integration (link PRs/commits by task key `WR-12`)
 
 ## 4. Accounts, workspaces & admin (L)

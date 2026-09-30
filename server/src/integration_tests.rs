@@ -999,3 +999,6 @@ mod cycles_tests;
 mod transfer_tests;
 #[path = "search/integration_tests.rs"]
 mod search_tests;
+
+// Personal MCP tokens + the MCP endpoint (mcp/).
+mod mcp_tests;
