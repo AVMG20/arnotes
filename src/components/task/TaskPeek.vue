@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
-import { ArrowRightLeft, ChevronLeft, ChevronRight, Copy, LayoutTemplate, Link2, Lock, MoreHorizontal, Sparkles, Trash2, X } from '@lucide/vue'
+import { ArrowRightLeft, ChevronLeft, ChevronRight, Copy, LayoutTemplate, Link2, Lock, MoreHorizontal, Trash2, X } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
@@ -13,8 +13,7 @@ import RichEditor from '@/components/editor/RichEditor.vue'
 import TaskSubtasks from '@/components/task/TaskSubtasks.vue'
 import TaskRelations from '@/components/task/TaskRelations.vue'
 import { ListChecks } from '@lucide/vue'
-import { checklistProgress, plainText } from '@/lib/meta'
-import { aiConfig, type AiRequest } from '@/lib/editor/ai'
+import { checklistProgress } from '@/lib/meta'
 import { blockedTaskIds } from '@/stores/states'
 import TaskAttachments from '@/components/task/TaskAttachments.vue'
 import TaskActivity from '@/components/task/TaskActivity.vue'
@@ -27,7 +26,7 @@ import { isNarrow } from '@/lib/viewport'
 import { useResizableWidth } from '@/lib/resizable'
 import type { Member } from '@/lib/types'
 import {
-  canEditTask, data, deleteTask, editableProjects, isEmployee, label, member, memberHasAccess, peekTaskId, project, subtasksOf, taskById, taskUrl, updateTask,
+  canEditTask, data, deleteTask, editableProjects, member, memberHasAccess, peekTaskId, project, taskById, taskUrl, updateTask,
   viewTasks,
 } from '@/stores/workspace'
 import { duplicateTask, requestMove, requestSaveTemplate } from '@/stores/transfer'
@@ -154,32 +153,6 @@ function saveDescription(id: number) {
 }
 function onDescFocus() { descLocal.value = descShown.value; descFocused.value = true }
 function onDescBlur() { descFocused.value = false; if (task.value) saveDescription(task.value.id) }
-
-// ---------- AI for the description (employees only; clients never see it) ----------
-const descEditor = ref<InstanceType<typeof RichEditor> | null>(null)
-const descEmpty = computed(() => {
-  const v = descShown.value
-  return !v || (!plainText(v) && !/"type":"(image|fileAttachment|mention|horizontalRule|table)"/.test(v))
-})
-const canDraft = computed(() => canEdit.value && isEmployee.value && !!aiConfig.value?.enabled && !!task.value?.title.trim())
-/** "Draft description from title": the title is the material, the task's surroundings are context. */
-function draftRequest(): AiRequest | null {
-  const t = task.value
-  if (!t?.title.trim()) return null
-  const lines = [`Project: ${taskProject.value?.name ?? ''}`]
-  if (parentTask.value) lines.push(`Parent task: ${parentTask.value.title}`)
-  const labels = t.label_ids.map(id => label(id)?.name).filter(Boolean)
-  if (labels.length) lines.push(`Labels: ${labels.join(', ')}`)
-  if (t.due_date) lines.push(`Due: ${t.due_date}`)
-  const subs = subtasksOf(t.id).map(s => `- ${s.title}`)
-  if (subs.length) lines.push(`Subtasks already planned:\n${subs.slice(0, 20).join('\n')}`)
-  return { action: 'draft-description', text: t.title.trim(), context: lines.join('\n') }
-}
-const aiDraft = { label: 'Draft from title', request: draftRequest }
-function draftDescription() {
-  const request = draftRequest()
-  if (request) descEditor.value?.runAi(request, { at: 'start' })
-}
 
 // ---------- collaboration: who else is here / editing ----------
 const viewers = computed(() => (task.value ? viewersOf(task.value.id).map(id => member(id)).filter((m): m is Member => !!m) : []))
@@ -315,14 +288,9 @@ onUnmounted(() => { if (task.value) saveDescription(task.value.id); clearTimeout
               </div>
             </div>
 
-            <RichEditor :key="task.id" ref="descEditor" preset="simple" :model-value="descShown" placeholder="Add description, or type / for blocks…" label="Description"
-              :editable="canEdit" :mentionables="mentionables" :upload="upload" ai :ai-draft="aiDraft"
+            <RichEditor :key="task.id" preset="simple" :model-value="descShown" placeholder="Add description, or type / for blocks…" label="Description"
+              :editable="canEdit" :mentionables="mentionables" :upload="upload" ai
               @update:model-value="onDescInput" @focus="onDescFocus" @blur="onDescBlur" />
-            <button v-if="canDraft && descEmpty && !descFocused && !descEditor?.aiBusy" type="button"
-              class="mt-1 inline-flex h-6 items-center gap-1.5 rounded-md px-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
-              title="Write a first description from the task title (you review it before it's added)" @click="draftDescription">
-              <Sparkles class="size-3.5 text-primary" /> Draft description with AI
-            </button>
 
             <TaskAttachments :task="task" class="mt-5" />
 

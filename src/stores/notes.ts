@@ -4,9 +4,8 @@ import { ApiError, del, get, patch, post } from '@/lib/api'
 import { runSearch, segmentsToMarked } from '@/lib/search'
 import { projectTag } from '@/lib/tags'
 import type { Note, NotePatch, NoteSearchHit, NoteSummary, NoteUpload, NoteVisibility } from '@/lib/types'
-import { connected, data, me, navigate, offerUndo, role, route } from '@/stores/workspace'
+import { connected, data, me, navigate, offerUndo, route } from '@/stores/workspace'
 import { onServerEvent } from '@/stores/realtime'
-import { aiConfig, loadAiConfig } from '@/lib/editor/ai'
 
 /*
  * Notes (knowledge base) — backend: server/src/notes.rs, contract: docs/NOTES_SPEC.md §2.
@@ -197,15 +196,6 @@ export async function uploadNoteFile(noteId: number, file: File): Promise<NoteUp
     }
     return await response.json() as NoteUpload
   } catch (e) { fail(e); return null }
-}
-
-// ---------- AI (server/src/ai.rs) ----------
-// Config is shared with the editor (lib/editor/ai.ts loads `/api/ai/config` once).
-export { aiConfig, loadAiConfig }
-/** AI affordances: server has a key and I'm not a Client. */
-export const aiAvailable = computed(() => !!aiConfig.value?.enabled && role.value !== 'Client')
-export function aiJson<T>(action: 'suggest-tags' | 'extract-tasks' | 'title', context: string) {
-  return post<T>('/ai/json', { action, context })
 }
 
 // ---------- realtime ----------

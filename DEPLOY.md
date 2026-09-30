@@ -61,10 +61,16 @@ pre-wires the domain/origin and production defaults.
      `client_max_body_size`), raise it to at least this value + 1 MB.
    - `FOLIO_UPLOAD_DIR` — where attachment files are stored. Defaults to
      `uploads/` next to the database, i.e. `/data/uploads` on the same volume.
-   - AI writing assistant (optional, off by default): any OpenAI-compatible
-     chat-completions API. Only workspace Admins/Members can use it; prompts and
-     the key are never logged. Each member gets 30 requests/minute.
-     - `FOLIO_AI_API_KEY` — API key; unset/empty = AI disabled (the UI hides it).
+   - AI writing assistant (optional, off by default; "Improve" on selected text in
+     notes, task descriptions and comments). Workspace Admins normally add their own
+     **OpenRouter key and model under Workspace settings → AI** — no server config
+     needed (the server must be able to reach `https://openrouter.ai`; the key is
+     stored in the database, so it is also in backups). The env vars below are the
+     server-wide **fallback** for workspaces without their own key: any
+     OpenAI-compatible chat-completions API. Only workspace Admins/Members can use
+     AI; prompts and keys are never logged. Each member gets 30 requests/minute.
+     - `FOLIO_AI_API_KEY` — API key; unset/empty = no fallback (AI stays off for
+       workspaces without their own key; the UI hides it).
      - `FOLIO_AI_BASE_URL` — default `https://openrouter.ai/api/v1` (e.g.
        `https://api.openai.com/v1`, or a local Ollama/LM Studio `/v1` endpoint).
      - `FOLIO_AI_MODEL` — default `openai/gpt-4o-mini` (OpenRouter naming; use e.g.

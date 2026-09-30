@@ -1,5 +1,5 @@
 // ProseMirror-level behaviour shared by the editor presets: #tag decorations and autocomplete matching,
-// block moves, upload placeholders, the AI preview slot and smart Markdown paste. No Vue in here.
+// block moves, upload placeholders and smart Markdown paste. No Vue in here.
 import { Extension, type Editor } from '@tiptap/core'
 import { Fragment, Slice, type Node as PMNode, type ResolvedPos, type Schema } from '@tiptap/pm/model'
 import { NodeSelection, Plugin, PluginKey, type EditorState } from '@tiptap/pm/state'
@@ -62,7 +62,7 @@ export function findTagMatch({ $position }: Trigger): SuggestionMatch {
   return { range: { from, to: $position.pos }, query: hit.query, text: `#${hit.query}` }
 }
 
-// ---------- selection kept visible while focus is in a toolbar field (link URL, AI prompt) ----------
+// ---------- selection kept visible while focus is in a toolbar field (link URL, comment) ----------
 export const BlurredSelection = Extension.create({
   name: 'blurredSelection',
   addProseMirrorPlugins() {
@@ -200,18 +200,10 @@ export function topLevelBlockAt(view: EditorView, x: number, y: number): number 
   return after ? $pos.pos : null
 }
 
-// ---------- widgets: upload placeholders + AI preview slot ----------
+// ---------- widgets: upload placeholders ----------
 export interface UploadPlaceholder { id: string; pos: number; label: string }
-export interface AiSlot {
-  /** Range being rewritten (highlighted); from === to for generation. */
-  from: number
-  to: number
-  /** Where the preview region sits (between blocks). */
-  anchor: number
-  el: HTMLElement
-}
-interface WidgetState { uploads: UploadPlaceholder[]; ai: AiSlot | null }
-type WidgetMeta = { addUpload?: UploadPlaceholder; removeUpload?: string; ai?: AiSlot | null }
+interface WidgetState { uploads: UploadPlaceholder[] }
+type WidgetMeta = { addUpload?: UploadPlaceholder; removeUpload?: string }
 
 export const widgetsKey = new PluginKey<WidgetState>('richWidgets')
 
@@ -225,8 +217,8 @@ function uploadWidget(label: string) {
   }
 }
 
-/** Upload placeholders and the AI preview slot; both follow edits made while they are pending. */
-export function createWidgetsExtension(onAiKey: (key: 'Escape' | 'Mod-Enter') => boolean) {
+/** Upload placeholders; they follow edits made while the upload is pending. */
+export function createWidgetsExtension() {
   return Extension.create({
     name: 'richWidgets',
     priority: 1000,
@@ -234,39 +226,21 @@ export function createWidgetsExtension(onAiKey: (key: 'Escape' | 'Mod-Enter') =>
       return [new Plugin<WidgetState>({
         key: widgetsKey,
         state: {
-          init: () => ({ uploads: [], ai: null }),
+          init: () => ({ uploads: [] }),
           apply(tr, value) {
-            let { uploads, ai } = value
-            if (tr.docChanged) {
-              uploads = uploads.map(u => ({ ...u, pos: tr.mapping.map(u.pos) }))
-              if (ai) ai = { ...ai, from: tr.mapping.map(ai.from, 1), to: tr.mapping.map(ai.to, -1), anchor: tr.mapping.map(ai.anchor, 1) }
-              if (ai && ai.to < ai.from) ai = { ...ai, to: ai.from }
-            }
+            let { uploads } = value
+            if (tr.docChanged) uploads = uploads.map(u => ({ ...u, pos: tr.mapping.map(u.pos) }))
             const meta = tr.getMeta(widgetsKey) as WidgetMeta | undefined
             if (meta?.addUpload) uploads = [...uploads, meta.addUpload]
             if (meta?.removeUpload) uploads = uploads.filter(u => u.id !== meta.removeUpload)
-            if (meta && 'ai' in meta) ai = meta.ai ?? null
-            return uploads === value.uploads && ai === value.ai ? value : { uploads, ai }
+            return uploads === value.uploads ? value : { uploads }
           },
         },
         props: {
           decorations(state) {
-            const { uploads, ai } = widgetsKey.getState(state)!
-            if (!uploads.length && !ai) return null
-            const decorations = uploads.map(u => Decoration.widget(u.pos, uploadWidget(u.label), { key: `upload-${u.id}`, side: 1 }))
-            if (ai) {
-              if (ai.to > ai.from) decorations.push(Decoration.inline(ai.from, ai.to, { class: 'ai-source' }))
-              decorations.push(Decoration.widget(ai.anchor, () => ai.el, {
-                key: 'ai-preview', side: 1, ignoreSelection: true, stopEvent: () => true,
-              }))
-            }
-            return DecorationSet.create(state.doc, decorations)
-          },
-          handleKeyDown(view, event) {
-            if (!widgetsKey.getState(view.state)?.ai) return false
-            if (event.key === 'Escape') return onAiKey('Escape')
-            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) return onAiKey('Mod-Enter')
-            return false
+            const { uploads } = widgetsKey.getState(state)!
+            if (!uploads.length) return null
+            return DecorationSet.create(state.doc, uploads.map(u => Decoration.widget(u.pos, uploadWidget(u.label), { key: `upload-${u.id}`, side: 1 })))
           },
         },
       })]
@@ -275,7 +249,6 @@ export function createWidgetsExtension(onAiKey: (key: 'Escape' | 'Mod-Enter') =>
 }
 
 export const setWidgets = (view: EditorView, meta: WidgetMeta) => view.dispatch(view.state.tr.setMeta(widgetsKey, meta).setMeta('addToHistory', false))
-export const aiSlotOf = (state: EditorState) => widgetsKey.getState(state)?.ai ?? null
 export const uploadPos = (state: EditorState, id: string) => widgetsKey.getState(state)?.uploads.find(u => u.id === id)?.pos ?? null
 
 // ---------- inserting fitted content ----------

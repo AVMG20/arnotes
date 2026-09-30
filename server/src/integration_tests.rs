@@ -1005,3 +1005,6 @@ mod mcp_tests;
 
 // Inline note comments (note_comments.rs).
 mod note_comments_tests;
+
+// Workspace AI settings + per-workspace AI resolution (ai_settings.rs, ai.rs).
+mod ai_settings_tests;

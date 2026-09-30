@@ -230,6 +230,8 @@ function handle(m: ServerEvent) {
       return // notes list + open editor: stores/notes.ts, comments: stores/noteComments.ts (onServerEvent); never a workspace refetch
     case 'watchers_changed': case 'trash_changed': case 'view_changed': case 'template_changed':
       return // handled by onServerEvent subscribers (TaskWatchers, ProjectTrash, stores/views.ts, stores/transfer.ts)
+    case 'ai_config_changed':
+      return // lib/editor/ai.ts refetches /api/ai/config (onServerEvent)
     case 'task_update': case 'private_description_changed':
       bumpActivity(m)
       return

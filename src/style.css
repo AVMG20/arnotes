@@ -195,7 +195,9 @@
 .rich-toolbar { display: flex; align-items: center; gap: 1px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .rich-toolbar::-webkit-scrollbar { display: none; }
 .rich-toolbar--simple .tb-btn { width: 26px; height: 26px; }
-.rich-document .rich-toolbar--simple { margin-top: 6px; padding-top: 4px; border-top: 1px solid var(--border); }
+/* Task description: toolbar on top (hairline below), quiet until the editor is focused or hovered. */
+.rich-document .rich-toolbar--simple { margin-bottom: 6px; padding-bottom: 4px; border-bottom: 1px solid var(--border); opacity: .55; transition: opacity .15s; }
+.rich-document.is-focused .rich-toolbar--simple, .rich-document:hover .rich-toolbar--simple { opacity: 1; }
 .rich-compact .rich-toolbar--simple { padding: 1px 4px 2px; border-top: 1px solid var(--border); }
 .rich-toolbar--full { position: sticky; top: 0; z-index: 20; padding: 6px 8px; background: var(--background); border-bottom: 1px solid var(--border); }
 .rich-full .rich-editor .ProseMirror { min-height: 240px; padding: 16px 0 96px; }
@@ -210,23 +212,32 @@
 @keyframes rich-fade { from { opacity: 0; } }
 
 .rich-editor .blurred-selection { background: color-mix(in srgb, var(--primary) 25%, transparent); }
-/* AI: source being rewritten + pending preview region */
-.rich-editor .ai-source { background: color-mix(in oklab, var(--primary) 14%, transparent); border-radius: 2px; }
-.rich-editor .ai-slot { margin: 6px 0 10px; user-select: text; }
-.ai-preview { border: 1px solid color-mix(in oklab, var(--primary) 45%, var(--border)); border-radius: 10px; background: color-mix(in oklab, var(--primary) 4%, var(--background)); box-shadow: 0 0 0 3px color-mix(in oklab, var(--primary) 10%, transparent); font-size: 13px; overflow: hidden; }
-.ai-preview__head { display: flex; align-items: center; gap: 6px; padding: 6px 10px; font-size: 12px; color: var(--muted-foreground); border-bottom: 1px dashed color-mix(in oklab, var(--primary) 30%, var(--border)); }
-.rich-editor .ai-preview .ai-preview__body { min-height: 0; padding: 8px 12px; max-height: 420px; overflow-y: auto; }
-.ai-preview.is-streaming .ai-preview__body > :last-child::after { content: ""; display: inline-block; width: 6px; height: 1em; margin-left: 2px; vertical-align: -2px; background: var(--primary); animation: rich-blink 1s steps(2) infinite; }
-@keyframes rich-blink { 50% { opacity: 0; } }
-.ai-preview__skeleton { display: grid; gap: 6px; padding: 10px 12px; }
-.ai-preview__skeleton i { height: 8px; border-radius: 4px; background: color-mix(in oklab, var(--primary) 18%, var(--muted)); animation: rich-pulse 1.2s ease-in-out infinite; }
-.ai-preview__skeleton i:nth-child(2) { width: 85%; } .ai-preview__skeleton i:nth-child(3) { width: 60%; }
-.ai-preview__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 8px; border-top: 1px solid var(--border); background: var(--background); }
-.ai-btn { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border-radius: 6px; font-size: 12px; font-weight: 500; color: var(--muted-foreground); }
-.ai-btn:hover { background: var(--accent); color: var(--foreground); }
-.ai-btn--primary { background: var(--primary); color: var(--primary-foreground); }
-.ai-btn--primary:hover { background: color-mix(in oklab, var(--primary) 88%, black); color: var(--primary-foreground); }
-@media (prefers-reduced-motion: reduce) { .upload-pending, .ai-preview__skeleton i, .ai-preview.is-streaming .ai-preview__body > :last-child::after, .block-handle { animation: none; } }
+/* AI "Improve" (lib/editor/aiRewrite.ts): the region being rewritten shimmers, freshly streamed text
+   fades in (both keep their phase across re-renders through negative delays), a pill marks the end. */
+.rich-editor .ProseMirror.is-ai-writing { caret-color: transparent; }
+.rich-editor .ai-pending {
+  background-image: linear-gradient(100deg, var(--foreground) 0%, var(--foreground) 38%, var(--primary) 50%, var(--foreground) 62%, var(--foreground) 100%);
+  background-size: 260% 100%; -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+  animation: ai-shimmer 2.2s ease-in-out infinite; animation-delay: var(--ai-t, 0ms);
+}
+.rich-editor .ai-fresh { animation: ai-fade-in .7s ease-out both; animation-delay: var(--ai-f, 0ms); }
+.rich-editor .ai-pending.ai-fresh { animation: ai-fade-in .7s ease-out both, ai-shimmer 2.2s ease-in-out infinite; animation-delay: var(--ai-f, 0ms), var(--ai-t, 0ms); }
+@keyframes ai-shimmer { 0% { background-position: 100% 0; opacity: .7; } 50% { opacity: 1; } 100% { background-position: 0 0; opacity: .7; } }
+@keyframes ai-fade-in { from { filter: opacity(0) blur(3px); } to { filter: opacity(1) blur(0); } }
+.rich-editor .ai-writing {
+  display: inline-flex; align-items: center; gap: 3px; height: 18px; margin-left: 6px; padding: 0 7px; vertical-align: 1px;
+  border: 1px solid color-mix(in oklab, var(--primary) 28%, transparent); border-radius: 999px; background: color-mix(in oklab, var(--primary) 10%, transparent);
+  color: var(--primary); -webkit-text-fill-color: currentColor; font-size: 11px; font-weight: 500; line-height: 1; user-select: none; white-space: nowrap;
+  animation: ai-breathe 1.8s ease-in-out infinite;
+}
+.rich-editor .ai-writing i { width: 3px; height: 3px; border-radius: 999px; background: currentColor; animation: ai-dot 1s ease-in-out infinite; animation-delay: calc(var(--ai-dot, 0) * 140ms); }
+.rich-editor .ai-writing span { margin-right: 2px; }
+@keyframes ai-breathe { 50% { opacity: .65; } }
+@keyframes ai-dot { 0%, 60%, 100% { opacity: .35; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-2px); } }
+@media (prefers-reduced-motion: reduce) {
+  .upload-pending, .block-handle, .rich-editor .ai-writing, .rich-editor .ai-writing i { animation: none; }
+  .rich-editor .ai-pending, .rich-editor .ai-pending.ai-fresh, .rich-editor .ai-fresh { animation: none; opacity: .75; }
+}
 
 /* Drag & drop affordances shared by board / list / calendar. */
 .drop-target { outline: 2px dashed color-mix(in srgb, var(--primary) 60%, transparent); outline-offset: -2px; background: color-mix(in srgb, var(--primary) 6%, transparent); }

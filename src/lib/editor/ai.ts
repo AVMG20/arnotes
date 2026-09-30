@@ -1,37 +1,12 @@
-// AI client for the editor (backend contract: docs/NOTES_SPEC.md §2 → AI).
-//   GET  /api/ai/config → {enabled, model}           (fetched once per page load, cached)
-//   POST /api/ai/stream {action, text?, context?, instruction?, language?} → text/plain stream of Markdown
-import { ref } from 'vue'
+// AI client for the editor (backend: server/src/ai.rs, docs/API.md → AI).
+//   GET  /api/ai/config → {enabled, model}   per workspace (workspace OpenRouter key → server env → off);
+//                                             fetched once, refetched on workspace switch / settings change
+//   POST /api/ai/stream {action: 'improve', text} → text/plain stream of Markdown
+import { ref, watch } from 'vue'
+import { onServerEvent } from '@/stores/realtime'
+import { data } from '@/stores/workspace'
 
-export type AiAction =
-  | 'improve' | 'fix-spelling' | 'shorter' | 'longer' | 'simplify' | 'professional' | 'casual'
-  | 'translate' | 'summarize' | 'continue' | 'outline' | 'brainstorm' | 'to-checklist' | 'explain'
-  | 'custom' | 'ask' | 'draft-description'
-
-export interface AiRequest { action: AiAction; text?: string; context?: string; instruction?: string; language?: string }
-
-/** Selection actions that rewrite the text (the preview offers "Replace"). */
-export const REWRITE_ACTIONS: { id: AiAction; label: string; hint?: string }[] = [
-  { id: 'improve', label: 'Improve writing' },
-  { id: 'fix-spelling', label: 'Fix spelling & grammar' },
-  { id: 'shorter', label: 'Make shorter' },
-  { id: 'longer', label: 'Make longer' },
-  { id: 'simplify', label: 'Simplify language' },
-  { id: 'professional', label: 'More professional' },
-  { id: 'casual', label: 'More casual' },
-  { id: 'to-checklist', label: 'Turn into checklist' },
-]
-export const SIMPLE_ACTIONS: AiAction[] = ['improve', 'fix-spelling', 'shorter', 'to-checklist']
-/** Actions that rewrite existing text (the selection, or the whole document from `runAi`). */
-export const REWRITES = new Set<AiAction>(['improve', 'fix-spelling', 'shorter', 'longer', 'simplify', 'professional', 'casual', 'translate', 'to-checklist', 'custom'])
-export const TRANSLATE_LANGUAGES = ['English', 'Dutch', 'German', 'French', 'Spanish', 'Italian', 'Portuguese', 'Polish', 'Swedish', 'Turkish', 'Japanese', 'Chinese (Simplified)']
-
-export const ACTION_LABELS: Record<AiAction, string> = {
-  improve: 'Improve writing', 'fix-spelling': 'Fix spelling & grammar', shorter: 'Make shorter', longer: 'Make longer',
-  simplify: 'Simplify', professional: 'More professional', casual: 'More casual', translate: 'Translate',
-  summarize: 'Summary', continue: 'Continue writing', outline: 'Outline', brainstorm: 'Ideas', 'to-checklist': 'Checklist',
-  explain: 'Explanation', custom: 'Custom', ask: 'Answer', 'draft-description': 'Draft description',
-}
+export interface AiRequest { action: 'improve'; text: string }
 
 // ---------- config ----------
 export const aiConfig = ref<{ enabled: boolean; model: string | null } | null>(null)
@@ -47,6 +22,15 @@ export function loadAiConfig(): Promise<void> {
     .catch(() => { aiConfig.value = { enabled: false, model: null } })
   return configRequest
 }
+
+/** Refetches the config (workspace switched, AI settings saved) — only if it was loaded before. */
+export function reloadAiConfig() {
+  if (!configRequest) return
+  configRequest = null
+  void loadAiConfig()
+}
+watch(() => data.value.group.id, (id, old) => { if (id !== old) reloadAiConfig() })
+onServerEvent(m => { if (m.type === 'ai_config_changed') reloadAiConfig() })
 
 // ---------- streaming ----------
 export class AiError extends Error {
@@ -68,7 +52,7 @@ export async function streamAi(body: AiRequest, onText: (text: string) => void, 
   if (!response.ok) {
     const error = await response.json().catch(() => null) as { error?: string } | null
     const fallback = response.status === 429 ? 'Too many AI requests — wait a moment and retry.'
-      : response.status === 503 ? 'AI is not configured on this server.'
+      : response.status === 503 ? 'AI is not configured for this workspace.'
         : response.status === 403 ? 'AI is not available for your account.'
           : `AI request failed (${response.status})`
     throw new AiError(error?.error || fallback, response.status)
@@ -89,12 +73,12 @@ export async function streamAi(body: AiRequest, onText: (text: string) => void, 
     reader.releaseLock()
   }
   if (!text.trim()) throw new AiError('The model returned an empty response.')
-  onText(text)
   return text
 }
 
-/** Caps text sent as context (the server caps too); keeps the part nearest the caret/selection. */
-export function capContext(text: string, max = 20_000, keep: 'start' | 'end' = 'start') {
-  if (text.length <= max) return text
-  return keep === 'start' ? `${text.slice(0, max)}\n…` : `…\n${text.slice(-max)}`
+/** Drops a code fence the model wrapped around its whole reply (unless the input was code). */
+export function normalizeAiOutput(text: string, input: string) {
+  const trimmed = text.trim()
+  const fenced = /^```[\w-]*\n([\s\S]*?)\n?```$/.exec(trimmed)
+  return fenced && !input.trim().startsWith('```') ? fenced[1].trim() : trimmed
 }

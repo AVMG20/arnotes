@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// Selection bubble. Faces: formatting (marks, highlight, link, AI, comment), link editing,
-// caret-in-link actions, the AI menu (actions + free-form instruction) and the comment composer.
+// Selection bubble. Faces: formatting (marks, highlight, link, "Improve" with AI, comment), link
+// editing, caret-in-link actions and the comment composer.
 // With `comment` it also shows on read-only documents, offering only "Comment". Everything stays inside the bubble
 // element so focus never leaves it (a portaled menu would make the bubble hide under it).
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
@@ -10,23 +10,22 @@ import { NodeSelection, type EditorState } from '@tiptap/pm/state'
 import { CellSelection } from '@tiptap/pm/tables'
 import type { EditorView } from '@tiptap/pm/view'
 import {
-  ArrowLeft, Bold, ChevronDown, Code, Copy, ExternalLink, Heading1, Heading2, Heading3, Italic, Languages, Lightbulb, Link2, List,
-  ListChecks, ListOrdered, MessageSquarePlus, Pencil, Pilcrow, Quote, Sparkles, Strikethrough, Underline, Unlink, WandSparkles,
+  Bold, ChevronDown, Code, Copy, ExternalLink, Heading1, Heading2, Heading3, Italic, Link2, List,
+  ListChecks, ListOrdered, MessageSquarePlus, Pencil, Pilcrow, Quote, Sparkles, Strikethrough, Underline, Unlink,
 } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { REWRITE_ACTIONS, SIMPLE_ACTIONS, TRANSLATE_LANGUAGES, type AiAction, type AiRequest } from '@/lib/editor/ai'
 import type { Preset } from '@/lib/editor/schema'
 import HighlightPicker from './HighlightPicker.vue'
 import CommentForm from './CommentForm.vue'
 import LinkForm from './LinkForm.vue'
 
 const props = withDefaults(defineProps<{ editor: Editor; preset: Preset; ai: boolean; suppressed: boolean; comment?: boolean }>(), { comment: false })
-const emit = defineEmits<{ ai: [request: Omit<AiRequest, 'text' | 'context'>]; comment: [draft: { body: string; from: number; to: number }] }>()
+const emit = defineEmits<{ improve: []; comment: [draft: { body: string; from: number; to: number }] }>()
 
 const PLUGIN_KEY = 'richBubble'
 const commentKeys = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘⌥M' : 'Ctrl+Alt+M'
-type Face = 'format' | 'link' | 'ai' | 'translate' | 'comment'
+type Face = 'format' | 'link' | 'comment'
 const face = ref<Face>('format')
 const full = computed(() => props.preset === 'full')
 const signal = (meta: 'show' | 'hide' | 'updatePosition') => {
@@ -169,64 +168,9 @@ const turnInto = computed(() => {
 const currentBlock = computed(() => turnInto.value.filter(t => t.active).pop()?.label ?? 'Text')
 
 // ---------- AI ----------
-const aiInput = ref<HTMLInputElement>()
-const aiList = ref<HTMLElement>()
-const instruction = ref('')
-const aiIndex = ref(0)
-interface AiItem { id: string; label: string; icon: typeof Sparkles; run: () => void }
-const aiItems = computed<AiItem[]>(() => {
-  if (face.value === 'translate') {
-    const q = instruction.value.trim().toLowerCase()
-    const langs = TRANSLATE_LANGUAGES.filter(l => !q || l.toLowerCase().includes(q))
-    const typed = instruction.value.trim()
-    return [
-      ...langs.map(l => ({ id: l, label: l, icon: Languages, run: () => runAi({ action: 'translate', instruction: l, language: l }) })),
-      ...(typed && !langs.some(l => l.toLowerCase() === q) ? [{ id: 'typed', label: `Translate to “${typed}”`, icon: Languages, run: () => runAi({ action: 'translate', instruction: typed, language: typed }) }] : []),
-    ]
-  }
-  const actions = full.value ? REWRITE_ACTIONS : REWRITE_ACTIONS.filter(a => SIMPLE_ACTIONS.includes(a.id))
-  const items: AiItem[] = actions.map(a => ({ id: a.id, label: a.label, icon: WandSparkles, run: () => runAi({ action: a.id as AiAction }) }))
-  if (full.value) {
-    items.push(
-      { id: 'translate', label: 'Translate…', icon: Languages, run: () => { instruction.value = ''; aiIndex.value = 0; face.value = 'translate'; nextTick(() => aiInput.value?.focus()) } },
-      { id: 'explain', label: 'Explain this', icon: Lightbulb, run: () => runAi({ action: 'explain' }) },
-    )
-  }
-  const q = instruction.value.trim().toLowerCase()
-  return q ? items.filter(i => i.label.toLowerCase().includes(q)) : items
-})
-function openAi() {
-  instruction.value = ''
-  aiIndex.value = 0
-  setFace('ai')
-  nextTick(() => (full.value ? aiInput.value : aiList.value)?.focus())
-}
-function runAi(request: Omit<AiRequest, 'text' | 'context'>) {
-  face.value = 'format'
-  emit('ai', request)
-}
-function onAiKey(e: KeyboardEvent) {
-  const items = aiItems.value
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-    e.preventDefault()
-    if (items.length) aiIndex.value = (aiIndex.value + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
-  } else if (e.key === 'Enter') {
-    e.preventDefault()
-    const typed = instruction.value.trim()
-    if (face.value === 'ai' && typed && !items.length) runAi({ action: 'custom', instruction: typed })
-    else items[Math.min(aiIndex.value, items.length - 1)]?.run()
-  } else if (e.key === 'Escape') {
-    e.preventDefault()
-    e.stopPropagation()
-    if (face.value === 'translate') { face.value = 'ai'; instruction.value = '' } else backToText()
-  }
-}
-function onAiBlur(e: FocusEvent) {
-  const next = e.relatedTarget as Node | null
-  const bubble = (e.currentTarget as HTMLElement).closest('[data-rich-bubble]')
-  if (next && bubble?.contains(next)) return
-  face.value = 'format'
-  if (next !== props.editor.view.dom) signal('hide')
+function improve() {
+  signal('hide')
+  emit('improve')
 }
 function onLinkCancel() { backToText() }
 </script>
@@ -247,28 +191,6 @@ function onLinkCancel() { backToText() }
         <button type="button" class="tb-btn w-auto! gap-1.5 px-2 text-xs font-medium" :title="`Comment (${commentKeys})`" aria-label="Comment" @click="openComment()">
           <MessageSquarePlus class="size-3.5" /> Comment
         </button>
-      </div>
-
-      <!-- AI menu -->
-      <div v-else-if="face === 'ai' || face === 'translate'" class="w-72" @focusout="onAiBlur">
-        <div v-if="full" class="flex items-center gap-1.5 border-b px-2 pb-1">
-          <button v-if="face === 'translate'" type="button" class="tb-btn" aria-label="Back" @click="face = 'ai'; instruction = ''"><ArrowLeft class="size-3.5" /></button>
-          <Sparkles v-else class="size-3.5 shrink-0 text-primary" />
-          <input ref="aiInput" v-model="instruction" class="h-7 min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint"
-            :placeholder="face === 'translate' ? 'Language…' : 'Ask AI to edit or explain…'" aria-label="AI instruction"
-            @input="aiIndex = 0" @keydown="onAiKey" />
-        </div>
-        <div ref="aiList" class="max-h-64 overflow-y-auto pt-1 outline-none" role="listbox" tabindex="-1" aria-label="AI actions" @keydown="onAiKey">
-          <button v-for="(item, i) in aiItems" :key="item.id" type="button" role="option" :aria-selected="i === aiIndex"
-            class="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-xs" :class="i === aiIndex ? 'bg-accent text-foreground' : 'text-muted-foreground'"
-            @mouseenter="aiIndex = i" @click="item.run()">
-            <component :is="item.icon" class="size-3.5 shrink-0" /> <span class="truncate">{{ item.label }}</span>
-          </button>
-          <button v-if="face === 'ai' && instruction.trim()" type="button" class="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-xs"
-            :class="!aiItems.length ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent'" @click="runAi({ action: 'custom', instruction: instruction.trim() })">
-            <Sparkles class="size-3.5 shrink-0 text-primary" /> <span class="truncate">“{{ instruction.trim() }}”</span>
-          </button>
-        </div>
       </div>
 
       <!-- Caret resting in a link -->
@@ -300,8 +222,9 @@ function onLinkCancel() { backToText() }
         <button type="button" class="tb-btn" :class="{ 'is-active': editor.isActive('link') }" title="Link (Mod+Shift+K)" aria-label="Link" @click="editLink()"><Link2 class="size-3.5" /></button>
         <template v-if="ai">
           <span class="mx-0.5 h-4 w-px bg-border" />
-          <button type="button" class="tb-btn w-auto! gap-1 px-1.5 text-xs font-medium text-primary!" title="AI" aria-label="AI actions" @click="openAi">
-            <Sparkles class="size-3.5" /> AI
+          <button type="button" class="tb-btn w-auto! gap-1 px-1.5 text-xs font-medium text-primary!" title="Improve the selected text with AI (Esc cancels, undo restores)"
+            aria-label="Improve with AI" @click="improve">
+            <Sparkles class="size-3.5" /> Improve
           </button>
         </template>
         <template v-if="comment">

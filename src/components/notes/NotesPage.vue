@@ -8,7 +8,7 @@ import { appendTagToContent, expandTagToken, matchesTagRequirements, matchesText
 import type { NoteSearchHit, NoteSummary, NoteVisibility } from '@/lib/types'
 import { isEmployee, navigate, peekTaskId, route } from '@/stores/workspace'
 import {
-  compareNotes, ensureNotes, knownTags, loadAiConfig, newNote, notes, notesLoaded, notesLoading, notesQuery, notesScope,
+  compareNotes, ensureNotes, knownTags, newNote, notes, notesLoaded, notesLoading, notesQuery, notesScope,
   searchNotes, trash,
 } from '@/stores/notes'
 
@@ -26,7 +26,6 @@ const listRef = ref<InstanceType<typeof NotesList> | null>(null)
 
 onMounted(() => {
   void ensureNotes()
-  void loadAiConfig()
   window.addEventListener('keydown', onKey)
 })
 onBeforeUnmount(() => window.removeEventListener('keydown', onKey))

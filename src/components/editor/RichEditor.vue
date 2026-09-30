@@ -2,10 +2,14 @@
 /*
  * Shared rich text editor (contract: docs/NOTES_SPEC.md §3).
  *   preset  simple — task descriptions + comments: visible toolbar, bubble, mentions, checklists,
- *                    "/" blocks (document variant), inline images/files via `upload`, light AI.
+ *                    "/" blocks (document variant), inline images/files via `upload`.
  *           full   — notes: sticky toolbar, highlight, code highlighting, tables, block handle,
- *                    #tags, smart Markdown paste, AI (bubble + Ctrl/Cmd+J at the caret).
- *   variant document — borderless, reads like the page; compact — bordered composer, Mod+Enter submits.
+ *                    #tags, smart Markdown paste.
+ *   variant document — borderless, reads like the page, toolbar on top while editable;
+ *           compact  — bordered composer, toolbar at the bottom, Mod+Enter submits.
+ * AI (`ai` prop; hidden when the workspace has no AI, for Clients and when read-only): the selection
+ * bubble's "Improve" rewrites the selection in place, streaming (useEditorAi.ts); one undo step,
+ * Esc cancels. Nothing else.
  * Comments (full preset, `comment` prop): "Comment" in the selection bubble (also on read-only
  * documents) / Mod+Alt+M wraps the selection in a `commentAnchor` mark (only when editable) and
  * hands `{anchor, quote, body}` to `comment`; `commentState` + `activeComment` drive the highlight.
@@ -19,12 +23,13 @@ import { PluginKey, TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import Suggestion, { type SuggestionKeyDownProps, type SuggestionProps } from '@tiptap/suggestion'
 import {
-  FileUp, Heading1, Heading2, Heading3, ImagePlus, List, ListChecks, ListOrdered, Minus, Pilcrow, Quote, Sparkles, SquareCode, Table,
+  FileUp, Heading1, Heading2, Heading3, ImagePlus, List, ListChecks, ListOrdered, Minus, Pilcrow, Quote, SquareCode, Table,
 } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import type { Member } from '@/lib/types'
 import { namePastedFile } from '@/lib/attachments'
-import { REWRITES, aiConfig, loadAiConfig, type AiAction, type AiRequest } from '@/lib/editor/ai'
+import { aiConfig, loadAiConfig } from '@/lib/editor/ai'
+import { aiPendingPlugin } from '@/lib/editor/aiRewrite'
 import { commentPlugin, commentPluginKey, newAnchorId, quoteOf, removeAnchor, selectAnchor, COMMENT_ANCHOR, type CommentState } from '@/lib/editor/comments'
 import { toEditorDoc } from '@/lib/editor/content'
 import { languagesLoaded, loadLanguages } from '@/lib/editor/highlight'
@@ -35,8 +40,6 @@ import { createExtensions, schemaFor, type Preset } from '@/lib/editor/schema'
 import { extractTags, rankTags } from '@/lib/editor/tags'
 import { safeMediaSrc } from '@/lib/editor/urls'
 import { isEmployee, me } from '@/stores/workspace'
-import AiPreview from './AiPreview.vue'
-import AiPrompt from './AiPrompt.vue'
 import BlockHandle from './BlockHandle.vue'
 import CodeBlockView from './CodeBlockView.vue'
 import EditorBubbleMenu from './EditorBubbleMenu.vue'
@@ -60,9 +63,8 @@ const props = withDefaults(defineProps<{
   /** Optional hint per tag shown in the `#` popup (e.g. `project` for project-name tags). */
   tagHints?: Record<string, string>
   upload?: Uploader
+  /** "Improve" in the selection bubble (still hidden when the workspace has no AI, for Clients and when read-only). */
   ai?: boolean
-  /** Simple preset: an extra "draft" entry in the toolbar AI menu while the document is empty (e.g. task description from its title). */
-  aiDraft?: { label: string; request: () => AiRequest | null }
   /** Full preset: enables commenting on a selection; resolves false when the comment wasn't saved (the anchor is removed again). */
   comment?: (draft: CommentDraft) => Promise<boolean>
   /** Known comments by anchor id: open ones are highlighted, resolved ones and unknown anchors render plain. */
@@ -70,7 +72,7 @@ const props = withDefaults(defineProps<{
   activeComment?: string | null
 }>(), {
   preset: 'simple', variant: 'document', placeholder: '', editable: true, mentionables: () => [], tags: () => [], tagHints: () => ({}), upload: undefined,
-  ai: false, aiDraft: undefined, comment: undefined, commentState: () => ({}), activeComment: null,
+  ai: false, comment: undefined, commentState: () => ({}), activeComment: null,
 })
 const hasUpload = computed(() => typeof props.upload === 'function')
 const emit = defineEmits<{ 'update:modelValue': [value: string]; focus: []; blur: []; submit: []; 'activate-comment': [anchor: string] }>()
@@ -79,6 +81,7 @@ const full = props.preset === 'full'
 const compact = props.variant === 'compact' && !full
 const schema = schemaFor(props.preset)
 const serialize = (e: Editor) => (e.isEmpty ? '' : JSON.stringify(e.getJSON()))
+const documentToolbarOnTop = !full && !compact
 const root = ref<HTMLElement>()
 
 // ---------- suggestion popups (mentions, "/" blocks, #tags) ----------
@@ -140,7 +143,6 @@ const slashItems = computed<SuggestItem[]>(() => [
     { id: 'image', label: 'Image', icon: ImagePlus, group: 'Insert', run: (e, r) => { e.chain().focus().deleteRange(r).run(); pickFiles('image') } } as SuggestItem,
     { id: 'file', label: 'File', icon: FileUp, group: 'Insert', run: (e, r) => { e.chain().focus().deleteRange(r).run(); pickFiles('file') } } as SuggestItem,
   ] : []),
-  ...(caretAi.value ? [{ id: 'ai', label: 'Ask AI', icon: Sparkles, hint: '⌘J', group: 'AI', run: (e, r) => { e.chain().focus().deleteRange(r).run(); openAiPrompt() } } as SuggestItem] : []),
 ])
 const SlashCommands = Extension.create({
   name: 'slashCommands',
@@ -193,7 +195,6 @@ const Keys = Extension.create({
   addKeyboardShortcuts() {
     return {
       ...(compact ? { 'Mod-Enter': () => { emit('submit'); return true } } : {}),
-      'Mod-j': () => { if (!caretAi.value) return false; openAiPrompt(); return true },
       'Mod-Shift-k': () => bubble.value?.editLink() ?? false,
       'Mod-Alt-m': () => bubble.value?.openComment() ?? false,
     }
@@ -232,7 +233,8 @@ const editor = useEditor({
         render: renderer('mention'),
       },
     }),
-    createWidgetsExtension(key => ai.onKey(key)),
+    createWidgetsExtension(),
+    Extension.create({ name: 'aiPending', addProseMirrorPlugins: () => [aiPendingPlugin(() => ai.cancel())] }),
     BlockShortcuts,
     BlurredSelection,
     Keys,
@@ -245,7 +247,8 @@ const editor = useEditor({
     handlePaste: (view, event) => handleFilePaste(view, event),
     handleDrop: (view, event, _slice, moved) => handleFileDrop(view, event, moved),
   },
-  onUpdate: ({ editor }) => emit('update:modelValue', serialize(editor as Editor)),
+  // Intermediate AI states are never handed out (saved / sent as live drafts): only the final text.
+  onUpdate: ({ editor }) => { if (!ai.busy.value) emit('update:modelValue', serialize(editor as Editor)) },
 })
 
 watch(() => props.modelValue, value => {
@@ -397,66 +400,26 @@ function handleFileDrop(view: EditorView, event: DragEvent, moved: boolean) {
 
 // ---------- AI ----------
 const aiAvailable = computed(() => props.ai && props.editable && !!aiConfig.value?.enabled && isEmployee.value)
-const caretAi = computed(() => aiAvailable.value && full)
-/** Simple preset, document variant (task descriptions): a small AI menu in the toolbar. Composers stay plain. */
-const toolbarAi = computed(() => aiAvailable.value && !full && !compact)
-const ai = useEditorAi(editor, schema)
-const aiPrompt = ref<Record<string, string> | null>(null)
-function openAiPrompt() {
-  const e = editor.value
-  const host = root.value?.getBoundingClientRect()
-  if (!e || !host || ai.session.value?.status === 'streaming') return
-  const coords = e.view.coordsAtPos(e.state.selection.from)
-  const left = `${Math.max(0, Math.min(coords.left - host.left, host.width - 330))}px`
-  aiPrompt.value = window.innerHeight - coords.bottom > 280 ? { left, top: `${coords.bottom - host.top + 6}px` } : { left, bottom: `${host.bottom - coords.top + 6}px` }
+const ai = useEditorAi(editor)
+function improve() { if (aiAvailable.value) void ai.improve() }
+/** Esc cancels a running rewrite even when focus has left the editor. */
+function onAiEscape(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !ai.busy.value) return
+  const active = document.activeElement
+  if (active && active !== document.body && !root.value?.contains(active)) return
+  event.preventDefault()
+  event.stopPropagation()
+  ai.cancel()
 }
-function closeAiPrompt(refocus = true) {
-  aiPrompt.value = null
-  if (refocus) editor.value?.commands.focus()
-}
-function runPrompt(request: Parameters<typeof ai.runAtCaret>[0]) {
-  closeAiPrompt()
-  ai.runAtCaret(request)
-}
-function runBubbleAi(request: Parameters<typeof ai.runOnSelection>[0]) {
-  editor.value?.commands.focus()
-  ai.runOnSelection(request)
-}
-function accept(mode: 'replace' | 'insert') { ai.accept(mode) }
-
-/**
- * Runs an AI action from outside the bubble (page headers, the simple toolbar menu). Rewrites work on
- * the selection, or on the whole document when nothing is selected; everything else generates at the
- * caret, or at the top of the document with `at: 'start'`. False when AI is unavailable.
- */
-function runAi(request: AiRequest, opts: { at?: 'caret' | 'start' } = {}) {
-  const e = editor.value
-  if (!aiAvailable.value || !e || ai.session.value?.status === 'streaming') return false
-  if (REWRITES.has(request.action)) {
-    if (e.isEmpty) return false
-    const { from, to } = e.state.selection
-    const range = from !== to && e.state.doc.textBetween(from, to, ' ', ' ').trim() ? { from, to } : { from: 0, to: e.state.doc.content.size }
-    ai.runOnSelection(request, range)
-  } else {
-    // Top of the document: into an empty first paragraph (replacing it on accept), else before the first block.
-    const first = e.state.doc.firstChild
-    const at = opts.at === 'start' ? (first?.isTextblock && !first.content.size ? 1 : 0) : undefined
-    ai.runAtCaret(request, at)
-  }
-  if (!ai.session.value) return false
-  e.commands.focus(null, { scrollIntoView: false })
-  nextTick(() => ai.slot.value?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
-  return true
-}
-function runToolbarAi(action: AiAction | 'draft') {
-  if (action !== 'draft') { runAi({ action }); return }
-  const request = props.aiDraft?.request()
-  if (request) runAi(request, { at: 'start' })
-}
+watch(ai.busy, busy => {
+  if (busy) window.addEventListener('keydown', onAiEscape, true)
+  else window.removeEventListener('keydown', onAiEscape, true)
+})
 
 // ---------- misc ----------
 const bubble = ref<InstanceType<typeof EditorBubbleMenu>>()
-const showToolbar = computed(() => props.editable && (full || compact || focused.value))
+/** Notes and composers always; task descriptions (toolbar on top) whenever editable, dimmed until focused. */
+const showToolbar = computed(() => props.editable)
 
 onMounted(() => {
   document.addEventListener('keydown', onDocumentKey)
@@ -478,17 +441,16 @@ onMounted(() => {
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', onDocumentKey)
   popup.value = null
-  ai.clear()
+  ai.cancel()
+  window.removeEventListener('keydown', onAiEscape, true)
   document.removeEventListener('focusin', onDocumentFocus)
 })
 
 defineExpose({
   focus: () => editor.value?.commands.focus('end'),
   clear: () => editor.value?.commands.clearContent(true),
-  /** Runs an AI action (e.g. `runAi({action: 'summarize'}, {at: 'start'})` from a page header); false when AI is unavailable. */
-  runAi,
-  /** True while an AI preview is open (streaming or waiting for Accept / Discard). */
-  aiBusy: computed(() => !!ai.session.value),
+  /** True while an AI rewrite streams into the document. */
+  aiBusy: ai.busy,
   removeCommentAnchor,
   revealCommentAnchor,
   editor,
@@ -498,24 +460,20 @@ defineExpose({
 <template>
   <div ref="root" class="rich-root relative" :class="[`rich-${preset}`, compact ? 'rich-compact' : 'rich-document', { 'is-focused': focused, 'is-readonly': !editable }]"
     :data-rich-upload="hasUpload && editable ? '' : undefined" @focusin="onFocusIn" @focusout="onFocusOut">
-    <EditorToolbar v-if="editor && showToolbar && full" :editor="editor" preset="full" :can-upload="hasUpload" :ai="caretAi"
-      :ai-busy="ai.session.value?.status === 'streaming'" @edit-link="bubble?.editLink()" @attach="pickFiles" @ai="openAiPrompt" />
+    <EditorToolbar v-if="editor && showToolbar && (full || documentToolbarOnTop)" :editor="editor" :preset="preset" :can-upload="hasUpload"
+      @edit-link="bubble?.editLink()" @attach="pickFiles"><slot name="toolbar" /></EditorToolbar>
 
     <EditorContent :editor="editor" class="rich-editor" @click="onContentClick" />
 
-    <EditorToolbar v-if="editor && showToolbar && !full" :editor="editor" preset="simple" :can-upload="hasUpload" :ai="toolbarAi"
-      :ai-busy="!!ai.session.value" :ai-draft="aiDraft?.label" @edit-link="bubble?.editLink()" @attach="pickFiles" @ai-action="runToolbarAi"><slot name="toolbar" /></EditorToolbar>
+    <EditorToolbar v-if="editor && showToolbar && compact" :editor="editor" preset="simple" :can-upload="hasUpload"
+      @edit-link="bubble?.editLink()" @attach="pickFiles"><slot name="toolbar" /></EditorToolbar>
 
-    <EditorBubbleMenu v-if="editor && (editable || commentable)" ref="bubble" :editor="editor" :preset="preset" :ai="aiAvailable" :suppressed="!!ai.session.value"
-      :comment="commentable" @ai="runBubbleAi" @comment="submitComment" />
+    <EditorBubbleMenu v-if="editor && (editable || commentable)" ref="bubble" :editor="editor" :preset="preset" :ai="aiAvailable" :suppressed="ai.busy.value"
+      :comment="commentable" @improve="improve" @comment="submitComment" />
     <BlockHandle v-if="editor && editable && full" :editor="editor" :root="root" />
     <TableControls v-if="editor && editable && full" :editor="editor" :root="root" />
 
     <SuggestPopup v-if="popup" :popup="popup" @choose="choose" @hover="hover" />
-    <AiPrompt v-if="aiPrompt" :pos="aiPrompt" @run="runPrompt" @close="closeAiPrompt" />
-    <Teleport v-if="ai.slot.value && ai.session.value" :to="ai.slot.value">
-      <AiPreview :session="ai.session.value" :schema="schema" @accept="accept" @discard="ai.discard" @retry="ai.retry" @stop="ai.stop" />
-    </Teleport>
 
     <input v-if="hasUpload" ref="fileInput" type="file" class="hidden" multiple :accept="pickKind === 'image' ? 'image/png,image/jpeg,image/gif,image/webp' : undefined" @change="onPicked" />
   </div>

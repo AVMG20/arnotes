@@ -92,14 +92,19 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 Contract: `docs/NOTES_SPEC.md`.
 - [x] Notes backend (U): `server/src/notes.rs` — schema + FTS5 index, server-side `#tag` extraction, visibility/edit rules (private/workspace/project), trash/restore/purge (30-day auto purge), note attachments, audience-scoped realtime `note` events — backend agent
 - [x] AI proxy (U): `server/src/ai.rs` — OpenAI-compatible streaming `/api/ai/stream` (16 actions) + validated `/api/ai/json` (tags / tasks / title), `/api/ai/config`; employees only, per-member rate limit — backend agent
-- [ ] AI: per-workspace usage limits / cost tracking; optional per-workspace API key (L)
+- [x] AI: per-workspace OpenRouter key + model picker + editable "Improve" prompt (Workspace settings → AI, `ai_settings.rs`); env config is the fallback (U)
+- [ ] AI: per-workspace usage limits / cost tracking (L) — deliberately not built (user: "no need to track usage and cost")
+- [ ] AI: encrypt stored workspace keys at rest (needs a server secret) (L)
 - [x] Notes: delete orphaned note attachments (files no longer referenced by any stored text for > 24 h; hourly, two-phase `unreferenced_since`) — follow-ups agent
 - [x] Notes tab frontend (U): `#/notes` three-pane page (tags · list · editor), `#tag` search with prefix expansion + FTS merge, scope chips, visibility/pin/delete/trash, autosave, realtime, AI extras (suggest tags / create tasks), mobile single-pane, sidebar + `g n` + command palette — done; follow-ups below
-- [x] Notes: "Summarize" in the note header — `editorRef.runAi({ action: 'summarize' }, { at: 'start' })` streams into the preview at the top of the note
+- [x] ~~Notes: "Summarize" / Suggest tags / Create tasks in the note header~~ — removed 2026-09-30 (AI is "Improve" on a selection only)
 - [x] Shared rich text editor (U): `components/editor/RichEditor.vue` + `RichView.vue` (simple preset for tasks/comments with visible toolbar + inline uploads, full preset for notes: tables, code highlighting, block handle, #tags, smart paste, AI preview with accept/undo) — editor agent
 - [ ] Editor: drag handle for nested list items + table row/column drag handles (L)
 - [ ] Editor: image alignment, captions (L)
-- [x] Editor: AI in the simple preset for task descriptions — toolbar AI menu (checklist / improve / fix / shorter on selection or whole text) + "Draft from title" (`draft-description` action), employees only
+- [x] ~~Editor: toolbar AI menu + "Draft from title" in task descriptions~~ — replaced 2026-09-30
+- [x] Editor AI simplified (U): the only AI affordance is "Improve" in the selection bubble (notes, task descriptions, comments; members only), streaming in place with a shimmer / fade-in, one undo step, Esc cancels (`lib/editor/aiRewrite.ts`, `useEditorAi.ts`)
+- [x] Task description toolbar on top of the text (document variant), comment composers keep it at the bottom
+- [ ] Editor AI: undo history for edits made inside the rewritten range *before* an Improve can't be undone past it (unhistoried streaming steps collapse their mapping) (L)
 - [x] Notes: live "X is editing" presence (`note_editing` socket message, note audience only); live content drafts intentionally not broadcast (autosave + `note` events reload)
 - [ ] Editor: block drag handle inside task descriptions (simple preset, document variant) (L)
 - [ ] Docs: add `draft-description` + `note_editing` to `docs/API.md` (documented in CHANGELOG / NOTES_SPEC for now)

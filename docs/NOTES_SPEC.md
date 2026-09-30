@@ -40,8 +40,11 @@ Endpoints (all JSON, same auth/CSRF as the rest; see `docs/API.md` once written)
 - `POST /api/notes/{id}/attachments` (multipart `file`) → `{id, name, mime, size, url}` with `url = /api/note-attachments/{id}`; `GET /api/note-attachments/{id}` (same safe headers as task attachments)
 - Realtime event `note` `{note: NoteSummary}` / `{id, deleted: true}` to everyone who can see it; live draft events like task descriptions are optional.
 
-AI (`server/src/ai.rs`), OpenAI-compatible chat completions, env `FOLIO_AI_API_KEY`, `FOLIO_AI_BASE_URL`
-(default `https://openrouter.ai/api/v1`), `FOLIO_AI_MODEL` (default `openai/gpt-4o-mini`):
+AI (`server/src/ai.rs`), OpenAI-compatible chat completions. **Since 2026-09-30 configured per workspace**: an Admin's
+OpenRouter key + model + "Improve" prompt (Workspace settings → AI, `server/src/ai_settings.rs`, API in `docs/API.md` →
+"Workspace AI settings"), falling back to env `FOLIO_AI_API_KEY`, `FOLIO_AI_BASE_URL` (default `https://openrouter.ai/api/v1`),
+`FOLIO_AI_MODEL` (default `openai/gpt-4o-mini`). The UI only uses `improve` (system prompt = the workspace's improve prompt,
+user message = the selected text as Markdown); the other actions below remain server-side for API clients / tests:
 - `GET /api/ai/config` → `{enabled: bool, model: string|null}`
 - `POST /api/ai/stream {action, text?, context?, instruction?, language?}` → `text/plain; charset=utf-8` chunked stream of **markdown** deltas
   (503 `{error}` when disabled, 403 for Clients, per-user rate limit). Actions: `improve`, `fix-spelling`, `shorter`, `longer`,
@@ -74,18 +77,26 @@ placeholder?: string; label: string; editable?: boolean
 mentionables?: Member[]       // @ mentions
 tags?: string[]               // known tags for `#` autocomplete (full preset)
 upload?: (file: File) => Promise<{ url: string; name: string; mime: string; size: number } | null> // enables paste/drop/insert of images + files
-ai?: boolean                  // show AI affordances (still hidden if /api/ai/config says disabled or user is a Client)
+ai?: boolean                  // "Improve" in the selection bubble (hidden if /api/ai/config says disabled, for Clients, or read-only)
 ```
 Emits `update:modelValue`, `focus`, `blur`, `submit`. Exposes `focus()`, `clear()`, `editor`.
 - **simple**: StarterKit, links, mentions, checklist, markdown shortcuts, selection bubble menu, `/` block menu (document variant),
   a small **visible toolbar** (bold, italic, strike, code, bullet, numbered, checklist, link, attach) so non-technical clients can format
-  without knowing shortcuts; paste/drop images → inline image via `upload`. Light AI in bubble (improve / fix spelling / shorter) for members.
+  without knowing shortcuts; paste/drop images → inline image via `upload`. Toolbar on top of an editable description (document variant), at the
+  bottom of composers (compact). AI: "Improve" in the bubble for members (see "AI in the editor" below).
 - **full**: everything above plus sticky toolbar (undo/redo, text style dropdown, marks, highlight colours, lists, quote, code block with
   syntax highlight, table picker + table controls, divider, image/file), block drag handle (drag to reorder any top-level block,
   Alt+Shift+↑/↓ to move, handle menu: turn into / duplicate / delete), `#tag` highlight + autocomplete, smart markdown paste,
-  resizable images, file chips, AI: bubble "AI" menu (all rewrite actions + translate + custom), `Ctrl/Cmd+J` or "Ask AI" at caret
-  (continue / outline / brainstorm / summarize / custom). AI output streams into a **preview block** with Accept / Discard / Retry /
-  Stop — one undo step on accept — instead of silently overwriting.
+  resizable images, file chips, AI: "Improve" in the bubble.
+- **AI in the editor (2026-09-30, replaces the bubble AI menu, Ctrl/Cmd+J / `/ai` / "Ask AI", the preview block, the task
+  toolbar AI menu + "Draft from title" and the note header Suggest tags / Create tasks / Summarize)**: select text → bubble
+  **Improve** → the improved text streams **in place** over the selection (`lib/editor/aiRewrite.ts` + `useEditorAi.ts`): each
+  chunk re-renders "original document with the selection replaced by the Markdown so far" as a minimal unhistoried diff; the
+  region shimmers, new text fades in, an "Improving" pill marks the end; the document is locked meanwhile and intermediate
+  states are never emitted (no autosave / live drafts). Done → original restored + final text applied as ONE history step
+  (Mod+Z restores the original); Esc (or an error, or unmount) restores the original. One textblock → inline content only (edge
+  spaces kept); across blocks → Markdown round trip with the slice wrapped in its lists / quotes and the result slice opened to
+  the same depth, so lists, headings and marks survive; `@Label` of mentions in the selection become mentions again.
 `RichView` renders the same schema read-only (both presets), clickable links + file chips, tags highlighted.
 
 ### 3a. As built (editor agent, 2026-09-30)
@@ -93,13 +104,9 @@ Emits `update:modelValue`, `focus`, `blur`, `submit`. Exposes `focus()`, `clear(
   `placeholder` optional. `preset`/`variant` are read once at creation (remount with a `:key` to change them).
 - `upload` result `url` must pass the media rule (same-origin `/api/...`); `image/png|jpeg|gif|webp` become `image` nodes, anything
   else a `fileAttachment` chip. Tasks use `taskUploader(taskId)` from `src/lib/attachments.ts`.
-- Exposes `focus()`, `clear()`, `editor` and additionally `runAi(request, {at?})` (`{action, instruction?, text?, context?}`; rewrite
-  actions → the selection or the whole document, others → the caret or `at:'start'` = top; returns false when AI is unavailable or
-  busy) and `aiBusy`. Simple preset: `aiDraft?: {label, request()}` adds a "draft" entry to the toolbar AI menu while empty.
+- Exposes `focus()`, `clear()`, `editor` and `aiBusy` (an Improve is streaming). (`runAi` / `aiDraft` were removed 2026-09-30.)
 - `focus`/`blur` are emitted for the whole editor (content, toolbar, bubble and its popovers), not just the contenteditable.
 - `RichView` props: `content: string`, `preset?: 'simple'|'full'` (full = highlight `#tags`), `small?`, `empty?` (text for '').
 - Pure helpers for other code: `src/lib/editor/{content,markdown,tags,urls,schema,ai}.ts` (e.g. `plainText`, `docToMarkdown`,
   `markdownToDoc`, `fitToSchema`, `extractTags`, `safeLinkHref`, `aiConfig`/`loadAiConfig`).
-- AI requests: selection actions send `text` (selection as Markdown) + `context` (whole doc as Markdown); caret actions send
-  `context` only (`continue`: the doc up to the caret); `translate` sends the target in `instruction` (and `language`); `ask`
-  sends the question in `instruction` and `text`; `custom` in `instruction`.
+- AI requests: only `{action: 'improve', text}` (selection as Markdown).

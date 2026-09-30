@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
-  ArrowLeft, Check, CircleAlert, Ellipsis, Link2, ListTodo, Loader2, MessageSquare, NotebookPen, Pin, PinOff, RefreshCw, Sparkles, Tags, Text, Trash2, X,
+  ArrowLeft, Check, CircleAlert, Ellipsis, Link2, Loader2, MessageSquare, NotebookPen, Pin, PinOff, RefreshCw, Trash2,
 } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import RichEditor from '@/components/editor/RichEditor.vue'
@@ -13,20 +13,18 @@ import type { CommentDraft } from '@/components/editor/types'
 import NoteCommentsPanel from '@/components/notes/NoteCommentsPanel.vue'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import NoteVisibilityMenu from '@/components/notes/NoteVisibilityMenu.vue'
-import ExtractTasksDialog from '@/components/notes/ExtractTasksDialog.vue'
 import { ApiError } from '@/lib/api'
 import { confirmDialog } from '@/lib/confirm'
 import { anchorOrder, orderComments, type CommentState } from '@/lib/editor/comments'
 import { parseStored } from '@/lib/editor/content'
 import { isWide } from '@/lib/viewport'
-import { plainText, timeAgo } from '@/lib/meta'
-import { appendTagToContent, tagChipStyle } from '@/lib/tags'
+import { timeAgo } from '@/lib/meta'
 import type { Member, Note, NoteComment, NotePatch, NoteVisibility } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { data, isAdmin, me, member, memberHasAccess } from '@/stores/workspace'
 import { editingNote, noteEditingActivity, stopNoteEditing } from '@/stores/realtime'
 import {
-  aiAvailable, aiJson, deleteNote, fail, fetchNote, focusTitleOf, noteById, projectTagHints, suggestTags as tagSuggestions, remoteNote, saveNote, saveNoteOnUnload,
+  deleteNote, fail, fetchNote, focusTitleOf, noteById, projectTagHints, suggestTags as tagSuggestions, remoteNote, saveNote, saveNoteOnUnload,
   setPinned, uploadNoteFile,
 } from '@/stores/notes'
 import { addComment, commentsByNote, deleteComment, loadComments, unloadComments } from '@/stores/noteComments'
@@ -57,8 +55,6 @@ let chain: Promise<unknown> = Promise.resolve()
 
 /** Comment card selected in the rail / clicked in the note (see "inline comments" below). */
 const activeCommentId = ref<number | null>(null)
-const suggested = ref<string[]>([]) // AI tag suggestions for the open note
-const suggesting = ref(false)
 const editorRef = ref<InstanceType<typeof RichEditor> | null>(null)
 const titleEl = ref<HTMLTextAreaElement>()
 
@@ -109,7 +105,6 @@ async function load(id: number) {
 }
 watch(() => props.noteId, (id, old) => {
   if (old != null) { stopNoteEditing(); flush(); unloadComments(old) }
-  suggested.value = []
   note.value = null
   activeCommentId.value = null
   void load(id)
@@ -245,41 +240,6 @@ async function upload(file: File) {
   return r ? { url: r.url, name: r.name, mime: r.mime, size: r.size } : null
 }
 
-// ---------- AI ----------
-const aiContext = () => `${title.value}\n\n${plainText(content.value)}`.slice(0, 24000)
-async function suggestTags() {
-  suggesting.value = true
-  try {
-    const r = await aiJson<{ tags: string[] }>('suggest-tags', aiContext())
-    const have = new Set(note.value?.tags ?? [])
-    suggested.value = (r.tags ?? []).map(t => t.toLowerCase().replace(/^#/, '').replace(/\s+/g, '-')).filter(t => t && !have.has(t)).slice(0, 8)
-    if (!suggested.value.length) toast('No new tags to suggest')
-  } catch (e) { fail(e) } finally { suggesting.value = false }
-}
-function addTag(tag: string) {
-  content.value = appendTagToContent(content.value, tag)
-  editorKey.value++ // remount so the editor shows the appended tag
-  suggested.value = suggested.value.filter(t => t !== tag)
-  schedule()
-}
-const extracted = ref<{ title: string; description: string }[]>([])
-const extractOpen = ref(false)
-const extracting = ref(false)
-async function extractTasks() {
-  extracting.value = true
-  try {
-    const r = await aiJson<{ tasks: { title: string; description: string }[] }>('extract-tasks', aiContext())
-    extracted.value = (r.tasks ?? []).filter(t => t.title?.trim())
-    if (!extracted.value.length) { toast('No action items found in this note'); return }
-    extractOpen.value = true
-  } catch (e) { fail(e) } finally { extracting.value = false }
-}
-/** Streams a summary into the editor's AI preview at the top of the note (Insert / Discard there). */
-function summarize() {
-  if (!editorRef.value?.runAi({ action: 'summarize' }, { at: 'start' })) toast('Write something first, or wait for the current AI result')
-}
-const hasBody = computed(() => !!plainText(content.value).trim())
-
 // ---------- inline comments (stores/noteComments.ts, lib/editor/comments.ts) ----------
 const comments = computed(() => commentsByNote.value[props.noteId] ?? [])
 /** Anchor ids in document order (only parsed while the note has comments). */
@@ -374,20 +334,6 @@ async function removeComment(c: NoteComment) {
           :title="`${openCount} open comment${openCount === 1 ? '' : 's'}`" :aria-label="`Comments, ${openCount} open`" @click="toggleComments">
           <MessageSquare class="size-3.5" /><span class="tabular-nums">{{ openCount }}</span>
         </button>
-        <DropdownMenu v-if="aiAvailable">
-          <DropdownMenuTrigger as-child>
-            <button class="chip" :disabled="suggesting || extracting" title="AI">
-              <Loader2 v-if="suggesting || extracting" class="size-3.5 animate-spin" /><Sparkles v-else class="size-3.5 text-primary" />
-              <span class="max-sm:hidden">AI</span>
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" class="w-56">
-            <DropdownMenuLabel class="text-xs font-normal text-muted-foreground">AI for this note</DropdownMenuLabel>
-            <DropdownMenuItem class="h-7 text-[13px]" :disabled="!canEdit" @select="suggestTags"><Tags class="size-3.5" /> Suggest tags</DropdownMenuItem>
-            <DropdownMenuItem class="h-7 text-[13px]" @select="extractTasks"><ListTodo class="size-3.5" /> Create tasks from note</DropdownMenuItem>
-            <DropdownMenuItem v-if="canEdit" class="h-7 text-[13px]" :disabled="!hasBody" @select="summarize"><Text class="size-3.5" /> Summarize</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
         <NoteVisibilityMenu :visibility="note.visibility" :project-id="note.project_id" :disabled="!canShare" @change="changeVisibility" />
         <button v-if="canEdit" :class="cn('grid size-7 place-items-center rounded-md hover:bg-accent', pinned ? 'text-primary' : 'text-muted-foreground hover:text-foreground')"
           :title="pinned ? 'Unpin' : 'Pin to top'" :aria-pressed="pinned" @click="togglePin">
@@ -425,15 +371,9 @@ async function removeComment(c: NoteComment) {
           <span v-if="author">{{ author.name }}</span><span v-if="author">·</span>
           <span :title="note.updated_at">Edited {{ timeAgo(note.updated_at) }}</span>
         </div>
-        <div v-if="suggested.length" class="mb-4 flex flex-wrap items-center gap-1.5 rounded-lg border border-dashed px-2.5 py-2">
-          <Sparkles class="size-3.5 text-primary" />
-          <span class="text-xs text-muted-foreground">Suggested tags</span>
-          <button v-for="tag in suggested" :key="tag" class="inline-flex h-5 items-center rounded px-1.5 text-[11px] font-medium hover:brightness-110" :style="tagChipStyle(tag)" :title="`Add #${tag}`" @click="addTag(tag)">+ #{{ tag }}</button>
-          <button class="ml-auto grid size-5 place-items-center rounded text-faint hover:text-foreground" aria-label="Dismiss suggestions" @click="suggested = []"><X class="size-3" /></button>
-        </div>
         <RichEditor :key="`${note.id}:${editorKey}`" ref="editorRef" :model-value="content" preset="full" label="Note content"
           placeholder="Write something… use #tags to organise, / for blocks" :editable="canEdit" :mentionables="mentionables"
-          :tags="tagSuggestions" :tag-hints="projectTagHints" :upload="canEdit ? upload : undefined" :ai="aiAvailable && canEdit"
+          :tags="tagSuggestions" :tag-hints="projectTagHints" :upload="canEdit ? upload : undefined" ai
           :comment="onComment" :comment-state="commentState" :active-comment="activeAnchor"
           @update:model-value="onContent" @focus="onFocus" @blur="onBlur" @activate-comment="activateAnchor" />
       </div>
@@ -455,7 +395,5 @@ async function removeComment(c: NoteComment) {
           @select="selectComment" @remove="removeComment" @close="sheetOpen = false" />
       </SheetContent>
     </Sheet>
-
-    <ExtractTasksDialog v-if="note" v-model:open="extractOpen" :tasks="extracted" :note-id="note.id" :note-title="title" :default-project-id="note.project_id" />
   </section>
 </template>

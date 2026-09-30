@@ -20,6 +20,7 @@ use tower_http::{catch_panic::CatchPanicLayer, services::{ServeDir, ServeFile}};
 
 mod access;
 mod ai;
+mod ai_settings;
 mod archive;
 mod attachments;
 mod backup;
@@ -59,7 +60,7 @@ struct AppState {
     /// process-wide env var, since tests run concurrently). Gates `demo_enabled` in `/auth/config`
     /// and whether `POST /auth/demo` exists at all (404 when off).
     demo_enabled: bool,
-    /// AI proxy config (ai.rs), from `FOLIO_AI_*` at startup; tests may swap it.
+    /// AI proxy config (ai.rs): `FOLIO_AI_*` fallback + workspace keys (ai_settings.rs); tests may swap it.
     ai: ai::AiConfig,
     /// In-memory search index (search/mod.rs), kept in sync through the `search_changes` log.
     search: search::Search,
@@ -673,6 +674,7 @@ fn open_state_with(db_path: &str, demo: bool) -> Result<AppState, Box<dyn std::e
     note_comments::init_schema(&conn)?; // inline note comments (cascade with the note)
     cycles::init_schema(&conn)?; // cycles + estimates (tasks.cycle_id/estimate, projects.estimate_scale)
     templates::init_schema(&conn)?; // task templates (transfer.rs)
+    ai_settings::init_schema(&conn)?; // per-workspace AI key/model/prompt
     mcp::init_schema(&conn)?; // personal MCP tokens (mcp/tokens.rs)
     search::init_schema(&conn)?; // search change-log triggers (last: they reference the columns above)
     attachments::startup_sweep(&conn);
@@ -805,6 +807,7 @@ fn build_app(state: AppState) -> Router {
         .route("/admin/backup", post(backup::trigger))
         .merge(transfer::routes()) // duplicate, templates, export/import
         .merge(mcp::token_routes()) // personal MCP tokens (mcp/tokens.rs)
+        .merge(ai_settings::routes()) // workspace AI settings + model list
         .with_state(state.clone())
         // 1 MB JSON bodies; routes that need more (uploads) set their own DefaultBodyLimit.
         .layer(DefaultBodyLimit::max(1024 * 1024))

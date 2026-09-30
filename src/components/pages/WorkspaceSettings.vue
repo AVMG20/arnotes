@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import type { ArchivedProject, Label } from '@/lib/types'
 import { PALETTE, timeAgo } from '@/lib/meta'
 import HexColorInput from '@/components/HexColorInput.vue'
+import WorkspaceAiSettings from '@/components/pages/WorkspaceAiSettings.vue'
 import { archivedProjects, dark, data, deleteLabel, deleteProject, createLabel, isAdmin, loadArchivedProjects, renameGroup, restoreProject, updateLabel } from '@/stores/workspace'
 
 const nameDraft = ref(data.value.group.name)
@@ -123,6 +124,9 @@ async function addLabel() {
           </div>
         </div>
       </section>
+
+      <!-- AI: OpenRouter key, model, improve prompt (admins) -->
+      <WorkspaceAiSettings v-if="isAdmin" />
 
       <!-- Appearance -->
       <section>

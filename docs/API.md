@@ -625,17 +625,25 @@ author, or a workspace Admin for non-private notes. Otherwise `403`.
 Realtime `note_comment` events go to the note's audience exactly like `note` events: `{type:'note_comment', note_id, comment}`
 on create/update, `{type:'note_comment', note_id, id, deleted: true}` on delete.
 
-## AI (`server/src/ai.rs`)
-OpenAI-compatible chat completions proxy (`FOLIO_AI_API_KEY`, `FOLIO_AI_BASE_URL`, `FOLIO_AI_MODEL`; see DEPLOY.md).
-`stream`/`json` are for workspace Admins/Members only (`403` for Clients), answer `503 {error}` when no key is configured and
+## AI (`server/src/ai.rs`, `server/src/ai_settings.rs`)
+OpenAI-compatible chat completions proxy, configured **per workspace**: the workspace's own OpenRouter key (+ model,
+default `openai/gpt-4o-mini`) set by an Admin under Workspace settings → AI; otherwise the server-wide env config
+(`FOLIO_AI_API_KEY`, `FOLIO_AI_BASE_URL`, `FOLIO_AI_MODEL`; see DEPLOY.md); otherwise AI is off for that workspace.
+`stream`/`json` are for workspace Admins/Members only (`403` for Clients), answer `503 {error}` when nothing is configured and
 are rate limited per member (30 burst, 1 per 2 s → `429`). `text`/`context` are capped at 24k characters, `instruction` at 2k.
-Upstream failures → `502 {error}` (`429` when the provider rate limits). Prompts, replies and the key are never logged.
+Upstream failures → `502 {error}` (`429` when the provider rate limits). Prompts, replies and keys are never logged.
+The UI only uses `improve` (selection bubble in notes, task descriptions and comments); the other actions stay for API
+clients and tests.
 
-- `GET /ai/config` (signed in) → `{enabled: boolean, model: string | null}`.
+- `GET /ai/config` (signed in) → `{enabled: boolean, model: string | null}` for the active workspace (`enabled: false` for
+  Clients and without a workspace).
 - `POST /ai/stream {action, text?, context?, instruction?, language?}` → `200 text/plain; charset=utf-8`, chunked stream of
   **Markdown** deltas (only the upstream `choices[0].delta.content`). If the upstream fails mid-stream the body is aborted
   (the client's read errors). `language` is only a fallback hint when the input has no language (e.g. empty note).
-  - Rewrite actions (need `text`, else `400`; `context` = surrounding document, reference only): `improve`, `fix-spelling`,
+  - `improve` (needs `text`, else `400`): the system prompt is the workspace's improve prompt (default: "Improve the grammar
+    of the given text in the same language the text was given. Only respond with the improved text. …"), the user message
+    is `text` alone (`context` is ignored).
+  - Rewrite actions (need `text`, else `400`; `context` = surrounding document, reference only): `fix-spelling`,
     `shorter`, `longer`, `simplify`, `professional`, `casual`, `translate` (`instruction` = target language, required),
     `to-checklist` (`- [ ] …` lines).
   - Generative actions (work on `text`, or `context` without a selection): `summarize`, `continue`, `outline`, `brainstorm`,
@@ -645,6 +653,21 @@ Upstream failures → `502 {error}` (`429` when the provider rate limits). Promp
   `suggest-tags` → `{tags: string[]}` (lowercase, `#`-less, valid tag pattern, unique, ≤ 8) · `extract-tasks` →
   `{tasks: {title, description}[]}` (≤ 20; title single line ≤ 200 chars, description ≤ 2000) · `title` → `{title}` (≤ 200 chars).
   Empty `context` → `400`.
+
+### Workspace AI settings (`server/src/ai_settings.rs`)
+Workspace **Admins** only (`403` for Members/Clients). Table `group_ai_settings(group_id PK, api_key, model, improve_prompt,
+updated_at, updated_by)`. The key is write-only: it is stored as given (so it is also in backups) and never returned or logged.
+- `GET /workspace/ai` → `{has_key, key_hint: "…abcd" | null, model: string | null, effective_model: string | null,
+  default_model, improve_prompt, default_improve_prompt, source: "workspace" | "env" | "none"}` (`improve_prompt` is the
+  effective one; `effective_model` is what requests use now, null when AI is off).
+- `PUT /workspace/ai {api_key?, model?, improve_prompt?}` → same shape. A missing field is unchanged; `api_key: null` / `""`
+  removes the key, `model: null` / `""` = default, `improve_prompt: null` / `""` (or the default text) = default. Validation
+  (`400`): key ≤ 200 printable ASCII characters without spaces, model id `^[a-z0-9._-]+/[A-Za-z0-9._:-]+$`, prompt ≤ 4000
+  characters. Emits `{type: "ai_config_changed", group_id, actor_id}` to employees (clients refetch `/ai/config`).
+- `GET /workspace/ai/models?q=` → `[{id, name, context_length: number | null}]`: OpenRouter's public model list
+  (`GET https://openrouter.ai/api/v1/models`, no key needed), cached in memory for 1 h, invalid ids dropped, sorted by
+  name; every whitespace-separated term of `q` must match the id or name (case-insensitive); ≤ 100 results. `502` when
+  OpenRouter can't be reached.
 
 ## Operations (`server/src/ops.rs`, `server/src/backup.rs`)
 - `GET /health` → `200 ok` (liveness, no DB). `GET /ready` → `200 ready` | `503` (DB query fails or
