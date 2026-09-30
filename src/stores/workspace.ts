@@ -88,6 +88,8 @@ export const openProject = (projectId: number, view?: ViewKind) =>
 // ---------- derived ----------
 export const role = computed(() => data.value.group.role)
 export const isAdmin = computed(() => role.value === 'Admin')
+/** Workspace feature flag (Settings → Features): cycles are off by default. */
+export const cyclesEnabled = computed(() => data.value.group.cycles_enabled === true)
 /** Workspace Admin/Member ("employee"): may create projects and labels. */
 export const isEmployee = computed(() => role.value === 'Admin' || role.value === 'Member')
 export const activeProjectId = computed(() => 'projectId' in route.value ? route.value.projectId : null)
@@ -143,6 +145,12 @@ export const subtasksOf = (taskId: number) =>
 export const filters = reactive<Filters>({ search: '', statuses: [], states: [], cycles: [], priorities: [], assignees: [], labels: [], showCompleted: true, showSubtasks: false })
 export const groupBy = ref<GroupBy>((readPref('folio-group', 'status') as GroupBy))
 watch(groupBy, v => writePref('folio-group', v))
+// Cycles off: a remembered "group by cycle" / cycle filter must not linger (skipped until the snapshot loaded).
+watch([() => data.value.group.id, cyclesEnabled, groupBy], () => {
+  if (!data.value.group.id || cyclesEnabled.value) return
+  if (groupBy.value === 'cycle') groupBy.value = 'status'
+  if (filters.cycles?.length) filters.cycles = []
+}, { immediate: true })
 export const filtersActive = computed(() => !!(filters.search || filters.statuses.length || filters.states?.length || filters.cycles?.length || filters.priorities.length || filters.assignees.length || filters.labels.length || !filters.showCompleted))
 export function clearFilters() {
   Object.assign(filters, { search: '', statuses: [], states: [], cycles: [], priorities: [], assignees: [], labels: [], showCompleted: true })
@@ -231,6 +239,9 @@ async function switchReload() {
 }
 export async function renameGroup(name: string) {
   try { await put(`/groups/${data.value.group.id}`, { name }); await Promise.all([refresh(), loadGroups()]); toast.success('Workspace renamed') } catch (e) { fail(e) }
+}
+export async function setCyclesEnabled(on: boolean) {
+  try { await put(`/groups/${data.value.group.id}`, { cycles_enabled: on }); await Promise.all([refresh(), loadGroups()]) } catch (e) { fail(e) }
 }
 export async function createInvite(email?: string) {
   return post<{ token: string; email: string | null; expires_at: string; invite_url: string }>(`/groups/${data.value.group.id}/invites`, { email: email || null })

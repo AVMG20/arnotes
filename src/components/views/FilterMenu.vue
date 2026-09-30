@@ -6,7 +6,7 @@ import StatusIcon from '@/components/props/StatusIcon.vue'
 import PriorityIcon from '@/components/props/PriorityIcon.vue'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import { PRIORITIES, priorityMeta, STATUSES, statusMeta } from '@/lib/meta'
-import { activeProjectId, data, filters, label, member } from '@/stores/workspace'
+import { activeProjectId, cyclesEnabled, data, filters, label, member } from '@/stores/workspace'
 import { stateById, statesFor } from '@/stores/states'
 import { cycleById, cyclesFor } from '@/stores/cycles'
 
@@ -22,7 +22,7 @@ const statusRows = computed(() => (activeProjectId.value != null ? [] : STATUSES
 const toggleState = (id: number) => { filters.states = toggle(filters.states ?? [], id) }
 // Cycles of the active project (+ "No cycle"); hidden while the project has none.
 const cycleRows = computed(() => {
-  const list = cyclesFor(activeProjectId.value)
+  const list = cyclesEnabled.value ? cyclesFor(activeProjectId.value) : []
   if (!list.length) return []
   return [{ id: null as number | null, name: 'No cycle' }, ...list.map(c => ({ id: c.id as number | null, name: c.name }))].filter(r => r.name.toLowerCase().includes(q.value))
 })

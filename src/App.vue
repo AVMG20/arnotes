@@ -33,7 +33,7 @@ import CyclesPage from '@/components/cycles/CyclesPage.vue'
 import { get, post } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import {
-  activeProject, authReady, boot, commandOpen, dark, data, loadError, loading, loadGroups, me, navigate, newTask,
+  activeProject, authReady, boot, commandOpen, cyclesEnabled, dark, data, loadError, loading, loadGroups, me, navigate, newTask,
   noWorkspace, openProject, refresh, route,
 } from '@/stores/workspace'
 
@@ -52,6 +52,11 @@ watch([() => data.value.projects, route], () => {
   if (!loading.value && 'projectId' in route.value && data.value.group.id && !activeProject.value) navigate({ name: 'home' })
 })
 watch(route, () => { mobileNav.value = false })
+// Cycles are a workspace feature (Settings → Features): the cycles route falls back to the project list while it is off.
+watch([route, cyclesEnabled, () => data.value.group.id], () => {
+  const r = route.value
+  if (r.name === 'cycles' && data.value.group.id && !cyclesEnabled.value) openProject(r.projectId, 'list')
+}, { immediate: true })
 
 // ---------- invite links: /invite/{token} ----------
 const inviteToken = ref<string | null>(null)

@@ -138,3 +138,36 @@ async fn cycles_of_archived_projects_are_hidden() {
     assert_eq!(ws["cycles"][0]["id"].as_i64(), Some(cycle));
     assert_eq!(ws["estimate_scales"][project.to_string()], "points");
 }
+
+#[tokio::test]
+async fn cycles_workspace_toggle() {
+    let t = &TestApp::new(43);
+    let (group, _, admin, _) = t.workspace("cyclesoff").await;
+    let member = t.member("plain", "plain@cyclesoff.example", None);
+    t.join(group, member, "Member");
+    let member_cookie = t.session(member, Some(group));
+    let uri = format!("/api/groups/{group}");
+
+    // Off by default, in the snapshot and in the groups list.
+    let ws = t.call("GET", "/api/workspace", Some(&admin), None).await.body;
+    assert_eq!(ws["group"]["cycles_enabled"], json!(false));
+    let list = t.call("GET", "/api/groups", Some(&admin), None).await.body;
+    assert_eq!(list["groups"][0]["cycles_enabled"], json!(false));
+
+    // Non-admins cannot change it; an empty update is a 400.
+    assert_eq!(t.call("PUT", &uri, Some(&member_cookie), Some(json!({"cycles_enabled":true}))).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(t.call("GET", "/api/workspace", Some(&admin), None).await.body["group"]["cycles_enabled"], json!(false));
+    assert_eq!(t.call("PUT", &uri, Some(&admin), Some(json!({}))).await.status, StatusCode::BAD_REQUEST);
+
+    // Admin toggles on; the name is untouched, other members see the flag.
+    let name = ws["group"]["name"].clone();
+    let res = t.call("PUT", &uri, Some(&admin), Some(json!({"cycles_enabled":true}))).await;
+    assert_eq!((res.status, res.body["cycles_enabled"].clone(), res.body["name"].clone()), (StatusCode::OK, json!(true), name), "{:?}", res.body);
+    assert_eq!(t.call("GET", "/api/workspace", Some(&member_cookie), None).await.body["group"]["cycles_enabled"], json!(true));
+
+    // Renaming alone keeps the flag; toggling off again works.
+    let res = t.call("PUT", &uri, Some(&admin), Some(json!({"name":"Renamed"}))).await;
+    assert_eq!((res.status, res.body["cycles_enabled"].clone()), (StatusCode::OK, json!(true)));
+    let res = t.call("PUT", &uri, Some(&admin), Some(json!({"cycles_enabled":false}))).await;
+    assert_eq!((res.status, res.body["cycles_enabled"].clone(), res.body["name"].clone()), (StatusCode::OK, json!(false), json!("Renamed")));
+}

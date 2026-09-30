@@ -15,6 +15,11 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-09-30 — Compact relations + Cycles workspace toggle
+- [ux] Task panel → Relations: the empty "No relations" box is gone; a task without relations shows only the header with "+ Add" (add flow unchanged). Sub-tasks/Attachments keep their add row / drop zone (those are actions, not empty placeholders). — `TaskRelations.vue`
+- [feature] **Cycles are a workspace feature, off by default** (not everyone sprints). `groups.cycles_enabled INTEGER NOT NULL DEFAULT 0` (idempotent `ALTER` in `db.rs`; existing workspaces become OFF, the demo seed creates no cycles so stays off). `Group` (`/groups`, `/workspace`) carries `cycles_enabled`; `PUT /groups/{id} {name?, cycles_enabled?}` is Admin-only (non-admin 403, empty body 400) and emits `group_changed` so other clients refetch. Server-side cycle endpoints and data are untouched, so switching it back on shows the existing cycles. — `main.rs`, `db.rs`, `cycles_tests.rs::cycles_workspace_toggle`
+- [frontend] Workspace settings → **Features** (Admins): switch "Cycles — time-boxed sprints with burndown". When off (`cyclesEnabled` in `stores/workspace.ts`) the UI hides: Cycle row in the task panel, cycle chip on rows/cards, table Cycle column (and its entry in the column menu), "Cycle" group-by and cycle filter section, bulk-bar Cycle action and the TopBar "Cycles" button; the `#/p/{id}/cycles` route redirects to the project list and a remembered cycle grouping/filter resets. Estimates are separate (per project) and unaffected. — `WorkspaceSettings.vue`, `App.vue`, `TopBar.vue`, `TaskProperties.vue`, `TaskRowProps.vue`, `TableView.vue`, `DisplayMenu.vue`, `FilterMenu.vue`, `BulkActionBar.vue`
+
 ### 2026-09-30 — Block handle for individual list items
 - [editor] The block handle now targets the individual list / checklist item under the pointer (nested items too), placed at the item's indentation: drag it, or use the menu's Move up/down / Duplicate / Delete — items move within their own list (with their nested children). "+" adds a sibling item below. `listItemAt` + node-selected list items in `selectedBlocks` (`lib/editor/plugins.ts`), `BlockHandle.vue`.
 

@@ -16,7 +16,7 @@ import CyclePicker from '@/components/props/CyclePicker.vue'
 import { estimateScale } from '@/stores/cycles'
 import type { FieldKind, FieldValue, Task, TaskPatch } from '@/lib/types'
 import { FIELD_KINDS, PALETTE, dateLabel, isOverdue, timeAgo } from '@/lib/meta'
-import { canAdminProject, canEditTask, createField, fieldsFor, member, navigate, updateTask } from '@/stores/workspace'
+import { canAdminProject, canEditTask, createField, cyclesEnabled, fieldsFor, member, navigate, updateTask } from '@/stores/workspace'
 
 const props = defineProps<{ task: Task }>()
 // Project ACL: editor+ edits values; only project admins add properties.
@@ -73,7 +73,7 @@ const creator = () => member(props.task.created_by)
           <span class="w-[86px] shrink-0 text-xs text-muted-foreground">Estimate</span>
           <EstimatePicker :model-value="task.estimate" :project-id="task.project_id" :disabled="!canEdit" @update:model-value="patch({ estimate: $event })" />
         </div>
-        <div class="flex h-8 items-center gap-2">
+        <div v-if="cyclesEnabled" class="flex h-8 items-center gap-2">
           <span class="w-[86px] shrink-0 text-xs text-muted-foreground">Cycle</span>
           <CyclePicker :model-value="task.cycle_id" :project-id="task.project_id" :disabled="!canEdit" @update:model-value="patch({ cycle_id: $event })" />
         </div>

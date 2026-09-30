@@ -15,7 +15,7 @@ import CyclePicker from '@/components/props/CyclePicker.vue'
 import { estimateScale } from '@/stores/cycles'
 import { isClosed, isOverdue, taskKey } from '@/lib/meta'
 import type { Field, FieldValue } from '@/lib/types'
-import { activeProject, canAdminProject, canEdit, createTask, data, fieldsFor, newTask, peekTaskId, updateTask, viewTasks } from '@/stores/workspace'
+import { activeProject, canAdminProject, canEdit, createTask, cyclesEnabled, data, fieldsFor, newTask, peekTaskId, updateTask, viewTasks } from '@/stores/workspace'
 import AddFieldPopover from './AddFieldPopover.vue'
 import FieldHeaderMenu from './FieldHeaderMenu.vue'
 import BulkActionBar from './BulkActionBar.vue'
@@ -46,7 +46,8 @@ function toggleColumnVisible(key: string) {
   persistPrefs()
 }
 // Estimate column only while the project uses estimates (stores/cycles.ts).
-const visibleBuiltins = computed(() => BUILTIN_COLUMNS.filter(c => !hidden.value.has(c.key) && (c.key !== 'estimate' || estimateScale(activeProject.value?.id) !== 'off')))
+const builtinColumns = computed(() => BUILTIN_COLUMNS.filter(c => c.key !== 'cycle' || cyclesEnabled.value))
+const visibleBuiltins = computed(() => builtinColumns.value.filter(c => !hidden.value.has(c.key) && (c.key !== 'estimate' || estimateScale(activeProject.value?.id) !== 'off')))
 const visibleFields = computed(() => fields.value.filter(f => !hidden.value.has(fieldKey(f))))
 
 function minWidthOf(key: string) {
@@ -180,7 +181,7 @@ function submitAdd() {
                 </PopoverTrigger>
                 <PopoverContent align="end" class="w-56 p-1.5 shadow-pop">
                   <p class="section-label px-1.5 pb-1 pt-0.5">Show columns</p>
-                  <label v-for="c in BUILTIN_COLUMNS" :key="c.key" class="menu-item cursor-pointer justify-between">
+                  <label v-for="c in builtinColumns" :key="c.key" class="menu-item cursor-pointer justify-between">
                     <span class="truncate">{{ c.label }}</span>
                     <Checkbox :model-value="!hidden.has(c.key)" @update:model-value="toggleColumnVisible(c.key)" />
                   </label>

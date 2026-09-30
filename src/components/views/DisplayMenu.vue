@@ -4,9 +4,10 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Switch } from '@/components/ui/switch'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import type { GroupBy } from '@/lib/types'
-import { filters, groupBy } from '@/stores/workspace'
+import { computed } from 'vue'
+import { cyclesEnabled, filters, groupBy } from '@/stores/workspace'
 
-const groupOptions: { id: GroupBy; label: string }[] = [
+const allGroupOptions: { id: GroupBy; label: string }[] = [
   { id: 'status', label: 'Status' },
   { id: 'priority', label: 'Priority' },
   { id: 'assignee', label: 'Assignee' },
@@ -14,6 +15,7 @@ const groupOptions: { id: GroupBy; label: string }[] = [
   { id: 'cycle', label: 'Cycle' },
   { id: 'none', label: 'None' },
 ]
+const groupOptions = computed(() => allGroupOptions.filter(g => g.id !== 'cycle' || cyclesEnabled.value))
 </script>
 
 <template>

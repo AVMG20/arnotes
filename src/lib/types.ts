@@ -16,7 +16,7 @@ export interface InboxNotification {
   snippet: string; created_at: string; read_at: string | null; archived_at: string | null
   task: { id: number; project_id: number; seq: number; title: string; status: Status; priority: Priority; identifier: string; state_id?: number | null }
 }
-export interface Group { id: number; name: string; role: Role }
+export interface Group { id: number; name: string; role: Role; cycles_enabled?: boolean }
 export interface Project {
   id: number; name: string; description: string; color: string; icon: string
   identifier: string; lead_id: number | null; created_at: string

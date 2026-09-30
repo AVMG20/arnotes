@@ -13,7 +13,7 @@ import CyclesTopBar from '@/components/cycles/CyclesTopBar.vue'
 import NewTaskButton from '@/components/shell/NewTaskButton.vue'
 import type { ViewKind } from '@/lib/types'
 import { cn } from '@/lib/utils'
-import { activeProject, canEdit, data, filters, navigate, newTask, openProject, route } from '@/stores/workspace'
+import { activeProject, canEdit, cyclesEnabled, data, filters, navigate, newTask, openProject, route } from '@/stores/workspace'
 
 defineProps<{ collapsed: boolean }>()
 const emit = defineEmits<{ expand: [] }>()
@@ -63,7 +63,7 @@ const projectPeople = computed(() => {
           @click="openProject(activeProject.id, v.id)">
           <component :is="v.icon" class="size-3.5" /><span class="hidden lg:inline">{{ v.label }}</span>
         </button>
-        <button title="Cycles" class="flex h-6 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+        <button v-if="cyclesEnabled" title="Cycles" class="flex h-6 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
           @click="navigate({ name: 'cycles', projectId: activeProject.id })"><IterationCw class="size-3.5" /><span class="hidden lg:inline">Cycles</span></button>
       </nav>
       <div class="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto sm:ml-2 [&>*]:shrink-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">

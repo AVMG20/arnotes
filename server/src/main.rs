@@ -189,7 +189,9 @@ struct RegisterInput { name: String, email: String, password: String, #[serde(de
 #[derive(Deserialize)]
 struct GroupInput { name: String }
 #[derive(Serialize)]
-struct Group { id: i64, name: String, role: String }
+struct Group { id: i64, name: String, role: String, cycles_enabled: bool }
+#[derive(Deserialize)]
+struct UpdateGroupInput { #[serde(default)] name: Option<String>, #[serde(default)] cycles_enabled: Option<bool> }
 #[derive(Serialize)]
 struct GroupsOutput { groups: Vec<Group>, active_group_id: Option<i64> }
 #[derive(Serialize)]
@@ -347,8 +349,8 @@ async fn register(State(state): State<AppState>, Extension(ClientIp(ip)): Extens
 async fn groups(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<GroupsOutput> {
     let session = session_info(&state, &headers)?;
     state.read(move |db| {
-        let groups = db.prepare("SELECT g.id,g.name,gm.role FROM groups g JOIN group_members gm ON gm.group_id=g.id WHERE gm.member_id=? ORDER BY g.id")?
-            .query_map([session.member_id], |r| Ok(Group { id: r.get(0)?, name: r.get(1)?, role: r.get(2)? }))?
+        let groups = db.prepare("SELECT g.id,g.name,gm.role,g.cycles_enabled FROM groups g JOIN group_members gm ON gm.group_id=g.id WHERE gm.member_id=? ORDER BY g.id")?
+            .query_map([session.member_id], |r| Ok(Group { id: r.get(0)?, name: r.get(1)?, role: r.get(2)?, cycles_enabled: r.get(3)? }))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         // Only report the active group while the member still belongs to it.
         let active_group_id = session.group_id.filter(|id| groups.iter().any(|g| g.id == *id));
@@ -366,7 +368,7 @@ async fn create_group(State(state): State<AppState>, headers: HeaderMap, Json(in
         let id = db.last_insert_rowid();
         db.execute("INSERT INTO group_members(group_id,member_id,role) VALUES(?,?,'Admin')", params![id,member.id])?;
         set_active_group(&db, &headers, id)?;
-        Ok(Json(Group { id, name, role: "Admin".into() }))
+        Ok(Json(Group { id, name, role: "Admin".into(), cycles_enabled: false }))
     }).await
 }
 async fn activate_group(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> ApiResult<ActiveGroupOutput> {
@@ -378,16 +380,19 @@ async fn activate_group(State(state): State<AppState>, headers: HeaderMap, Path(
         Ok(Json(ActiveGroupOutput { active_group_id: id }))
     }).await
 }
-async fn update_group(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<GroupInput>) -> ApiResult<Group> {
+async fn update_group(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<UpdateGroupInput>) -> ApiResult<Group> {
     let member = session_member(&state, &headers)?;
-    let name = security::clean_line(&input.name, "Group name", 1, 100)?;
-    let name = name.as_str().to_owned();
+    let name = input.name.as_deref().map(|n| security::clean_line(n, "Group name", 1, 100).map(|c| c.as_str().to_owned())).transpose()?;
+    let cycles_enabled = input.cycles_enabled;
+    if name.is_none() && cycles_enabled.is_none() { return Err(bad_request("Nothing to update")); }
     state.clone().write(move |db| {
         let role: Option<String> = db.query_row("SELECT role FROM group_members WHERE group_id=? AND member_id=?", params![id,member.id], |r| r.get(0)).optional()?;
         if role.as_deref() != Some("Admin") { return Err(forbidden()); }
-        if db.execute("UPDATE groups SET name=? WHERE id=?", params![name, id])? == 0 { return Err(not_found()); }
+        if let Some(name) = &name { if db.execute("UPDATE groups SET name=? WHERE id=?", params![name, id])? == 0 { return Err(not_found()); } }
+        if let Some(on) = cycles_enabled { if db.execute("UPDATE groups SET cycles_enabled=? WHERE id=?", params![on, id])? == 0 { return Err(not_found()); } }
+        let (name, cycles_enabled): (String, bool) = db.query_row("SELECT name,cycles_enabled FROM groups WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         state.emit(serde_json::json!({"type":"group_changed","group_id":id,"actor_id":member.id}));
-        Ok(Json(Group { id, name, role: "Admin".into() }))
+        Ok(Json(Group { id, name, role: "Admin".into(), cycles_enabled }))
     }).await
 }
 fn invite_record(db: &Connection, token: &str) -> Result<(i64, Option<String>, String), ApiError> {
@@ -444,9 +449,9 @@ async fn accept_invite(State(state): State<AppState>, headers: HeaderMap, Path(t
         // Already a member: just switch to the group and leave the invite unused for someone else.
         let existing: Option<String> = db.query_row("SELECT role FROM group_members WHERE group_id=? AND member_id=?", params![group_id,member.id], |r| r.get(0)).optional()?;
         if let Some(role) = existing {
-            let name = db.query_row("SELECT name FROM groups WHERE id=?", [group_id], |r| r.get(0))?;
+            let (name, cycles_enabled) = db.query_row("SELECT name,cycles_enabled FROM groups WHERE id=?", [group_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
             set_active_group(&db,&headers,group_id)?;
-            return Ok(Json(AcceptOutput { group: Group { id: group_id,name,role }, active_group_id: group_id }));
+            return Ok(Json(AcceptOutput { group: Group { id: group_id,name,role,cycles_enabled }, active_group_id: group_id }));
         }
         let tx = db.transaction()?;
         let invite_id: i64 = token.split_once('.').and_then(|(id, _)| id.parse().ok()).ok_or_else(not_found)?;
@@ -454,11 +459,11 @@ async fn accept_invite(State(state): State<AppState>, headers: HeaderMap, Path(t
             return Err(not_found());
         }
         tx.execute("INSERT OR IGNORE INTO group_members(group_id,member_id,role) VALUES(?,?,'Member')", params![group_id,member.id])?;
-        let name = tx.query_row("SELECT name FROM groups WHERE id=?", [group_id], |r| r.get(0))?;
+        let (name, cycles_enabled) = tx.query_row("SELECT name,cycles_enabled FROM groups WHERE id=?", [group_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         tx.commit()?;
         set_active_group(&db,&headers,group_id)?;
         state.emit(serde_json::json!({"type":"member_changed","group_id":group_id,"member_id":member.id,"actor_id":member.id}));
-        Ok(Json(AcceptOutput { group: Group { id: group_id,name,role: "Member".into() }, active_group_id: group_id }))
+        Ok(Json(AcceptOutput { group: Group { id: group_id,name,role: "Member".into(), cycles_enabled }, active_group_id: group_id }))
     }).await
 }
 
@@ -487,7 +492,7 @@ async fn workspace(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
     state.read(move |db| {
         let role: String = db.query_row("SELECT role FROM group_members WHERE group_id=? AND member_id=?", params![group_id, member.id], |r| r.get(0))
             .optional()?.ok_or_else(|| ApiError(StatusCode::CONFLICT, "No workspace".into()))?;
-        let group_name: String = db.query_row("SELECT name FROM groups WHERE id=?", [group_id], |r| r.get(0))?;
+        let (group_name, cycles_enabled): (String, bool) = db.query_row("SELECT name,cycles_enabled FROM groups WHERE id=?", [group_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         // Project ACL: only projects the caller can access (and their tasks/fields/access lists).
         let visible = access::accessible_project_ids(&db, member.id, group_id, &role)?;
         let mut projects = db.prepare("SELECT id,name,description,color,icon,identifier,lead_id,created_at FROM projects WHERE group_id=? ORDER BY id")?.query_map([group_id], project_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -505,7 +510,7 @@ async fn workspace(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
         let states = states::list_for_group(&db, group_id, &visible)?;
         let relations = states::relations_for_group(&db, group_id, &visible)?;
         let (cycles, estimate_scales) = (cycles::list_for_group(&db, group_id, &visible)?, cycles::scales_for_group(&db, group_id, &visible)?);
-        Ok(Workspace { group: Group { id: group_id, name: group_name, role }, projects, members, tasks, labels, fields, project_members, saved_views, states, relations, cycles, estimate_scales })
+        Ok(Workspace { group: Group { id: group_id, name: group_name, role, cycles_enabled }, projects, members, tasks, labels, fields, project_members, saved_views, states, relations, cycles, estimate_scales })
     }).await.map(Json)
 }
 
