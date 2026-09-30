@@ -30,7 +30,7 @@ pub use tokens::routes as token_routes;
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 const SUPPORTED_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const BODY_LIMIT: usize = 1024 * 1024;
-/// Per token: 120 calls burst, refilled at 2/s (= 120/min).
+/// Per token: 120 messages burst, refilled at 2/s (= 120/min). Batches count per message.
 const RATE_BURST: f64 = 120.0;
 const RATE_PER_SEC: f64 = 2.0;
 
@@ -90,11 +90,12 @@ async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Bytes) 
         Err(e) => return http_error(e.0, &e.1),
     };
     let key = format!("mcp:{}:{}", state.db.path().display(), auth.token_id);
-    if let Err(retry) = security::limiter().hit(&key, RATE_BURST, RATE_PER_SEC) {
+    let too_many = |retry: u64| {
         let mut res = http_error(StatusCode::TOO_MANY_REQUESTS, &format!("Too many requests. Try again in {retry} seconds."));
         if let Ok(v) = HeaderValue::from_str(&retry.to_string()) { res.headers_mut().insert(header::RETRY_AFTER, v); }
-        return res;
-    }
+        res
+    };
+    if let Err(retry) = security::limiter().hit(&key, RATE_BURST, RATE_PER_SEC) { return too_many(retry); }
     if auth.stale {
         let (db, id) = (state.db.clone(), auth.token_id);
         tokio::task::spawn_blocking(move || { let _ = tokens::touch(&db.writer(), id); });
@@ -110,6 +111,13 @@ async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Bytes) 
         Ok(v) => v,
         Err(_) => return (StatusCode::BAD_REQUEST, Json(rpc_error(Value::Null, -32700, "Parse error"))).into_response(),
     };
+    // A batch is charged one rate-limit token per message (the first was taken above), so batching
+    // cannot multiply the per-token ceiling.
+    if let Value::Array(batch) = &message {
+        for _ in 1..batch.len().min(20) {
+            if let Err(retry) = security::limiter().hit(&key, RATE_BURST, RATE_PER_SEC) { return too_many(retry); }
+        }
+    }
     let ctx = tools::Ctx::new(state, auth);
     let reply = match message {
         Value::Array(batch) if !batch.is_empty() && batch.len() <= 20 => {

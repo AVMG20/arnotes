@@ -120,8 +120,8 @@ pub async fn update_me(State(state): State<AppState>, headers: HeaderMap, Json(i
 #[derive(Deserialize)]
 pub struct PasswordInput { current: String, new: String }
 
-/// `PUT /me/password {current, new}` → 204. Verifies the current password, min 8 chars, and signs
-/// the member out of every *other* session.
+/// `PUT /me/password {current, new}` → 204. Verifies the current password, min 8 chars, signs
+/// the member out of every *other* session and revokes all of their MCP tokens.
 pub async fn change_password(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<PasswordInput>) -> Result<StatusCode, ApiError> {
     let member = session_member(&state, &headers)?;
     security::check_password_change_rate(&state.db, member.id)?;
@@ -141,8 +141,10 @@ pub async fn change_password(State(state): State<AppState>, headers: HeaderMap, 
     let token = security::cookie_token(&headers).map(str::to_string);
     state.write_tx(move |db| {
         db.execute("UPDATE members SET password_hash=? WHERE id=?", params![new_hash, member_id])?;
-        // Sign out everywhere else; the current session stays valid.
+        // Sign out everywhere else; the current session stays valid. Personal MCP tokens are bearer
+        // credentials just like a session cookie, so a stolen one must not survive the change either.
         security::revoke_member_sessions(db, member_id, token.as_deref())?;
+        crate::mcp::tokens::revoke_all(db, member_id)?;
         Ok(())
     }).await?;
     Ok(StatusCode::NO_CONTENT)

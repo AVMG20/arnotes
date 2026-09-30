@@ -92,7 +92,8 @@ async fn change(state: &AppState, headers: &HeaderMap, task_id: i64, target: i64
     state.clone().write_tx(move |db| {
         let min = if target == member.id { ProjectRole::Viewer } else { ProjectRole::Editor };
         let (task, _) = access::require_task(db, member.id, group_id, &role, task_id, min)?;
-        if target != member.id && subscribed { access::require_member_access(db, target, group_id, task.project_id)?; }
+        // Both directions: never write a row for someone outside the project (or the workspace).
+        if target != member.id { access::require_member_access(db, target, group_id, task.project_id)?; }
         if set(db, task_id, target, subscribed)? { emit(&state, db, group_id, &task, member.id); }
         Ok(Json(WatchersOutput { member_ids: watcher_ids(db, task_id)? }))
     }).await

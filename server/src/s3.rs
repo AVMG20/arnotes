@@ -172,7 +172,8 @@ SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c96
     async fn upload_puts_a_signed_object_path_style() {
         use axum::{extract::Request, routing::put, Router};
         use std::sync::{Arc, Mutex};
-        let seen: Arc<Mutex<Vec<(String, String, String, Vec<u8>)>>> = Arc::default();
+        type Seen = Arc<Mutex<Vec<(String, String, String, Vec<u8>)>>>; // (method, path, auth header, body)
+        let seen: Seen = Arc::default();
         let log = seen.clone();
         let app = Router::new().route("/{*path}", put(move |req: Request| {
             let log = log.clone();

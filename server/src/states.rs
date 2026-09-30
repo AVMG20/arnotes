@@ -318,6 +318,13 @@ fn task_key(db: &Connection, task_id: i64) -> String {
 fn event(db: &Connection, task_id: i64, actor_id: i64, content: &str) -> rusqlite::Result<()> {
     db.execute("INSERT INTO task_updates(task_id,member_id,kind,content) VALUES(?,?,'event',?)", params![task_id, actor_id, content]).map(|_| ())
 }
+/// Keys named in the two activity entries. Tasks of *different* projects are named neutrally: each
+/// task's activity is readable by everyone who sees that project (Clients included), who may not
+/// see the other project — its identifier and task numbers must not leak through the log.
+fn relation_keys(db: &Connection, a: &tasks::Task, b: &tasks::Task) -> (String, String) {
+    if a.project_id == b.project_id { (task_key(db, a.id), task_key(db, b.id)) }
+    else { ("a task in another project".into(), "a task in another project".into()) }
+}
 /// Activity texts for (source task, related task) of a relation.
 fn relation_texts(kind: &str, key_a: &str, key_b: &str, removed: bool) -> (String, String) {
     let verb = if removed { "removed" } else { "added" };
@@ -360,7 +367,8 @@ pub async fn create_relation(State(state): State<AppState>, headers: HeaderMap, 
     if count >= 200 { return Err(bad_request("Too many relations on this task")); }
     db.execute("INSERT INTO task_relations(task_id,related_id,kind,created_by) VALUES(?,?,?,?)", params![a.id, b.id, kind, actor.id])?;
     let relation = db.query_row("SELECT id,task_id,related_id,kind,created_by,created_at FROM task_relations WHERE id=?", [db.last_insert_rowid()], relation_row)?;
-    let (text_a, text_b) = relation_texts(kind, &task_key(&db, a.id), &task_key(&db, b.id), false);
+    let (key_a, key_b) = relation_keys(&db, a, b);
+    let (text_a, text_b) = relation_texts(kind, &key_a, &key_b, false);
     event(&db, a.id, actor.id, &text_a)?;
     event(&db, b.id, actor.id, &text_b)?;
     emit_relation(&st, group_id, a, b, relation.id, actor.id, false);
@@ -379,7 +387,8 @@ pub async fn delete_relation(State(state): State<AppState>, headers: HeaderMap, 
     let (b, role_b) = access::require_task(&db, actor.id, group_id, &role, relation.related_id, ProjectRole::Viewer)?;
     if role_a < ProjectRole::Editor && role_b < ProjectRole::Editor { return Err(ApiError(StatusCode::FORBIDDEN, "You have view-only access to this project".into())); }
     db.execute("DELETE FROM task_relations WHERE id=?", [id])?;
-    let (text_a, text_b) = relation_texts(&relation.kind, &task_key(&db, a.id), &task_key(&db, b.id), true);
+    let (key_a, key_b) = relation_keys(&db, &a, &b);
+    let (text_a, text_b) = relation_texts(&relation.kind, &key_a, &key_b, true);
     event(&db, a.id, actor.id, &text_a)?;
     event(&db, b.id, actor.id, &text_b)?;
     emit_relation(&st, group_id, &a, &b, id, actor.id, true);

@@ -58,6 +58,18 @@ async fn require_admin(state: &AppState, headers: &HeaderMap) -> Result<i64, Api
     Ok(member.id)
 }
 
+/// Startup notice: without `ARNOTES_ADMIN_EMAILS`, the *first account* becomes instance admin
+/// (backups = the whole database, restore, logs). While sign-up is open and no account exists yet,
+/// whoever registers first — anyone who can reach the instance — gets that. Loud, so it is claimed
+/// before the instance is exposed or pinned to known emails.
+pub fn warn_if_admin_unclaimed(db: &crate::Db) {
+    if !std::env::var("ARNOTES_ADMIN_EMAILS").unwrap_or_default().trim().is_empty() { return; }
+    let accounts: i64 = db.writer().query_row("SELECT COUNT(*) FROM members", [], |r| r.get(0)).unwrap_or(0);
+    if accounts == 0 && crate::security::config().allow_signup {
+        tracing::warn!("no ARNOTES_ADMIN_EMAILS set and no accounts yet: the FIRST account to register becomes the instance admin (database backups, restore, logs). Register yours now, or set ARNOTES_ADMIN_EMAILS / ARNOTES_ALLOW_SIGNUP=0.");
+    }
+}
+
 /// Is this member an instance admin? (`/auth/me` uses it to show the Admin button.)
 pub fn is_admin(db: &Connection, member_id: i64, email: &str) -> bool {
     backup::is_instance_admin(db, member_id, email).unwrap_or(false)

@@ -40,9 +40,13 @@ Projects are **not** visible to the whole workspace — access has to be granted
 - Creating a project: workspace Admin/Member (not Client); the creator becomes project `admin`, the lead
   (if set, on create or update) gets `admin` (Client leads: viewer) unless they already have a row.
 - No access → `404 Not found` (project existence is not leaked); access but role too low → `403`
-  (`"You have view-only access to this project"` / `"Only project admins can do this"`).
+  (`"You have view-only access to this project"` / `"Only project admins can do this"`). Ids in request bodies
+  (`state_id`, `parent_id`, `cycle_id`, `fields`, `label_ids`, `related_id`, …) that belong to **another workspace**
+  are 404 / "Unknown …" exactly like ids that do not exist; only objects of another project of the *same* workspace get the
+  descriptive `400 "… does not belong to this project"`.
 - Per endpoint: reads (activity, attachments) = viewer+; comments = viewer+; task create/patch/delete
-  and `updates` = editor+ (moving a task needs editor on both projects); private description = editor+
+  and `updates` = editor+ (moving a task needs editor on both projects; an assignee without access to the destination
+  is dropped from the moved task and its sub-tasks); private description = editor+
   and never Clients; field create/update/delete and project update/delete = project admin; deleting a
   comment = author or project admin.
 - New assignees / `person` field values must have access to the task's project (viewer is enough) →
@@ -174,7 +178,10 @@ interface ProjectMember { project_id: number; member_id: number; role: ProjectRo
 (`project_prefs` = my favourites and sidebar order, `{project_id, favorite: bool, position: number | null}[]`, only for accessible projects; see "Favourite projects". Projects without a row are not favourites and have no saved place.)
 Returns 409 `{error:"No workspace"}` when the user has no active group (frontend shows onboarding).
 `projects`, `tasks`, `fields` and `project_members` only cover projects the caller can access;
-`members` is the whole workspace (pickers, mentions). `project_members` lists explicit rows only —
+`members` is the whole workspace (pickers, mentions) for employees. **Clients** get only the people on their
+projects — explicit members of their visible projects, workspace Admins (implicit members everywhere) and the
+assignees of the tasks they can see — and every `email` but their own is `''` (a Client never learns the roster
+or addresses of employees and other Clients on unrelated projects). `project_members` lists explicit rows only —
 workspace Admins without a row still have access.
 
 ## Projects
@@ -281,7 +288,7 @@ Delete: the uploader, project editor/admin, or workspace Admin.
   = never clears, otherwise any ISO-8601 datetime (e.g. `new Date().toISOString()`), stored as UTC.
   Emits `member_changed` to every workspace of the member.
 - `PUT /me/password {current, new}` → 204. `400 "Current password is incorrect"`; `429` after 5 attempts (then 1 per minute); new ≥ 8 chars. Signs
-  the member out of every other session (current one stays).
+  the member out of every other session (current one stays) and revokes all of their MCP tokens.
 - `GET /me/scratchpad` → `{content, updated_at}` — the personal Home scratchpad (TipTap JSON string, `''` +
   `updated_at: null` when never saved) of the signed-in member in the **active workspace** (`server/src/scratchpad.rs`,
   table `member_scratchpads`, PK member + group). Private to its owner; Clients have one too.
@@ -389,7 +396,9 @@ One row per task pair (either direction): `blocks` (A blocks B = B is blocked by
   on the related task's project (same workspace). `409 "These tasks are already linked"` when the pair has
   any relation; self-relations `400`; max 200 per task.
 - `DELETE /relations/{id}` → 204 (viewer+ on both tasks, editor on at least one).
-- Both tasks get an activity event ("added blocking WEB-3" / "added blocked by WEB-1"); emits
+- Both tasks get an activity event ("added blocking WEB-3" / "added blocked by WEB-1"); when the two tasks are in
+  different projects the other task is named "a task in another project" (the activity of a task is readable by everyone
+  who sees that project, Clients included, and the other project's identifier and numbering must not leak); emits
   `relation_changed {project_id, task_id, relation_id, related_ids:[a,b], deleted}` once per involved project.
 - Deleting a task cascades its relations. The UI warns (toast) when a task with open blockers is completed.
 
@@ -522,7 +531,8 @@ different emoji per comment; toggling is per member + emoji. Every create/edit/r
 **Watchers** (`server/src/watchers.rs`, table `task_watchers(task_id, member_id, subscribed)`; `subscribed=0` = explicitly unsubscribed).
 - `GET /tasks/{id}/watchers` → `{member_ids}` (viewer+)
 - `PUT /tasks/{id}/watchers/{member_id}` subscribe · `DELETE /tasks/{id}/watchers/{member_id}` unsubscribe → `{member_ids}`.
-  Yourself: viewer+; someone else: editor+ (and they need project access).
+  Yourself: viewer+; someone else: editor+, and they need project access in both directions (`400 "That person
+  has no access to this project"` — no row is ever written for someone outside the project or workspace).
 - Auto-subscribe (only members with project access): creator on create, new assignee, commenters, people mentioned in a
   comment/description. A new involvement re-subscribes someone who unsubscribed. Upgrade backfill: creators, assignees, commenters.
 - Emits `watchers_changed {task_id, project_id, member_ids}`.
@@ -549,15 +559,18 @@ Personal tokens for the MCP server (`POST /mcp`, bearer auth, **not** under `/ap
 `Scopes = {projects: 'all' | number[], project_access: 'read' | 'write', notes: 'none' | 'all' | number[], notes_access: 'read' | 'write'}`
 — always intersected with the owner's current rights (project roles, Client clamp, archived projects, note visibility);
 with `notes: 'all'` project notes also need their project in `projects`; `create_note` needs `notes: 'all'` + write.
-`McpToken = {id, name, prefix ("arnotes_mcp_" + 6 chars), scopes, created_at, last_used_at|null, expires_at|null, expired}`
-- `GET /mcp/tokens` → McpToken[] (own, active workspace, not revoked; newest first)
+`McpToken = {id, name, prefix ("arnotes_mcp_" + 6 chars), scopes, created_at, last_used_at|null, expires_at|null, expired, group_id, group_name}`
+- `GET /mcp/tokens` → McpToken[] (own, **every** workspace, not revoked; newest first — a token made while another
+  workspace was active can always be found and revoked; the UI labels those with the workspace name)
 - `POST /mcp/tokens {name (1–80), scopes, expires_in_days?: 1–365|null}` → `McpToken & {token}` — the token
   (`arnotes_mcp_` + 43 base64url chars, 256 bits) is returned **only here**. Listed project / note ids must be visible to the
   caller (400 otherwise); max 20 active tokens per member (400).
-- `DELETE /mcp/tokens/{id}` → 204 (revoke; own tokens only, else 404). Effective on the next MCP request.
+- `DELETE /mcp/tokens/{id}` → 204 (revoke; own tokens only, else 404). Effective on the next MCP request. A password
+  change (`PUT /me/password`) revokes every token of the member.
 
 `POST /mcp` (outside the `/api` cookie/CSRF guard): `Authorization: Bearer arnotes_mcp_…` only (cookies ignored → 401 with
-`WWW-Authenticate: Bearer`), browser `Origin` must be the app's own (403), 120 req/min per token (429), 1 MB body, JSON-RPC 2.0
+`WWW-Authenticate: Bearer`), browser `Origin` must be the app's own (403), 120 messages/min per token (429; a batch counts
+per message), 1 MB body, JSON-RPC 2.0
 (`initialize`, `notifications/*` → 202, `ping`, `tools/list`, `tools/call`), plain JSON responses, no session id. `GET /mcp` → 405.
 `last_used_at` is written at most once a minute. `/.well-known/*` → 404 JSON (no OAuth).
 
@@ -579,7 +592,7 @@ interface SearchHit {
   title_segments: Segment[]; snippet_segments: Segment[]     // snippet ≈160 chars around the densest match, '…' where cut
   tags?: string[]       // note tags / task label names (lowercase)
   author?: string       // comment author
-  updated_at: string; score: number; typos: number
+  updated_at: string; typos: number   // hits are ranked; no raw score (BM25 statistics span the whole instance)
 }
 interface SearchResponse { hits: SearchHit[]; total: number; counts: Partial<Record<SearchHit['type'], number>> /* before `types` */; took_ms: number }
 ```

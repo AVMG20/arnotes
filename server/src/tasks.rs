@@ -166,6 +166,14 @@ fn project_name(db: &Connection, project_id: i64) -> Result<String, ApiError> {
 pub fn get_field(db: &Connection, id: i64) -> Result<Field, ApiError> {
     db.query_row("SELECT id,project_id,name,kind,options,position FROM fields WHERE id=?", [id], field_row).optional()?.ok_or_else(not_found)
 }
+/// A body-supplied object (field, state, parent task, cycle) that lives in `owner_project` must be
+/// in `project_id`. Objects of another workspace are 404 like unknown ids (no existence oracle);
+/// objects of another project of the same workspace get the `mismatch` 400.
+pub fn require_same_project(db: &Connection, owner_project: i64, group_id: i64, project_id: i64, mismatch: &str) -> Result<(), ApiError> {
+    if owner_project == project_id { return Ok(()); }
+    crate::resource_group(db, owner_project, group_id)?;
+    Err(bad_request(mismatch))
+}
 pub fn field_row(row: &rusqlite::Row) -> rusqlite::Result<Field> {
     let options_text: String = row.get(4)?;
     let options: Vec<FieldOption> = serde_json::from_str(&options_text).unwrap_or_default();
@@ -275,7 +283,7 @@ pub async fn create_task_as(state: &AppState, actor_id: i64, group_id: i64, role
         let mut parent_id = None;
         if let Some(pid) = input.parent_id {
             let parent = get_live_task(&db, pid)?;
-            if parent.project_id != input.project_id { return Err(bad_request("Parent must be in the same project")); }
+            require_same_project(&db, parent.project_id, group_id, input.project_id, "Parent must be in the same project")?;
             parent_id = Some(pid);
         }
         if let Some(ids) = &input.label_ids { for lid in ids { label_group(&db, *lid, group_id)?; } }
@@ -284,7 +292,7 @@ pub async fn create_task_as(state: &AppState, actor_id: i64, group_id: i64, role
                 if value.is_null() { continue; }
                 let field_id: i64 = key.parse().map_err(|_| bad_request("Invalid field id"))?;
                 let field = get_field(&db, field_id)?;
-                if field.project_id != input.project_id { return Err(bad_request("Field does not belong to this project")); }
+                require_same_project(&db, field.project_id, group_id, input.project_id, "Field does not belong to this project")?;
                 validate_field_value(&field, group_id, &db, value)?;
             }
         }
@@ -293,14 +301,14 @@ pub async fn create_task_as(state: &AppState, actor_id: i64, group_id: i64, role
         let wf_state = match input.state_id {
             Some(sid) => {
                 let s = crate::states::get_state(&db, sid)?;
-                if s.project_id != input.project_id { return Err(bad_request("State does not belong to this project")); }
+                require_same_project(&db, s.project_id, group_id, input.project_id, "State does not belong to this project")?;
                 s
             }
             None => crate::states::state_for_category(&db, input.project_id, crate::states::category_for(&status))?,
         };
         let status = crate::states::status_for(&wf_state.category).to_string();
         let estimate = match &input.estimate { Some(v) => crate::cycles::parse_estimate(&db, input.project_id, v)?, None => None };
-        if let Some(cid) = input.cycle_id { crate::cycles::assignable_cycle(&db, cid, input.project_id)?; }
+        if let Some(cid) = input.cycle_id { crate::cycles::assignable_cycle(&db, cid, group_id, input.project_id)?; }
         let seq: i64 = db.query_row("SELECT COALESCE(MAX(seq),0)+1 FROM tasks WHERE project_id=?", [input.project_id], |r| r.get(0))?;
         let position = match input.position {
             Some(p) => p,
@@ -369,7 +377,7 @@ pub async fn patch_task_as(state: &AppState, actor_id: i64, group_id: i64, role:
         if let Some(v) = raw.get("state_id") {
             let sid = v.as_i64().ok_or_else(|| bad_request("Invalid state_id"))?;
             let s = crate::states::get_state(&db, sid)?;
-            if s.project_id != project_id { return Err(bad_request("State does not belong to this project")); }
+            require_same_project(&db, s.project_id, group_id, project_id, "State does not belong to this project")?;
             state_id = Some(s.id);
             status = crate::states::status_for(&s.category).to_string();
         } else if let Some(v) = raw.get("status") {
@@ -399,6 +407,10 @@ pub async fn patch_task_as(state: &AppState, actor_id: i64, group_id: i64, role:
                 if Some(n) != old.assignee_id || project_id != old.project_id { access::require_member_access(&db, n, group_id, project_id)?; }
                 Some(n)
             };
+        } else if project_id != old.project_id {
+            // Moved to another project: an assignee without access there is dropped (the destination's
+            // members must never see, and the assignee must never be notified about, a project they can't open).
+            if let Some(a) = assignee_id { if !access::member_has_project_access(&db, a, group_id, project_id)? { assignee_id = None; } }
         }
         let mut start_date = old.start_date.clone();
         if raw.contains_key("start_date") {
@@ -427,7 +439,7 @@ pub async fn patch_task_as(state: &AppState, actor_id: i64, group_id: i64, role:
                 let n = v.as_i64().ok_or_else(|| bad_request("Invalid parent_id"))?;
                 if n == id { return Err(bad_request("A task cannot be its own parent")); }
                 let parent = get_live_task(&db, n)?;
-                if parent.project_id != project_id { return Err(bad_request("Parent must be in the same project")); }
+                require_same_project(&db, parent.project_id, group_id, project_id, "Parent must be in the same project")?;
                 // Reject cycles (A -> B -> A): walk up from the new parent.
                 let mut cursor = parent.parent_id;
                 for _ in 0..64 {
@@ -456,7 +468,7 @@ pub async fn patch_task_as(state: &AppState, actor_id: i64, group_id: i64, role:
             let v = &raw["cycle_id"];
             cycle_id = if v.is_null() { None } else {
                 let n = v.as_i64().ok_or_else(|| bad_request("Invalid cycle_id"))?;
-                if Some(n) != old.cycle_id || project_id != old.project_id { crate::cycles::assignable_cycle(&db, n, project_id)?; }
+                if Some(n) != old.cycle_id || project_id != old.project_id { crate::cycles::assignable_cycle(&db, n, group_id, project_id)?; }
                 Some(n)
             };
         } else if project_id != old.project_id {
@@ -479,7 +491,7 @@ pub async fn patch_task_as(state: &AppState, actor_id: i64, group_id: i64, role:
             for (key, value) in fields_map {
                 let field_id: i64 = key.parse().map_err(|_| bad_request("Invalid field id"))?;
                 let field = get_field(&db, field_id)?;
-                if field.project_id != project_id { return Err(bad_request("Field does not belong to this project")); }
+                require_same_project(&db, field.project_id, group_id, project_id, "Field does not belong to this project")?;
                 let old_val = old.fields.get(key).cloned();
                 if value.is_null() {
                     if old_val.is_some() { field_changes.push((field, old_val, None)); }

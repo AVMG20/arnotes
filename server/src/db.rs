@@ -270,6 +270,14 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
     }
     db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_group_identifier ON projects(group_id,identifier)", [])?;
     db.execute("CREATE INDEX IF NOT EXISTS idx_projects_group ON projects(group_id,id)", [])?;
+    // Per-request lookups that otherwise scan instance-wide tables (every workspace's rows):
+    // the snapshot's fields + labels, the member's group list, and login by (lower-cased) email.
+    db.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_fields_project ON fields(project_id,position);
+         CREATE INDEX IF NOT EXISTS idx_labels_group ON labels(group_id);
+         CREATE INDEX IF NOT EXISTS idx_group_members_member ON group_members(member_id);
+         CREATE INDEX IF NOT EXISTS idx_members_email_lower ON members(lower(email));",
+    )?;
 
     // --- 5. Ensure every member has a password, fold legacy ungrouped data into a group ---
     // Legacy members without a password get a locked hash ('!' never verifies) so production

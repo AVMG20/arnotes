@@ -181,6 +181,9 @@ pub struct TokenInfo {
     pub last_used_at: Option<String>,
     pub expires_at: Option<String>,
     pub expired: bool,
+    /// Workspace the token is bound to (tokens of every workspace are listed, so none stays hidden).
+    pub group_id: i64,
+    pub group_name: String,
 }
 
 fn token_info(r: &rusqlite::Row) -> rusqlite::Result<TokenInfo> {
@@ -189,20 +192,28 @@ fn token_info(r: &rusqlite::Row) -> rusqlite::Result<TokenInfo> {
         id: r.get(0)?, name: r.get(1)?, prefix: r.get(2)?,
         scopes: serde_json::from_str(&scopes).unwrap_or(Scopes { projects: ProjectScope::Ids(Vec::new()), project_access: Access::Read, notes: NoteScope::Named(NoteWord::None), notes_access: Access::Read }),
         created_at: r.get(4)?, last_used_at: r.get(5)?, expires_at: r.get(6)?, expired: r.get(7)?,
+        group_id: r.get(8)?, group_name: r.get(9)?,
     })
 }
-const INFO_COLS: &str = "id, name, prefix, scopes, created_at, last_used_at, expires_at, expires_at IS NOT NULL AND expires_at <= datetime('now')";
+const INFO_COLS: &str = "t.id, t.name, t.prefix, t.scopes, t.created_at, t.last_used_at, t.expires_at, t.expires_at IS NOT NULL AND t.expires_at <= datetime('now'), t.group_id, g.name";
+const INFO_FROM: &str = "mcp_tokens t JOIN groups g ON g.id = t.group_id";
 
 fn load_info(db: &Connection, id: i64) -> Result<TokenInfo, ApiError> {
-    db.query_row(&format!("SELECT {INFO_COLS} FROM mcp_tokens WHERE id = ?"), [id], token_info).optional()?.ok_or_else(not_found)
+    db.query_row(&format!("SELECT {INFO_COLS} FROM {INFO_FROM} WHERE t.id = ?"), [id], token_info).optional()?.ok_or_else(not_found)
 }
 
-/// `GET /mcp/tokens` → the caller's tokens for the active workspace (revoked ones omitted).
+/// Revokes every active token of a member (password change).
+pub fn revoke_all(db: &Connection, member_id: i64) -> rusqlite::Result<usize> {
+    db.execute("UPDATE mcp_tokens SET revoked_at = datetime('now') WHERE member_id = ? AND revoked_at IS NULL", [member_id])
+}
+
+/// `GET /mcp/tokens` → all of the caller's tokens, every workspace (revoked ones omitted), so a
+/// token made while another workspace was active can always be found and revoked.
 pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Vec<TokenInfo>> {
-    let (member, group_id, _) = active_group(&state, &headers)?;
+    let (member, _, _) = active_group(&state, &headers)?;
     state.read(move |db| {
-        let rows = db.prepare(&format!("SELECT {INFO_COLS} FROM mcp_tokens WHERE member_id = ? AND group_id = ? AND revoked_at IS NULL ORDER BY id DESC"))?
-            .query_map(params![member.id, group_id], token_info)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let rows = db.prepare(&format!("SELECT {INFO_COLS} FROM {INFO_FROM} WHERE t.member_id = ? AND t.revoked_at IS NULL ORDER BY t.id DESC"))?
+            .query_map(params![member.id], token_info)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(Json(rows))
     }).await
 }

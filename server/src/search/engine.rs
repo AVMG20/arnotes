@@ -92,7 +92,7 @@ pub struct Query {
 }
 
 #[derive(Debug)]
-pub struct Hit { pub doc: u32, pub score: f64, pub typos: u32 }
+pub struct Hit { pub doc: u32, pub typos: u32 }
 
 #[derive(Debug, Default)]
 pub struct Results {
@@ -291,7 +291,7 @@ impl Engine {
         });
         res.total = candidates.len();
         res.hits = candidates.into_iter().skip(q.offset).take(q.limit)
-            .map(|(doc, score, typos, _)| Hit { doc, score: if score == f64::MAX { 1e9 } else { score }, typos }).collect();
+            .map(|(doc, _, typos, _)| Hit { doc, typos }).collect();
         res
     }
 }

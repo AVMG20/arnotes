@@ -21,7 +21,7 @@ interface Scopes {
   notes_access: 'read' | 'write'
 }
 interface McpToken {
-  id: number; name: string; prefix: string; scopes: Scopes
+  id: number; name: string; prefix: string; scopes: Scopes; group_id: number; group_name: string
   created_at: string; last_used_at: string | null; expires_at: string | null; expired: boolean
 }
 
@@ -139,6 +139,7 @@ const box = 'size-3.5 rounded accent-[var(--primary)]'
           <p class="flex items-center gap-2 truncate text-[13px] font-medium">
             {{ t.name }} <code class="text-[11px] font-normal text-faint">{{ t.prefix }}…</code>
             <span v-if="t.expired" class="rounded bg-destructive/15 px-1.5 text-[11px] font-normal text-destructive">Expired</span>
+            <span v-if="t.group_id !== data.group.id" class="truncate rounded bg-accent px-1.5 text-[11px] font-normal text-muted-foreground" :title="`Bound to the ${t.group_name} workspace`">{{ t.group_name }}</span>
           </p>
           <p class="truncate text-xs text-muted-foreground">{{ summary(t.scopes) }}</p>
           <p class="truncate text-[11px] text-faint">
