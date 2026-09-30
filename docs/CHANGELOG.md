@@ -15,6 +15,10 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-09-30 — Reasoning level per workspace, arrow keys in the Inbox
+- [feature] Workspace settings → AI → **Reasoning**: Off (default) · Minimal · Low · Medium · High · Extra high (OpenRouter's effort levels). Stored in `group_ai_settings.reasoning` (added by migration), `GET/PUT /workspace/ai` `reasoning` + `reasoning_levels`; applies to the server key too. Off sends `{enabled: false}` (→ `{effort: "low", exclude: true}` → none on 400/422), a level sends `{effort, exclude: true}` (→ none). — `ai_settings.rs`, `ai.rs`, `WorkspaceAiSettings.vue`
+- [ux] Inbox: ↑/↓ move through the list like j/k (hint updated). — `InboxPage.vue`
+
 ### 2026-09-30 — Top bar people → Access, theme per user
 - [ux] Project top bar avatar stack: no green presence dots (they piled up in the overlap); offline people are greyed out (`MemberAvatar presence="dim"`: grayscale + darker, still opaque), online people come first. Clicking the stack opens Project settings → Access (`#/p/{id}/settings/{tab}` now selects a settings tab). — `TopBar.vue`, `MemberAvatar.vue`, `ProjectSettings.vue`, `stores/workspace.ts`, `lib/types.ts`
 - [ux] Removed "Appearance → Dark theme" from Workspace settings: the theme is a personal choice (Profile → Theme: Light / Dark / System) and now defaults to **System** instead of Dark. — `WorkspaceSettings.vue`, `lib/theme.ts`

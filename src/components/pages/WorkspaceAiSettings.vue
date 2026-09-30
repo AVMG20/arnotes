@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Workspace settings → AI (Admins): OpenRouter key (write-only; shown as …abcd), model picker fed by
-// `/api/workspace/ai/models?q=` and the "Improve text" prompt (server/src/ai_settings.rs).
+// `/api/workspace/ai/models?q=`, reasoning level and the "Improve text" prompt (server/src/ai_settings.rs).
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { Check, ChevronsUpDown, ExternalLink, KeyRound, Loader2, RotateCcw, Search, Sparkles, TriangleAlert } from '@lucide/vue'
 import { toast } from 'vue-sonner'
@@ -16,6 +16,9 @@ interface AiSettings {
   model: string | null
   effective_model: string | null
   default_model: string
+  /** OpenRouter reasoning effort; null = off (default). */
+  reasoning: string | null
+  reasoning_levels: string[]
   improve_prompt: string
   default_improve_prompt: string
   source: 'workspace' | 'env' | 'none'
@@ -29,6 +32,7 @@ const saving = ref(false)
 const keyDraft = ref('')
 const replacingKey = ref(false)
 const modelDraft = ref<string | null>(null)
+const reasoningDraft = ref<string | null>(null)
 const promptDraft = ref('')
 const keyInput = ref<HTMLInputElement>()
 
@@ -37,6 +41,7 @@ function apply(s: AiSettings) {
   keyDraft.value = ''
   replacingKey.value = !s.has_key
   modelDraft.value = s.model
+  reasoningDraft.value = s.reasoning
   promptDraft.value = s.improve_prompt
 }
 onMounted(async () => {
@@ -45,8 +50,14 @@ onMounted(async () => {
 
 const keyDirty = computed(() => replacingKey.value && !!keyDraft.value.trim())
 const modelDirty = computed(() => !!settings.value && modelDraft.value !== settings.value.model)
+const reasoningDirty = computed(() => !!settings.value && reasoningDraft.value !== settings.value.reasoning)
 const promptDirty = computed(() => !!settings.value && promptDraft.value.trim() !== settings.value.improve_prompt.trim())
-const dirty = computed(() => keyDirty.value || modelDirty.value || promptDirty.value)
+const dirty = computed(() => keyDirty.value || modelDirty.value || reasoningDirty.value || promptDirty.value)
+const REASONING_LABELS: Record<string, string> = { minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high' }
+const reasoningOptions = computed(() => [
+  { value: null as string | null, label: 'Off' },
+  ...(settings.value?.reasoning_levels ?? []).map(l => ({ value: l as string | null, label: REASONING_LABELS[l] ?? l })),
+])
 const promptIsDefault = computed(() => !!settings.value && promptDraft.value.trim() === settings.value.default_improve_prompt)
 
 async function save(body?: Record<string, unknown>) {
@@ -56,6 +67,7 @@ async function save(body?: Record<string, unknown>) {
   if (!body) {
     if (keyDirty.value) payload.api_key = keyDraft.value.trim()
     if (modelDirty.value) payload.model = modelDraft.value
+    if (reasoningDirty.value) payload.reasoning = reasoningDraft.value
     if (promptDirty.value) payload.improve_prompt = promptIsDefault.value ? null : promptDraft.value.trim()
   }
   if (!Object.keys(payload).length) return
@@ -246,6 +258,17 @@ function contextLabel(n: number | null | undefined) {
               </PopoverContent>
             </Popover>
             <p v-if="settings.source === 'env' && !settings.has_key" class="mt-1 text-[11px] text-faint">The model applies once a workspace key is set; the server key uses its own model.</p>
+          </div>
+
+          <!-- Reasoning -->
+          <div>
+            <label class="mb-1.5 block text-xs text-muted-foreground">Reasoning</label>
+            <nav class="flex w-fit flex-wrap items-center rounded-lg bg-muted p-0.5" aria-label="Reasoning">
+              <button v-for="o in reasoningOptions" :key="o.value ?? 'off'" type="button" :aria-pressed="reasoningDraft === o.value"
+                class="h-6 rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+                :class="reasoningDraft === o.value && 'bg-background text-foreground shadow-sm'" @click="reasoningDraft = o.value">{{ o.label }}</button>
+            </nav>
+            <p class="mt-1 text-[11px] text-faint">How much the model thinks before it writes. Off is fastest and enough for improving text; models that can't turn it off use Low automatically. Higher levels are slower and cost more, and may time out on long thinking.</p>
           </div>
 
           <!-- Improve prompt -->

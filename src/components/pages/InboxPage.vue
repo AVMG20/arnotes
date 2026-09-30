@@ -19,7 +19,7 @@ import {
 /*
  * Personal hub: Activity (notification cards) + cross-project task lists (Assigned / Mentioned /
  * Created). Clicking anything opens the task in the TaskPeek panel (`peekTaskId`).
- * Keys: j/k move, Enter/o open, e archive, r read/unread, Shift+R mark all read.
+ * Keys: j/k or ↑/↓ move, Enter/o open, e archive, r read/unread, Shift+R mark all read.
  */
 type Tab = 'activity' | 'assigned' | 'mentioned' | 'created'
 const props = defineProps<{ tab?: Tab }>()
@@ -149,10 +149,10 @@ function move(delta: number) {
 function onKey(e: KeyboardEvent) {
   if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target)) return
   if (document.querySelector('[role=menu], [role=listbox]')) return
-  // Other dialogs block us; the task panel doesn't (so j/k can step through the inbox).
+  // Other dialogs block us; the task panel doesn't (so j/k and ↑/↓ can step through the inbox).
   if (document.querySelector('[role=dialog]') && peekTaskId.value == null) return
   const key = e.key
-  if (key === 'j' || key === 'k') { e.preventDefault(); move(key === 'j' ? 1 : -1); return }
+  if (key === 'j' || key === 'k' || key === 'ArrowDown' || key === 'ArrowUp') { e.preventDefault(); move(key === 'j' || key === 'ArrowDown' ? 1 : -1); return }
   if ((key === 'Enter' || key === 'o') && selected.value != null && peekTaskId.value == null) { e.preventDefault(); openSelected(); return }
   if (tab.value !== 'activity') return
   if (key === 'R') { e.preventDefault(); markAllRead(); return }
@@ -222,7 +222,7 @@ function onKey(e: KeyboardEvent) {
           <button v-if="inboxFilter !== 'all' || showArchived" type="button" class="text-xs text-primary hover:underline" @click="inboxFilter = 'all'; showArchived = false">Show all activity</button>
         </div>
         <p v-if="dayGroups.length" class="mt-4 flex flex-wrap justify-center gap-x-3 gap-y-1 text-[11px] text-faint">
-          <span><span class="kbd">J</span> <span class="kbd">K</span> move</span><span><span class="kbd">Enter</span> open</span>
+          <span><span class="kbd">↑</span> <span class="kbd">↓</span> / <span class="kbd">J</span> <span class="kbd">K</span> move</span><span><span class="kbd">Enter</span> open</span>
           <span><span class="kbd">E</span> archive</span><span><span class="kbd">R</span> read</span><span><span class="kbd">Shift</span> <span class="kbd">R</span> all read</span>
         </p>
       </div>

@@ -164,10 +164,23 @@ async fn workspace_key_wins_over_env_and_improve_uses_the_workspace_prompt() {
     {
         let seen = seen.lock().unwrap();
         let tries: Vec<&Value> = seen.iter().rev().take(2).map(|(_, b)| &b["reasoning"]).collect();
-        assert_eq!(tries, [&json!({"effort": "low"}), &json!({"enabled": false})]);
+        assert_eq!(tries, [&json!({"effort": "low", "exclude": true}), &json!({"enabled": false})]);
     }
     let res = t.send(&app, send("PUT", "/api/workspace/ai", &admin, Some(json!({"model": null})))).await;
     assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+
+    // Reasoning level per workspace: off by default, a level is sent as its effort; bad values are refused.
+    let res = t.send(&app, send("GET", "/api/workspace/ai", &admin, None)).await;
+    assert_eq!((res.body["reasoning"].clone(), res.body["reasoning_levels"][0].clone()), (Value::Null, json!("minimal")));
+    let res = t.send(&app, send("PUT", "/api/workspace/ai", &admin, Some(json!({"reasoning": "ultra"})))).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+    let res = t.send(&app, send("PUT", "/api/workspace/ai", &admin, Some(json!({"reasoning": "Medium"})))).await;
+    assert_eq!((res.status, res.body["reasoning"].clone()), (StatusCode::OK, json!("medium")));
+    let res = t.send(&app, send("POST", "/api/ai/stream", &member, Some(improve.clone()))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    assert_eq!(seen.lock().unwrap().last().unwrap().1["reasoning"], json!({"effort": "medium", "exclude": true}));
+    let res = t.send(&app, send("PUT", "/api/workspace/ai", &admin, Some(json!({"reasoning": "off"})))).await;
+    assert_eq!((res.status, res.body["reasoning"].clone()), (StatusCode::OK, Value::Null));
 
     // The other workspace still uses the env key and the default prompt.
     let res = t.send(&app, send("POST", "/api/ai/stream", &admin_b, Some(improve))).await;

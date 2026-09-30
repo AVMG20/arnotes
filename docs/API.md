@@ -668,15 +668,18 @@ clients and tests.
   Empty `context` → `400`.
 
 ### Workspace AI settings (`server/src/ai_settings.rs`)
-Workspace **Admins** only (`403` for Members/Clients). Table `group_ai_settings(group_id PK, api_key, model, improve_prompt,
+Workspace **Admins** only (`403` for Members/Clients). Table `group_ai_settings(group_id PK, api_key, model, reasoning, improve_prompt,
 updated_at, updated_by)`. The key is write-only: it is stored as given (so it is also in backups) and never returned or logged.
 - `GET /workspace/ai` → `{has_key, key_hint: "…abcd" | null, model: string | null, effective_model: string | null,
-  default_model, improve_prompt, default_improve_prompt, source: "workspace" | "env" | "none"}` (`improve_prompt` is the
+  default_model, reasoning: string | null, reasoning_levels: string[], improve_prompt, default_improve_prompt, source: "workspace" | "env" | "none"}` (`improve_prompt` is the
   effective one; `effective_model` is what requests use now, null when AI is off).
-- `PUT /workspace/ai {api_key?, model?, improve_prompt?}` → same shape. A missing field is unchanged; `api_key: null` / `""`
-  removes the key, `model: null` / `""` = default, `improve_prompt: null` / `""` (or the default text) = default. Validation
+- `PUT /workspace/ai {api_key?, model?, reasoning?, improve_prompt?}` → same shape. A missing field is unchanged; `api_key: null` / `""`
+  removes the key, `model: null` / `""` = default, `reasoning: null` / `"off"` = off (default) or one of `minimal | low | medium | high | xhigh`, `improve_prompt: null` / `""` (or the default text) = default. Validation
   (`400`): key ≤ 200 printable ASCII characters without spaces, model id `^[a-z0-9._-]+/[A-Za-z0-9._:-]+$`, prompt ≤ 4000
-  characters. Emits `{type: "ai_config_changed", group_id, actor_id}` to employees (clients refetch `/ai/config`).
+  characters. Reasoning is sent to the provider as OpenRouter's `reasoning`: off → `{enabled: false}` (retried as
+  `{effort: "low", exclude: true}` for models that always reason, then without the parameter), a level →
+  `{effort, exclude: true}` (then without); it applies to the server key too.
+  Emits `{type: "ai_config_changed", group_id, actor_id}` to employees (clients refetch `/ai/config`).
 - `GET /workspace/ai/models?q=` → `[{id, name, context_length: number | null, input_price: number | null, output_price: number | null}]` (prices in USD per 1M prompt / completion tokens from OpenRouter's `pricing`; `null` = missing or variable, e.g. `openrouter/auto`): OpenRouter's public model list
   (`GET https://openrouter.ai/api/v1/models`, no key needed), cached in memory for 1 h, invalid ids dropped, sorted by
   name; every whitespace-separated term of `q` must match the id or name (case-insensitive); ≤ 100 results. `502` when

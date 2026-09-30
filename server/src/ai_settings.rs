@@ -1,9 +1,9 @@
 //! Per-workspace AI settings (API in `docs/API.md` → "Workspace AI"): an OpenRouter API key, the
-//! model and the editor's "Improve" prompt. Workspace Admins only. The key is write-only: reads
+//! model, the reasoning level and the editor's "Improve" prompt. Workspace Admins only. The key is write-only: reads
 //! return `has_key` + a `…abcd` hint, never the key. Resolution per request lives in `ai.rs`
 //! (`AiConfig::resolve`: workspace key → env config → disabled).
 //!
-//! * `GET /workspace/ai`, `PUT /workspace/ai {api_key?: string|null, model?: string|null, improve_prompt?: string|null}`
+//! * `GET /workspace/ai`, `PUT /workspace/ai {api_key?: string|null, model?: string|null, reasoning?: string|null, improve_prompt?: string|null}`
 //! * `GET /workspace/ai/models?q=` — OpenRouter's public model list (`GET {base}/models`), proxied
 //!   and cached in memory for an hour; works without a key.
 //!
@@ -38,8 +38,15 @@ pub fn init_schema(db: &Connection) -> rusqlite::Result<()> {
            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
            updated_by INTEGER REFERENCES members(id) ON DELETE SET NULL
          );",
-    )
+    )?;
+    if !crate::db::has_column(db, "group_ai_settings", "reasoning")? {
+        db.execute("ALTER TABLE group_ai_settings ADD COLUMN reasoning TEXT", [])?;
+    }
+    Ok(())
 }
+
+/// OpenRouter reasoning effort levels a workspace can pick; none stored = reasoning off.
+pub const REASONING_LEVELS: [&str; 5] = ["minimal", "low", "medium", "high", "xhigh"];
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -47,13 +54,13 @@ pub fn routes() -> Router<AppState> {
         .route("/workspace/ai/models", get(models))
 }
 
-/// Stored settings of one workspace (all optional).
+/// Stored settings of one workspace (all optional; `reasoning` None = off).
 #[derive(Default, Clone)]
-pub struct WorkspaceAi { pub api_key: Option<String>, pub model: Option<String>, pub improve_prompt: Option<String> }
+pub struct WorkspaceAi { pub api_key: Option<String>, pub model: Option<String>, pub reasoning: Option<String>, pub improve_prompt: Option<String> }
 
 pub fn load(db: &Connection, group_id: i64) -> Result<WorkspaceAi, ApiError> {
-    let row = db.query_row("SELECT api_key, model, improve_prompt FROM group_ai_settings WHERE group_id=?", [group_id], |r| {
-        Ok(WorkspaceAi { api_key: r.get(0)?, model: r.get(1)?, improve_prompt: r.get(2)? })
+    let row = db.query_row("SELECT api_key, model, reasoning, improve_prompt FROM group_ai_settings WHERE group_id=?", [group_id], |r| {
+        Ok(WorkspaceAi { api_key: r.get(0)?, model: r.get(1)?, reasoning: r.get(2)?, improve_prompt: r.get(3)? })
     }).optional()?;
     Ok(row.unwrap_or_default())
 }
@@ -74,6 +81,9 @@ pub struct SettingsOutput {
     /// What requests use right now (null when AI is disabled).
     effective_model: Option<String>,
     default_model: &'static str,
+    /// OpenRouter reasoning effort (`minimal`…`xhigh`); null = off (the default). Applies to both keys.
+    reasoning: Option<String>,
+    reasoning_levels: [&'static str; 5],
     improve_prompt: String,
     default_improve_prompt: &'static str,
     /// `workspace` (own key) | `env` (server key) | `none` (disabled).
@@ -88,6 +98,8 @@ fn output(state: &AppState, ws: &WorkspaceAi) -> SettingsOutput {
         model: ws.model.clone(),
         effective_model: resolved.as_ref().map(|r| r.model.clone()),
         default_model: ai::DEFAULT_MODEL,
+        reasoning: ws.reasoning.clone(),
+        reasoning_levels: REASONING_LEVELS,
         improve_prompt: ws.improve_prompt.clone().unwrap_or_else(|| ai::DEFAULT_IMPROVE_PROMPT.into()),
         default_improve_prompt: ai::DEFAULT_IMPROVE_PROMPT,
         source: resolved.map(|r| r.source).unwrap_or("none"),
@@ -116,6 +128,7 @@ fn double_option<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<String
 pub struct SettingsInput {
     #[serde(default, deserialize_with = "double_option")] api_key: Option<Option<String>>,
     #[serde(default, deserialize_with = "double_option")] model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")] reasoning: Option<Option<String>>,
     #[serde(default, deserialize_with = "double_option")] improve_prompt: Option<Option<String>>,
 }
 
@@ -138,6 +151,12 @@ fn clean_model(value: Option<String>) -> Result<Option<String>, ApiError> {
     if !valid_model(&model) { return Err(bad_request("Invalid model id (expected provider/model)")); }
     Ok(Some(model))
 }
+/// `None`/"off"/empty = reasoning off.
+fn clean_reasoning(value: Option<String>) -> Result<Option<String>, ApiError> {
+    let Some(level) = value.map(|v| v.trim().to_lowercase()).filter(|v| !v.is_empty() && v != "off" && v != "none") else { return Ok(None) };
+    if !REASONING_LEVELS.contains(&level.as_str()) { return Err(bad_request("Invalid reasoning level (off, minimal, low, medium, high or xhigh)")); }
+    Ok(Some(level))
+}
 /// Empty (or the default itself) = back to the default.
 fn clean_prompt(value: Option<String>) -> Result<Option<String>, ApiError> {
     let Some(prompt) = value.map(|p| p.trim().replace("\r\n", "\n")).filter(|p| !p.is_empty()) else { return Ok(None) };
@@ -151,18 +170,20 @@ pub async fn put_settings(State(state): State<AppState>, headers: HeaderMap, Jso
     let (actor, group_id) = require_admin(&state, &headers).await?;
     let key = input.api_key.map(clean_key).transpose()?;
     let model = input.model.map(clean_model).transpose()?;
+    let reasoning = input.reasoning.map(clean_reasoning).transpose()?;
     let prompt = input.improve_prompt.map(clean_prompt).transpose()?;
     let st = state.clone();
     let ws = state.write_tx(move |db| {
         let mut ws = load(db, group_id)?;
         if let Some(k) = key { ws.api_key = k; }
         if let Some(m) = model { ws.model = m; }
+        if let Some(r) = reasoning { ws.reasoning = r; }
         if let Some(p) = prompt { ws.improve_prompt = p; }
         db.execute(
-            "INSERT INTO group_ai_settings(group_id, api_key, model, improve_prompt, updated_at, updated_by) VALUES(?,?,?,?,datetime('now'),?)
-             ON CONFLICT(group_id) DO UPDATE SET api_key=excluded.api_key, model=excluded.model, improve_prompt=excluded.improve_prompt,
+            "INSERT INTO group_ai_settings(group_id, api_key, model, reasoning, improve_prompt, updated_at, updated_by) VALUES(?,?,?,?,?,datetime('now'),?)
+             ON CONFLICT(group_id) DO UPDATE SET api_key=excluded.api_key, model=excluded.model, reasoning=excluded.reasoning, improve_prompt=excluded.improve_prompt,
                updated_at=excluded.updated_at, updated_by=excluded.updated_by",
-            params![group_id, ws.api_key, ws.model, ws.improve_prompt, actor],
+            params![group_id, ws.api_key, ws.model, ws.reasoning, ws.improve_prompt, actor],
         )?;
         // Employees refetch `/ai/config` (never carries the key).
         st.emit(json!({"type": "ai_config_changed", "group_id": group_id, "actor_id": actor, "audience": "employees"}));

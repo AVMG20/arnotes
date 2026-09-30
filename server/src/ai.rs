@@ -64,7 +64,7 @@ pub struct Inner {
 pub struct AiConfig(Arc<Inner>);
 
 /// The upstream one request goes to.
-pub struct Resolved { api_key: String, base_url: String, pub model: String, pub source: &'static str }
+pub struct Resolved { api_key: String, base_url: String, pub model: String, pub source: &'static str, reasoning: Option<String> }
 
 impl AiConfig {
     pub fn from_env() -> Self {
@@ -100,9 +100,9 @@ impl AiConfig {
         self.0.client.as_ref()?;
         if let Some(key) = ws.api_key.as_deref() {
             let model = ws.model.clone().unwrap_or_else(|| DEFAULT_MODEL.into());
-            return Some(Resolved { api_key: key.into(), base_url: self.0.workspace_base.clone(), model, source: "workspace" });
+            return Some(Resolved { api_key: key.into(), base_url: self.0.workspace_base.clone(), model, source: "workspace", reasoning: ws.reasoning.clone() });
         }
-        self.0.env.as_ref().map(|e| Resolved { api_key: e.api_key.clone(), base_url: e.base_url.clone(), model: e.model.clone(), source: "env" })
+        self.0.env.as_ref().map(|e| Resolved { api_key: e.api_key.clone(), base_url: e.base_url.clone(), model: e.model.clone(), source: "env", reasoning: ws.reasoning.clone() })
     }
 }
 
@@ -287,16 +287,23 @@ pub(crate) fn upstream_unreachable(e: impl std::fmt::Display) -> ApiError {
     ApiError(StatusCode::BAD_GATEWAY, "Could not reach the AI provider. Try again.".into())
 }
 
-/// OpenRouter reasoning settings, tried in order while the upstream answers 400/422: off (a rewrite
-/// needs no thinking, and a reasoning model such as `tencent/hy4-preview` otherwise thinks for
-/// minutes before its first word — long enough for a proxy like Cloudflare to drop the silent
-/// response with a 520/524), low for models that always reason (OpenAI o-series reject "off"),
-/// then no setting for providers that don't know the parameter.
-fn reasoning_variants() -> [Option<Value>; 3] { [Some(json!({"enabled": false})), Some(json!({"effort": "low"})), None] }
+/// OpenRouter reasoning settings, tried in order while the upstream answers 400/422.
+/// Workspace default = off: a rewrite needs no thinking, and a reasoning model such as
+/// `tencent/hy4-preview` otherwise thinks for minutes before its first word — long enough for a
+/// proxy like Cloudflare to drop the silent response with a 520/524. Off falls back to low for
+/// models that always reason (OpenAI o-series reject "off"). A chosen level is sent as
+/// `{effort, exclude: true}` (the thinking itself is never shown). Last try: no setting, for
+/// providers that don't know the parameter.
+fn reasoning_variants(level: Option<&str>) -> Vec<Option<Value>> {
+    match level {
+        None => vec![Some(json!({"enabled": false})), Some(json!({"effort": "low", "exclude": true})), None],
+        Some(level) => vec![Some(json!({"effort": level, "exclude": true})), None],
+    }
+}
 
 /// POSTs a chat completion with the first reasoning setting the model accepts (any upstream status).
 async fn send(client: &reqwest::Client, s: &Resolved, body: &Value) -> Result<reqwest::Response, ApiError> {
-    let variants = reasoning_variants();
+    let variants = reasoning_variants(s.reasoning.as_deref());
     let last = variants.len() - 1;
     for (i, reasoning) in variants.into_iter().enumerate() {
         let mut body = body.clone();
