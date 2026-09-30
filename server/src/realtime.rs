@@ -71,6 +71,9 @@ pub struct Event {
     pub invalidate: bool,
     /// Personal event (inbox `notification`): only sockets of this member receive it.
     pub target_member_id: Option<i64>,
+    /// Workspace-wide but employees only (`"audience":"employees"` in the payload, e.g. workspace
+    /// notes): workspace Clients never receive it.
+    pub employees_only: bool,
     pub payload: Payload,
 }
 
@@ -84,7 +87,8 @@ pub fn publish(tx: &broadcast::Sender<Event>, value: Value) {
     let project_id = if matches!(kind, "project_deleted" | "project_access_changed") { None } else { value.get("project_id").and_then(Value::as_i64) };
     let invalidate = matches!(kind, "member_changed" | "group_changed" | "project_changed" | "project_deleted" | "project_members_changed" | "project_access_changed");
     let target_member_id = value.get("target_member_id").and_then(Value::as_i64);
-    let _ = tx.send(Event { group_id, project_id, origin: None, invalidate, target_member_id, payload: Payload::Json(value.to_string().into()) });
+    let employees_only = value.get("audience").and_then(Value::as_str) == Some("employees");
+    let _ = tx.send(Event { group_id, project_id, origin: None, invalidate, target_member_id, employees_only, payload: Payload::Json(value.to_string().into()) });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -142,7 +146,7 @@ impl HubInner {
         online.sort_by_key(|e| e.member_id);
         if let Some(prev) = self.last.get(&group_id) { if **prev == online { return prev.clone(); } }
         let online = Arc::new(online);
-        let _ = tx.send(Event { group_id, project_id: None, origin: None, invalidate: false, target_member_id: None, payload: Payload::Presence(online.clone()) });
+        let _ = tx.send(Event { group_id, project_id: None, origin: None, invalidate: false, target_member_id: None, employees_only: false, payload: Payload::Presence(online.clone()) });
         if online.is_empty() { self.last.remove(&group_id); } else { self.last.insert(group_id, online.clone()); }
         online
     }
@@ -329,6 +333,8 @@ impl Conn {
         // Project access filter: events about a project (tasks, comments, typing, drafts, fields…)
         // only reach members who can access that project.
         if let Some(project_id) = event.project_id { if !self.project_visible(state, project_id) { return Outcome::Skip; } }
+        // Employees-only events (workspace notes): never to workspace Clients.
+        if event.employees_only && self.role != "Admin" && self.role != "Member" { return Outcome::Skip; }
         match &event.payload {
             Payload::Json(text) => Outcome::Send(text.to_string()),
             Payload::Presence(entries) => Outcome::Send(self.render_presence(state, entries)),
@@ -336,7 +342,7 @@ impl Conn {
     }
 
     fn relay(&self, state: &AppState, project_id: i64, value: Value) {
-        let _ = state.events.send(Event { group_id: self.group_id, project_id: Some(project_id), origin: Some(self.id), invalidate: false, target_member_id: None, payload: Payload::Json(value.to_string().into()) });
+        let _ = state.events.send(Event { group_id: self.group_id, project_id: Some(project_id), origin: Some(self.id), invalidate: false, target_member_id: None, employees_only: false, payload: Payload::Json(value.to_string().into()) });
     }
 
     /// Handle one inbound text message. Junk, oversized, unauthorized or rate-limited input is ignored.

@@ -75,6 +75,7 @@ export type Route =
   | { name: 'inbox' }
   | { name: 'profile' }
   | { name: 'settings' }
+  | { name: 'notes'; noteId?: number | null; trash?: boolean }
 
 export interface Filters {
   search: string
@@ -87,3 +88,19 @@ export interface Filters {
   showCompleted: boolean
   showSubtasks: boolean
 }
+
+// ---------- notes (docs/NOTES_SPEC.md §2) ----------
+export type NoteVisibility = 'private' | 'workspace' | 'project'
+export interface NoteSummary {
+  id: number; title: string; excerpt: string; tags: string[]; pinned: boolean
+  visibility: NoteVisibility; project_id: number | null; author_id: number | null
+  created_at: string; updated_at: string
+  /** Only on `GET /notes/trash` entries. */
+  deleted_at?: string | null
+}
+export interface Note extends NoteSummary { content: string; can_edit: boolean }
+export type NotePatch = Partial<Pick<Note, 'title' | 'content' | 'pinned' | 'visibility' | 'project_id'>>
+/** `GET /notes/search` hit; `snippet` wraps matched terms in \u0001…\u0002. */
+export interface NoteSearchHit { id: number; title: string; snippet: string; tags: string[]; updated_at: string }
+export interface NoteTagCount { tag: string; count: number }
+export interface NoteUpload { id: number; name: string; mime: string; size: number; url: string }

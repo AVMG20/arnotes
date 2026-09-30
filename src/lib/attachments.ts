@@ -1,6 +1,6 @@
 // Task attachment helpers: upload with progress (XHR — fetch has no upload progress), URLs,
 // formatting and file-type classification. Backend contract: docs/API.md → Attachments.
-import type { Component } from 'vue'
+import { ref, type Component } from 'vue'
 import { File as FileIcon, FileArchive, FileCode, FileImage, FileMusic, FileSpreadsheet, FileText, FileVideoCamera } from '@lucide/vue'
 import { ApiError } from '@/lib/api'
 import type { Attachment } from '@/lib/types'
@@ -71,4 +71,19 @@ export function namePastedFile(file: File) {
   const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-')
   const ext = file.type.split('/')[1]?.replace('jpeg', 'jpg') || 'png'
   return new File([file], `pasted-${stamp}.${ext}`, { type: file.type })
+}
+
+/** Bumped after an upload made outside the attachments section (e.g. an image pasted into a description). */
+export const attachmentsChanged = ref(0)
+
+/**
+ * Uploader for rich text editors on a task (description, comments): the file becomes a task
+ * attachment and the editor references it inline (image or file chip) by its `/api/attachments/{id}` URL.
+ */
+export function taskUploader(taskId: number) {
+  return async (file: File) => {
+    const [created] = await uploadAttachment(taskId, file, () => {}).promise
+    attachmentsChanged.value++
+    return created ? { url: attachmentUrl(created), name: created.filename, mime: created.mime, size: created.size } : null
+  }
 }

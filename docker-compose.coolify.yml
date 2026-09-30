@@ -43,6 +43,10 @@ services:
       - FOLIO_BACKUP_KEEP=${FOLIO_BACKUP_KEEP:-7}
       - FOLIO_ADMIN_EMAILS=${FOLIO_ADMIN_EMAILS:-}
       - FOLIO_LOG_JSON=${FOLIO_LOG_JSON:-0}
+      # Optional AI writing assistant (any OpenAI-compatible API). Empty key = disabled.
+      - FOLIO_AI_API_KEY=${FOLIO_AI_API_KEY:-}
+      - FOLIO_AI_BASE_URL=${FOLIO_AI_BASE_URL:-https://openrouter.ai/api/v1}
+      - FOLIO_AI_MODEL=${FOLIO_AI_MODEL:-openai/gpt-4o-mini}
     volumes:
       # Database, uploads and backups. Back this volume up (Coolify → Storages).
       - folio-data:/data

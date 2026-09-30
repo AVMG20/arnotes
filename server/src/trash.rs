@@ -131,7 +131,7 @@ fn sweep_files(db: Db) {
     tokio::task::spawn_blocking(move || { if let Ok(conn) = lock(&db) { crate::attachments::drain_trash(&conn); } });
 }
 
-/// Hourly: permanently deletes tasks that have been in the trash longer than the retention.
+/// Hourly: permanently deletes tasks (and notes) that have been in the trash longer than the retention.
 pub fn spawn_purge(db: Db) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(3600));
@@ -145,6 +145,12 @@ pub fn spawn_purge(db: Db) {
                     Ok(n) if n > 0 => { tracing::info!(tasks = n, "trash purged"); crate::attachments::drain_trash(&conn); }
                     Ok(_) => {}
                     Err(e) => tracing::error!(error = %e, "trash purge error"),
+                }
+                // Notes trash (notes.rs), same retention.
+                match crate::notes::purge_expired(&conn, retention_days()) {
+                    Ok(n) if n > 0 => { tracing::info!(notes = n, "notes trash purged"); crate::attachments::drain_trash(&conn); }
+                    Ok(_) => {}
+                    Err(e) => tracing::error!(error = %e, "notes trash purge error"),
                 }
             }).await;
         }

@@ -19,3 +19,6 @@ server/tj.txt
 server/*.txt
 *cookie*.txt
 cj.txt
+
+# Agent worktrees
+.claude/worktrees/

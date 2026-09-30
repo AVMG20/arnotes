@@ -5,10 +5,11 @@ import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
-import TaskRichEditor from '@/components/TaskRichEditor.vue'
-import TaskRichView from '@/components/TaskRichView.vue'
+import RichEditor from '@/components/editor/RichEditor.vue'
+import RichView from '@/components/editor/RichView.vue'
 import EmojiPicker from '@/components/task/EmojiPicker.vue'
 import { patch, post } from '@/lib/api'
+import { taskUploader } from '@/lib/attachments'
 import { confirmDialog } from '@/lib/confirm'
 import { timeAgo } from '@/lib/meta'
 import type { CommentItem, Member, Reaction } from '@/lib/types'
@@ -34,7 +35,8 @@ const fail = (e: unknown) => toast.error(e instanceof Error ? e.message : String
 const editing = ref(false)
 const editDraft = ref('')
 const saving = ref(false)
-const editor = ref<InstanceType<typeof TaskRichEditor>>()
+const editor = ref<InstanceType<typeof RichEditor>>()
+const upload = computed(() => taskUploader(props.comment.task_id))
 function startEdit() {
   editDraft.value = props.comment.content
   editing.value = true
@@ -89,7 +91,7 @@ const repliers = computed(() => [...new Set(props.replies.map(r => r.member_id))
 const replying = ref(false)
 const replyDraft = ref('')
 const sendingReply = ref(false)
-const replyEditor = ref<InstanceType<typeof TaskRichEditor>>()
+const replyEditor = ref<InstanceType<typeof RichEditor>>()
 function startReply() {
   replying.value = true
   collapsed.value = false
@@ -135,9 +137,9 @@ defineExpose({ startReply })
               <button v-if="canDelete" type="button" class="grid size-5 place-items-center rounded text-faint hover:bg-background hover:text-destructive" title="Delete comment" @click="remove"><Trash2 class="size-3" /></button>
             </div>
           </div>
-          <TaskRichView v-if="!editing" :content="comment.content" small empty="" />
+          <RichView v-if="!editing" :content="comment.content" small empty="" />
           <div v-else @keydown.esc.stop.prevent="editing = false">
-            <TaskRichEditor ref="editor" variant="compact" label="Edit comment" placeholder="Edit comment…" :model-value="editDraft" :mentionables="mentionables"
+            <RichEditor ref="editor" preset="simple" variant="compact" label="Edit comment" placeholder="Edit comment…" :model-value="editDraft" :mentionables="mentionables" :upload="upload" ai
               @update:model-value="v => (editDraft = v)" @submit="saveEdit" />
             <div class="mt-1 flex items-center justify-end gap-1">
               <span class="mr-auto text-[11px] text-faint">Esc to cancel</span>
@@ -177,8 +179,8 @@ defineExpose({ startReply })
               @change="c => emit('change', c)" @remove="c => emit('remove', c)" />
             <button v-if="replies.length > 3" type="button" class="text-[11px] text-faint hover:text-foreground" @click="collapsed = true">Hide replies</button>
             <div v-if="replying" class="flex items-end gap-1.5" @keydown.esc.stop.prevent="cancelReply">
-              <TaskRichEditor ref="replyEditor" class="min-w-0 flex-1" variant="compact" label="Reply" placeholder="Reply…"
-                :model-value="replyDraft" :mentionables="mentionables" @update:model-value="onReplyDraft" @submit="sendReply" @blur="stopTyping(comment.task_id)" />
+              <RichEditor ref="replyEditor" class="min-w-0 flex-1" preset="simple" variant="compact" label="Reply" placeholder="Reply…"
+                :model-value="replyDraft" :mentionables="mentionables" :upload="upload" ai @update:model-value="onReplyDraft" @submit="sendReply" @blur="stopTyping(comment.task_id)" />
               <Button size="sm" class="h-8 px-2.5 text-xs" :disabled="!replyDraft || sendingReply" @click="sendReply">Reply</Button>
             </div>
             <button v-else-if="replies.length" type="button" class="flex items-center gap-1 text-[11px] text-faint hover:text-foreground" @click="startReply">

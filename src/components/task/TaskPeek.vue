@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import ProjectIcon from '@/components/ProjectIcon.vue'
-import TaskRichEditor from '@/components/TaskRichEditor.vue'
+import RichEditor from '@/components/editor/RichEditor.vue'
 import TaskSubtasks from '@/components/task/TaskSubtasks.vue'
 import TaskRelations from '@/components/task/TaskRelations.vue'
 import { ListChecks } from '@lucide/vue'
@@ -20,6 +20,7 @@ import TaskActivity from '@/components/task/TaskActivity.vue'
 import TaskWatchers from '@/components/task/TaskWatchers.vue'
 import TaskProperties from '@/components/task/TaskProperties.vue'
 import { get, put } from '@/lib/api'
+import { taskUploader } from '@/lib/attachments'
 import { taskKey } from '@/lib/meta'
 import type { Member } from '@/lib/types'
 import { canEditTask, data, deleteTask, member, memberHasAccess, peekTaskId, project, taskById, taskUrl, updateTask, viewTasks } from '@/stores/workspace'
@@ -125,6 +126,8 @@ const editingText = computed(() => {
 const conflict = computed(() => (descFocused.value && !!remoteDesc.value) || (titleFocused.value && !!remoteTitle.value))
 /** People with access to this task's project (for @mentions). */
 const mentionables = computed(() => (task.value ? data.value.members.filter(m => memberHasAccess(m.id, task.value!.project_id)) : []))
+/** Images/files pasted, dropped or attached in the description become task attachments shown inline. */
+const upload = computed(() => (task.value ? taskUploader(task.value.id) : undefined))
 
 // ---------- private notes (employees only), collapsed, lazy-loaded ----------
 const notesOpen = ref(false)
@@ -234,8 +237,9 @@ onUnmounted(() => { if (task.value) saveDescription(task.value.id); clearTimeout
               </div>
             </div>
 
-            <TaskRichEditor :key="task.id" :model-value="descShown" placeholder="Add description, or type / for blocks…" label="Description"
-              :editable="canEdit" :mentionables="mentionables" @update:model-value="onDescInput" @focus="onDescFocus" @blur="onDescBlur" />
+            <RichEditor :key="task.id" preset="simple" :model-value="descShown" placeholder="Add description, or type / for blocks…" label="Description"
+              :editable="canEdit" :mentionables="mentionables" :upload="upload" ai
+              @update:model-value="onDescInput" @focus="onDescFocus" @blur="onDescBlur" />
 
             <TaskAttachments :task="task" class="mt-5" />
 

@@ -20,6 +20,11 @@ r2d2 = "0.8"
 r2d2_sqlite = "0.35"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+# Notes: `#tag` extraction (same pattern as the frontend, docs/NOTES_SPEC.md §1)
+regex = "1"
+# AI proxy (ai.rs): OpenAI-compatible upstream, streamed. rustls only, no OpenSSL.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

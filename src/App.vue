@@ -7,6 +7,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { Button } from '@/components/ui/button'
 import AppSidebar from '@/components/shell/AppSidebar.vue'
 import TopBar from '@/components/shell/TopBar.vue'
+import WorkspaceSkeleton from '@/components/shell/WorkspaceSkeleton.vue'
 import AuthScreen from '@/components/shell/AuthScreen.vue'
 import LandingPage from '@/components/shell/LandingPage.vue'
 import Onboarding from '@/components/shell/Onboarding.vue'
@@ -22,6 +23,7 @@ import CalendarView from '@/components/views/CalendarView.vue'
 import TimelineView from '@/components/views/TimelineView.vue'
 import HomePage from '@/components/pages/HomePage.vue'
 import InboxPage from '@/components/pages/InboxPage.vue'
+import NotesPage from '@/components/notes/NotesPage.vue'
 import ProfilePage from '@/components/pages/ProfilePage.vue'
 import MembersPage from '@/components/pages/MembersPage.vue'
 import WorkspaceSettings from '@/components/pages/WorkspaceSettings.vue'
@@ -101,10 +103,12 @@ function onKey(e: KeyboardEvent) {
     else if (key === 'm') navigate({ name: 'my-tasks' })
     else if (key === 's') navigate({ name: 'settings' })
     else if (key === 'i') navigate({ name: 'inbox' })
+    else if (key === 'n') navigate({ name: 'notes' })
     return
   }
   if (key === 'g') { pendingG = true; clearTimeout(gTimer); gTimer = setTimeout(() => (pendingG = false), 800); return }
   if (e.key === '?') { e.preventDefault(); shortcutsOpen.value = true }
+  else if (route.value.name === 'notes' && (key === 'c' || key === '/')) return // NotesPage: new note / focus search
   else if (key === 'c') { e.preventDefault(); newTask() }
   else if (key === '/') { e.preventDefault(); commandOpen.value = true }
   else if (key === '[') collapsed.value = !collapsed.value
@@ -151,7 +155,7 @@ const currentView = computed(() => (route.value.name === 'project' ? views[route
           <TopBar class="min-w-0 flex-1 md:flex-none" :collapsed="collapsed" @expand="collapsed = false" />
         </div>
 
-        <div v-if="loading" class="grid flex-1 place-items-center text-muted-foreground"><Loader2 class="size-5 animate-spin" /></div>
+        <WorkspaceSkeleton v-if="loading" />
         <div v-else-if="loadError" class="grid flex-1 place-items-center">
           <div class="text-center">
             <p class="font-medium">Couldn't load the workspace</p>
@@ -163,6 +167,7 @@ const currentView = computed(() => (route.value.name === 'project' ? views[route
           <component :is="currentView" v-if="currentView && activeProject" :key="activeProject.id" />
           <ProjectSettings v-else-if="route.name === 'project-settings' && activeProject" :key="`s${activeProject.id}`" />
           <InboxPage v-else-if="route.name === 'inbox' || route.name === 'my-tasks'" />
+          <NotesPage v-else-if="route.name === 'notes'" />
           <ProfilePage v-else-if="route.name === 'profile'" />
           <MembersPage v-else-if="route.name === 'members'" />
           <WorkspaceSettings v-else-if="route.name === 'settings'" />

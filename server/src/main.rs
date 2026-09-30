@@ -19,11 +19,13 @@ use axum::{extract::DefaultBodyLimit, Extension};
 use tower_http::{catch_panic::CatchPanicLayer, services::{ServeDir, ServeFile}};
 
 mod access;
+mod ai;
 mod attachments;
 mod backup;
 mod comments;
 mod db;
 mod inbox;
+mod notes;
 mod ops;
 mod pool;
 mod profile;
@@ -50,6 +52,8 @@ struct AppState {
     /// process-wide env var, since tests run concurrently). Gates `demo_enabled` in `/auth/config`
     /// and whether `POST /auth/demo` exists at all (404 when off).
     demo_enabled: bool,
+    /// AI proxy config (ai.rs), from `FOLIO_AI_*` at startup; tests may swap it.
+    ai: ai::AiConfig,
 }
 
 impl AppState {
@@ -658,6 +662,7 @@ fn open_state_with(db_path: &str, demo: bool) -> Result<AppState, Box<dyn std::e
     watchers::init_schema(&conn)?;
     trash::init_schema(&conn)?;
     views::init_schema(&conn)?;
+    notes::init_schema(&conn)?; // before the attachment sweep: it knows note attachment files too
     attachments::startup_sweep(&conn);
     tracing::info!(dir = %upload_dir.display(), "attachments directory");
     let _ = dummy_password_hash();
@@ -670,7 +675,7 @@ fn open_state_with(db_path: &str, demo: bool) -> Result<AppState, Box<dyn std::e
     let (events, _) = broadcast::channel(1024);
     let readers = env::var("FOLIO_DB_READERS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(8);
     let db = pool::Database::new(conn, db_path, readers)?;
-    Ok(AppState { db, events, demo_enabled: demo })
+    Ok(AppState { db, events, demo_enabled: demo, ai: ai::AiConfig::from_env() })
 }
 
 /// Deletes the SQLite file (+ `-wal`/`-shm` sidecars) and empties the uploads directory, so a demo
@@ -750,6 +755,19 @@ fn build_app(state: AppState) -> Router {
         .route("/tasks/{id}/attachments", get(attachments::list)
             .post(attachments::upload).layer(DefaultBodyLimit::max(attachments::body_limit())))
         .route("/attachments/{id}", get(attachments::download).delete(attachments::delete))
+        // Notes (notes.rs) + AI (ai.rs)
+        .route("/notes", get(notes::list).post(notes::create))
+        .route("/notes/tags", get(notes::tags))
+        .route("/notes/search", get(notes::search))
+        .route("/notes/trash", get(notes::trash))
+        .route("/notes/{id}", get(notes::get).patch(notes::patch).delete(notes::soft_delete))
+        .route("/notes/{id}/restore", post(notes::restore))
+        .route("/notes/{id}/permanent", axum::routing::delete(notes::purge))
+        .route("/notes/{id}/attachments", post(notes::upload).layer(DefaultBodyLimit::max(attachments::body_limit())))
+        .route("/note-attachments/{id}", get(notes::download))
+        .route("/ai/config", get(ai::config))
+        .route("/ai/stream", post(ai::stream))
+        .route("/ai/json", post(ai::json_action))
         // Inbox (inbox.rs) + profile (profile.rs)
         .route("/inbox", get(inbox::list))
         .route("/inbox/count", get(inbox::count))

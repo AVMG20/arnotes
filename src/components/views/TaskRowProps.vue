@@ -4,6 +4,7 @@ import type { FieldValue, Task } from '@/lib/types'
 import { checklistProgress, isOverdue } from '@/lib/meta'
 import { blockedTaskIds } from '@/stores/states'
 import { ListChecks } from '@lucide/vue'
+import { isNarrow } from '@/lib/viewport'
 import { canEdit, fieldsFor, updateTask } from '@/stores/workspace'
 import LabelPicker from '@/components/props/LabelPicker.vue'
 import PriorityPicker from '@/components/props/PriorityPicker.vue'
@@ -18,7 +19,9 @@ function hasValue(value: unknown) {
   return value !== undefined && value !== null && value !== '' && !(Array.isArray(value) && value.length === 0)
 }
 const filledFields = computed(() => fieldsFor(props.task.project_id).filter(f => hasValue(props.task.fields[String(f.id)])))
-const visibleFields = computed(() => (props.dense ? filledFields.value.slice(0, 3) : filledFields.value))
+// Phone list rows only have room for the essentials (date + assignee); the rest is in the task panel.
+const compactRow = computed(() => isNarrow.value && !props.dense)
+const visibleFields = computed(() => (compactRow.value ? [] : props.dense ? filledFields.value.slice(0, 3) : filledFields.value))
 const hiddenCount = computed(() => filledFields.value.length - visibleFields.value.length)
 
 const checklist = computed(() => checklistProgress(props.task.description))
@@ -28,16 +31,16 @@ function setField(id: number, value: FieldValue) { updateTask(props.task.id, { f
 
 <template>
   <div :class="['props-quiet', dense ? 'flex flex-wrap items-center gap-0.5' : 'flex items-center gap-0.5 overflow-hidden']">
-    <span v-if="blocked" class="inline-flex h-5 shrink-0 items-center rounded bg-destructive/15 px-1.5 text-[11px] font-medium text-destructive" title="Has open blockers">Blocked</span>
-    <span v-if="checklist" class="inline-flex h-5 shrink-0 items-center gap-0.5 px-1 text-[11px] tabular-nums" :class="checklist.done === checklist.total ? 'text-emerald-500' : 'text-faint'" title="Checklist">
+    <span v-if="blocked && !compactRow" class="inline-flex h-5 shrink-0 items-center rounded bg-destructive/15 px-1.5 text-[11px] font-medium text-destructive" title="Has open blockers">Blocked</span>
+    <span v-if="checklist && !compactRow" class="inline-flex h-5 shrink-0 items-center gap-0.5 px-1 text-[11px] tabular-nums" :class="checklist.done === checklist.total ? 'text-emerald-500' : 'text-faint'" title="Checklist">
       <ListChecks class="size-3" />{{ checklist.done }}/{{ checklist.total }}
     </span>
-    <LabelPicker v-if="task.label_ids.length" :model-value="task.label_ids" compact :disabled="!canEdit"
+    <LabelPicker v-if="task.label_ids.length && !compactRow" :model-value="task.label_ids" compact :disabled="!canEdit"
       @update:model-value="v => updateTask(task.id, { label_ids: v })" />
     <FieldValueEditor v-for="f in visibleFields" :key="f.id" :field="f" :model-value="task.fields[String(f.id)]" :disabled="!canEdit"
       @update:model-value="v => setField(f.id, v)" />
-    <span v-if="hiddenCount" class="px-0.5 text-[11px] text-faint">+{{ hiddenCount }}</span>
-    <PriorityPicker :model-value="task.priority" compact :disabled="!canEdit" @update:model-value="v => updateTask(task.id, { priority: v })" />
+    <span v-if="hiddenCount && !compactRow" class="px-0.5 text-[11px] text-faint">+{{ hiddenCount }}</span>
+    <PriorityPicker v-if="!compactRow" :model-value="task.priority" compact :disabled="!canEdit" @update:model-value="v => updateTask(task.id, { priority: v })" />
     <DatePicker :model-value="task.due_date" compact :overdue="isOverdue(task)" :disabled="!canEdit" @update:model-value="v => updateTask(task.id, { due_date: v })" />
     <AssigneePicker :model-value="task.assignee_id" :project-id="task.project_id" compact :disabled="!canEdit" @update:model-value="v => updateTask(task.id, { assignee_id: v })" />
   </div>

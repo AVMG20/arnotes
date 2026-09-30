@@ -7,6 +7,7 @@ import { Switch } from '@/components/ui/switch'
 import { Button } from '@/components/ui/button'
 import type { Label } from '@/lib/types'
 import { PALETTE } from '@/lib/meta'
+import HexColorInput from '@/components/HexColorInput.vue'
 import { dark, data, deleteLabel, createLabel, isAdmin, renameGroup, updateLabel } from '@/stores/workspace'
 
 const nameDraft = ref(data.value.group.name)
@@ -61,10 +62,11 @@ async function addLabel() {
               <PopoverTrigger as-child :disabled="!isAdmin">
                 <button type="button" class="size-3.5 shrink-0 rounded-full" :style="{ background: l.color }" :disabled="!isAdmin" />
               </PopoverTrigger>
-              <PopoverContent align="start" class="w-44 p-2 shadow-pop">
+              <PopoverContent align="start" class="w-44 space-y-2 p-2 shadow-pop">
                 <div class="grid grid-cols-6 gap-1.5">
                   <button v-for="c in PALETTE" :key="c" type="button" class="size-5 rounded-full" :style="{ background: c }" @click="recolorLabel(l, c)" />
                 </div>
+                <HexColorInput :model-value="l.color" @update:model-value="recolorLabel(l, $event)" />
               </PopoverContent>
             </Popover>
             <input :value="l.name" :disabled="!isAdmin" class="h-7 flex-1 rounded bg-transparent px-1 text-[13px] outline-none focus:bg-accent disabled:opacity-80"
@@ -75,7 +77,17 @@ async function addLabel() {
           </div>
           <p v-if="!data.labels.length" class="px-3 py-4 text-center text-xs text-faint">No labels yet</p>
           <div v-if="isAdmin" class="flex h-10 items-center gap-2 px-3">
-            <span class="size-3.5 shrink-0 rounded-full border border-dashed" :style="{ borderColor: newLabelColor }" />
+            <Popover>
+              <PopoverTrigger as-child>
+                <button type="button" class="size-3.5 shrink-0 rounded-full border border-dashed" title="Colour" :style="{ borderColor: newLabelColor, background: `${newLabelColor}33` }" />
+              </PopoverTrigger>
+              <PopoverContent align="start" class="w-44 space-y-2 p-2 shadow-pop">
+                <div class="grid grid-cols-6 gap-1.5">
+                  <button v-for="c in PALETTE" :key="c" type="button" class="size-5 rounded-full" :style="{ background: c }" @click="newLabelColor = c" />
+                </div>
+                <HexColorInput v-model="newLabelColor" />
+              </PopoverContent>
+            </Popover>
             <input v-model="newLabelName" placeholder="New label name" class="h-7 flex-1 bg-transparent text-[13px] outline-none placeholder:text-faint" @keydown.enter.prevent="addLabel" />
             <button type="button" class="grid size-6 shrink-0 place-items-center rounded text-faint hover:bg-accent hover:text-foreground" title="Add label" @click="addLabel"><Plus class="size-3.5" /></button>
           </div>

@@ -5,6 +5,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import StatusIcon from '@/components/props/StatusIcon.vue'
 import { addDays, priorityMeta, taskKey, todayISO } from '@/lib/meta'
 import type { Task } from '@/lib/types'
+import { isNarrow } from '@/lib/viewport'
 import { activeProject, canEdit, newTask, peekTaskId, updateTask, viewTasks } from '@/stores/workspace'
 import TaskContextMenu from './TaskContextMenu.vue'
 
@@ -23,6 +24,16 @@ function shiftMonth(n: number) {
   cursor.value = d.toLocaleDateString('en-CA')
 }
 function goToday() { cursor.value = todayISO() }
+
+// Phones: a one-week agenda list instead of the 7x6 month grid.
+const weekDays = computed(() => {
+  const offset = (new Date(`${cursor.value}T12:00:00`).getDay() + 6) % 7
+  const start = addDays(cursor.value, -offset)
+  return Array.from({ length: 7 }, (_, i) => addDays(start, i))
+})
+const fmt = (d: string, o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en', o).format(new Date(`${d}T12:00:00`))
+const headerLabel = computed(() => (isNarrow.value ? `${fmt(weekDays.value[0], { month: 'short', day: 'numeric' })} – ${fmt(weekDays.value[6], { month: 'short', day: 'numeric' })}` : monthLabel.value))
+function shift(n: number) { isNarrow.value ? (cursor.value = addDays(cursor.value, n * 7)) : shiftMonth(n) }
 
 const tasksByDate = computed(() => {
   const map = new Map<string, Task[]>()
@@ -54,23 +65,49 @@ function addOnDay(day: string) {
     <div class="flex min-w-0 flex-1 flex-col">
       <div class="flex h-9 shrink-0 items-center gap-1.5 border-b px-3">
         <CalendarDays class="size-3.5 text-faint" />
-        <span class="text-[13px] font-semibold">{{ monthLabel }}</span>
+        <span class="text-[13px] font-semibold">{{ headerLabel }}</span>
         <div class="ml-1 flex gap-0.5">
-          <button type="button" class="grid size-6 place-items-center rounded hover:bg-accent" @click="shiftMonth(-1)"><ChevronLeft class="size-3.5" /></button>
-          <button type="button" class="grid size-6 place-items-center rounded hover:bg-accent" @click="shiftMonth(1)"><ChevronRight class="size-3.5" /></button>
+          <button type="button" class="grid size-6 place-items-center rounded hover:bg-accent" @click="shift(-1)"><ChevronLeft class="size-3.5" /></button>
+          <button type="button" class="grid size-6 place-items-center rounded hover:bg-accent" @click="shift(1)"><ChevronRight class="size-3.5" /></button>
         </div>
         <button type="button" class="chip chip-ghost h-6" @click="goToday">Today</button>
-        <button type="button" class="ml-auto grid size-6 place-items-center rounded text-faint hover:bg-accent hover:text-foreground" :title="sideOpen ? 'Hide unscheduled' : 'Show unscheduled'" @click="sideOpen = !sideOpen">
+        <button v-if="!isNarrow" type="button" class="ml-auto grid size-6 place-items-center rounded text-faint hover:bg-accent hover:text-foreground" :title="sideOpen ? 'Hide unscheduled' : 'Show unscheduled'" @click="sideOpen = !sideOpen">
           <PanelRightClose v-if="sideOpen" class="size-3.5" />
           <PanelRightOpen v-else class="size-3.5" />
         </button>
       </div>
 
-      <div class="grid shrink-0 grid-cols-7 border-b text-center text-[11px] text-faint">
+      <div v-if="isNarrow" class="min-h-0 flex-1 overflow-y-auto">
+        <section v-for="day in weekDays" :key="day" class="border-b">
+          <div class="sticky top-0 z-10 flex h-8 items-center gap-2 bg-background px-3">
+            <span class="grid size-5 place-items-center rounded-full text-[11px] tabular-nums" :class="day === todayISO() ? 'bg-primary font-semibold text-primary-foreground' : 'text-muted-foreground'">{{ Number(day.slice(8)) }}</span>
+            <span class="text-xs font-medium" :class="day === todayISO() ? 'text-foreground' : 'text-muted-foreground'">{{ fmt(day, { weekday: 'long' }) }}</span>
+            <button v-if="canEdit" type="button" class="ml-auto grid size-6 place-items-center rounded text-faint hover:bg-accent hover:text-foreground" aria-label="Add task" @click="addOnDay(day)"><Plus class="size-3.5" /></button>
+          </div>
+          <TaskContextMenu v-for="t in tasksByDate.get(day) ?? []" :key="t.id" :task="t">
+            <button type="button" class="flex h-9 w-full items-center gap-2 border-l-2 px-3 text-left text-[13px] hover:bg-hover" :style="{ borderLeftColor: priorityMeta(t.priority).color }" @click="peekTaskId = t.id">
+              <StatusIcon :status="t.status" :state-id="t.state_id" />
+              <span class="min-w-0 flex-1 truncate">{{ t.title }}</span>
+              <span class="task-key shrink-0">{{ taskKey(t, activeProject ?? undefined) }}</span>
+            </button>
+          </TaskContextMenu>
+          <p v-if="!(tasksByDate.get(day)?.length)" class="px-3 pb-2 text-xs text-faint">No tasks</p>
+        </section>
+        <div v-if="noDueDate.length" class="pb-4">
+          <p class="flex h-8 items-center gap-1.5 px-3 text-xs font-semibold"><Inbox class="size-3.5 text-faint" /> No due date <span class="text-faint">({{ noDueDate.length }})</span></p>
+          <TaskContextMenu v-for="t in noDueDate" :key="t.id" :task="t">
+            <button type="button" class="flex h-9 w-full items-center gap-2 px-3 text-left text-[13px] hover:bg-hover" @click="peekTaskId = t.id">
+              <StatusIcon :status="t.status" :state-id="t.state_id" /><span class="truncate">{{ t.title }}</span>
+            </button>
+          </TaskContextMenu>
+        </div>
+      </div>
+
+      <div v-if="!isNarrow" class="grid shrink-0 grid-cols-7 border-b text-center text-[11px] text-faint">
         <span v-for="d in ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']" :key="d" class="py-1">{{ d }}</span>
       </div>
 
-      <div class="grid min-h-0 flex-1 grid-cols-7" style="grid-template-rows: repeat(6, 1fr);">
+      <div v-if="!isNarrow" class="grid min-h-0 flex-1 grid-cols-7" style="grid-template-rows: repeat(6, 1fr);">
         <div
           v-for="day in days" :key="day"
           class="group flex min-h-0 flex-col overflow-hidden border-r border-b p-1 last:border-r-0"
@@ -119,7 +156,7 @@ function addOnDay(day: string) {
       </div>
     </div>
 
-    <div v-if="sideOpen" class="flex w-64 shrink-0 flex-col border-l">
+    <div v-if="sideOpen && !isNarrow" class="flex w-64 shrink-0 flex-col border-l">
       <div class="flex h-9 shrink-0 items-center gap-1.5 border-b px-3 text-[12.5px] font-semibold">
         <Inbox class="size-3.5 text-faint" /> No due date <span class="text-faint">({{ noDueDate.length }})</span>
       </div>

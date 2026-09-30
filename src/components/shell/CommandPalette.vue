@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ArrowRight, FolderPlus, Home, Inbox, Moon, Settings, SquarePen, Sun, Users } from '@lucide/vue'
+import { ArrowRight, FolderPlus, Home, Inbox, Moon, NotebookPen, Settings, SquarePen, Sun, Users } from '@lucide/vue'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from '@/components/ui/command'
 import ProjectIcon from '@/components/ProjectIcon.vue'
 import ProjectDialog from '@/components/ProjectDialog.vue'
 import StatusIcon from '@/components/props/StatusIcon.vue'
+import NotesCommandGroup from '@/components/notes/NotesCommandGroup.vue'
 import { taskKey } from '@/lib/meta'
 import { canEdit, commandOpen, dark, data, navigate, newTask, openProject, peekTaskId, project } from '@/stores/workspace'
 
@@ -29,7 +30,7 @@ function run(action: () => void) { commandOpen.value = false; action() }
       <DialogTitle class="sr-only">Command menu</DialogTitle>
       <DialogDescription class="sr-only">Search tasks, jump to projects or run an action.</DialogDescription>
       <Command class="[&_[data-slot=command-input-wrapper]]:h-12">
-        <CommandInput placeholder="Search tasks, projects, actions…" class="text-sm" @update:model-value="query = String($event ?? '')" />
+        <CommandInput placeholder="Search tasks, notes, projects, actions…" class="text-sm" @update:model-value="query = String($event ?? '')" />
         <CommandList class="max-h-[400px] p-1.5">
           <CommandEmpty class="py-8 text-center text-sm text-muted-foreground">No results</CommandEmpty>
           <CommandGroup v-if="tasks.length" heading="Tasks">
@@ -40,6 +41,7 @@ function run(action: () => void) { commandOpen.value = false; action() }
               <ArrowRight class="size-3.5 opacity-40" />
             </CommandItem>
           </CommandGroup>
+          <NotesCommandGroup :query="query" @run="run" />
           <CommandGroup heading="Actions">
             <CommandItem v-if="canEdit" value="new task create" class="h-9" @select="run(() => newTask())"><SquarePen /> Create task <CommandShortcut>C</CommandShortcut></CommandItem>
             <CommandItem v-if="canEdit" value="new project create" class="h-9" @select="run(() => (projectDialog = true))"><FolderPlus /> Create project</CommandItem>
@@ -48,6 +50,7 @@ function run(action: () => void) { commandOpen.value = false; action() }
           <CommandGroup heading="Go to">
             <CommandItem value="go home" class="h-9" @select="run(() => navigate({ name: 'home' }))"><Home /> Home <CommandShortcut>G H</CommandShortcut></CommandItem>
             <CommandItem value="go my tasks inbox" class="h-9" @select="run(() => navigate({ name: 'my-tasks' }))"><Inbox /> My tasks <CommandShortcut>G M</CommandShortcut></CommandItem>
+            <CommandItem value="go notes knowledge base docs" class="h-9" @select="run(() => navigate({ name: 'notes' }))"><NotebookPen /> Notes <CommandShortcut>G N</CommandShortcut></CommandItem>
             <CommandItem value="go members people" class="h-9" @select="run(() => navigate({ name: 'members' }))"><Users /> Members</CommandItem>
             <CommandItem value="go settings labels" class="h-9" @select="run(() => navigate({ name: 'settings' }))"><Settings /> Settings</CommandItem>
             <CommandItem v-for="p in data.projects" :key="p.id" :value="`project ${p.name} ${p.identifier}`" class="h-9" @select="run(() => openProject(p.id))">

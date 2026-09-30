@@ -77,8 +77,8 @@ const { onDragStart, onItemDragOver, onGroupDragOver, onDrop, resetDrag, isDropB
     <button v-if="canEdit" type="button" class="chip" @click="newTask()">Create task</button>
   </div>
 
-  <div v-else class="flex h-full gap-3 overflow-x-auto p-3">
-    <div v-for="group in groups" :key="group.id" class="flex h-full shrink-0 flex-col" :class="collapsed(group.id) ? 'w-10' : 'w-[300px]'">
+  <div v-else class="flex h-full snap-x snap-mandatory gap-3 overflow-x-auto scroll-px-3 p-3 sm:snap-none">
+    <div v-for="group in groups" :key="group.id" class="flex h-full shrink-0 snap-start flex-col" :class="collapsed(group.id) ? 'w-10' : 'w-[82vw] sm:w-[300px]'">
       <button v-if="collapsed(group.id)" type="button" class="flex h-full w-10 flex-col items-center gap-2 rounded-lg bg-muted/40 py-3 text-xs font-medium hover:bg-muted/60" @click="toggleCollapse(group.id)">
         <GroupIcon :group="group" />
         <span class="flex-1 [writing-mode:vertical-rl]">{{ group.label }}</span>

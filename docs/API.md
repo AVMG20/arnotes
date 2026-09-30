@@ -5,7 +5,8 @@ resource is scoped to the session's **active group** (workspace). Errors: `{ "er
 
 **Request rules (security, enforced by middleware in `server/src/security.rs`):**
 - Every `POST/PUT/PATCH/DELETE` must send `Content-Type: application/json` (even without a body),
-  else `415`. Only `POST /tasks/{id}/attachments` accepts `multipart/form-data`.
+  else `415`. Only `POST /tasks/{id}/attachments` and `POST /notes/{id}/attachments` accept
+  `multipart/form-data`.
 - State-changing requests and the `/ws` upgrade must come from our own origin: `Origin` host must
   equal the request `Host` (or `X-Forwarded-Host` behind a trusted proxy) or be listed in
   `FOLIO_ORIGIN`; `Origin: null` and `Sec-Fetch-Site: cross-site|same-site` without Origin are
@@ -236,7 +237,7 @@ Personal events carry `target_member_id` and are only delivered to that member's
 (`read_sync:true` = read/archive state changed in another tab; just refetch). Every mutation emits
 `{type, group_id, ...}` with type in: `task_changed, task_deleted, project_changed, project_deleted,
 member_changed, field_changed, label_changed, group_changed, comment, task_update, private_description_changed,
-attachments_changed, project_access_changed, watchers_changed, trash_changed, view_changed, state_changed, relation_changed` (`attachments_changed` carries `task_id`, `project_id`;
+attachments_changed, project_access_changed, watchers_changed, trash_changed, view_changed, state_changed, relation_changed, note` (`attachments_changed` carries `task_id`, `project_id`;
 `project_access_changed` carries `project_id`, `member_id`).
 Each event carries `actor_id` (member id who caused it).
 Project ACL on the socket: events with a `project_id` are only delivered to members who can access that
@@ -244,6 +245,8 @@ project (`access::member_has_project_access`, cached per socket and dropped on
 `project_changed/project_deleted/member_changed/project_access_changed`). `project_deleted` and
 `project_access_changed` are group-wide so a member who just lost access still learns about it (ids only).
 Live `draft` relays require project editor+.
+Events with `"audience":"employees"` (workspace notes) are only delivered to workspace Admins/Members,
+never to Clients (`Event::employees_only`).
 
 ### Websocket protocol (`server/src/realtime.rs`, client `src/stores/realtime.ts`)
 Auth = session cookie at upgrade (+ Origin check). The server re-checks the session and group
@@ -350,6 +353,75 @@ task route (`access::require_task`), hidden from the inbox, and keep their attac
   for shared views (others: 403; private views of others: 404). Sharing needs editor+.
 - Emits `view_changed {view_id, project_id, owner_id, view | deleted:true}` — private views only to the owner
   (`target_member_id`); shared (or just un-shared) views to everyone with project access.
+
+## Notes (`server/src/notes.rs`)
+Knowledge-base notes per workspace. Contract: `docs/NOTES_SPEC.md` §1–2.
+
+```ts
+type NoteVisibility = 'private' | 'workspace' | 'project'
+interface NoteSummary { id: number; title: string; excerpt: string /* ≤ 200 chars plain text */; tags: string[]; pinned: boolean;
+  visibility: NoteVisibility; project_id: number | null /* only for 'project' */; author_id: number | null; created_at: string; updated_at: string }
+interface Note extends NoteSummary { content: string /* TipTap JSON string ('' when empty) */; can_edit: boolean }
+interface TrashedNote extends NoteSummary { deleted_at: string; deleted_by: number | null }
+interface NoteSearchHit { id: number; title: string; snippet: string; tags: string[]; updated_at: string }
+interface NoteAttachment { id: number; name: string; mime: string; size: number; url: string /* /api/note-attachments/{id} */ }
+```
+**Visibility** — `private`: author only · `workspace`: every Admin/Member of the group (never Clients) · `project`: anyone with
+access to `project_id` (Clients/viewers read-only). The author always sees and edits their own notes. Invisible notes are `404`.
+**Edit** (`can_edit`) — author; workspace notes: any Admin/Member; project notes: project editor+. Otherwise `403`.
+**Manage** (delete, restore, purge, change `visibility`/`project_id`) — the author, or a workspace Admin for any non-private note.
+Targets are validated: `workspace` needs an Admin/Member (`403 "Clients can only keep private notes"`), `project` needs a
+`project_id` (`400`) the caller can edit (editor+, else `403`/`404`). Clients can therefore only create private notes.
+**Tags** are recomputed server-side from title + content on every write: `#tag` per NOTES_SPEC §1 in text nodes (not inside
+`code` marks or `codeBlock`), lowercase, unique, in order, trailing `/`/`-` trimmed, ≤ 100 per note. Legacy plain-text content
+is scanned as a whole. Limits: title ≤ 200 chars (single line), content ≤ 500k chars (and the 1 MB body limit).
+
+- `GET /notes` → `NoteSummary[]` visible to me, not deleted, newest `updated_at` first (max 5000).
+- `GET /notes/tags` → `{tag, count}[]` over visible notes (most used first, then alphabetical).
+- `GET /notes/search?q=` → `NoteSearchHit[]` (FTS5 over title, plain text and tags; every word of `q` is a required prefix term,
+  diacritics folded; best match first, max 50). `snippet` is plain text with matches wrapped in `\u0001…\u0002`. Empty `q` → `[]`.
+- `POST /notes {title?, content?, visibility?='private', project_id?}` → Note (`project_id` without `visibility` implies `'project'`).
+- `GET /notes/{id}` → Note.
+- `PATCH /notes/{id} {title?, content?, pinned?, visibility?, project_id?}` → Note. Partial. `pinned` needs edit rights and does
+  not bump `updated_at`; text/visibility changes do. A non-null `project_id` without `visibility` implies `'project'`; moving to
+  `private`/`workspace` clears `project_id`.
+- `DELETE /notes/{id}` → 204 (soft delete; hidden from list, tags, search and `GET`).
+- `GET /notes/trash` → `TrashedNote[]` I may manage (my notes; Admins also every non-private note), latest first, max 500.
+- `POST /notes/{id}/restore` → Note (`404` unless trashed and manageable).
+- `DELETE /notes/{id}/permanent` → 204 (note must be in the trash, else `400 "Move the note to the trash first"`); its
+  attachment files are deleted immediately. Trashed notes are purged after `FOLIO_TRASH_DAYS` (default 30) by the hourly job.
+- `POST /notes/{id}/attachments` `multipart/form-data` with **one** file part (edit rights) → `NoteAttachment`. Same storage,
+  size limit (`FOLIO_MAX_UPLOAD_MB`, `413`), filename sanitising and MIME detection as task attachments.
+- `GET /note-attachments/{id}[?download=1]` → file bytes, same hardened headers as `GET /attachments/{id}` (only vetted
+  png/jpeg/gif/webp inline; `nosniff`; `CSP: sandbox`). Allowed for anyone who can see the note (trashed notes: whoever may
+  manage them); otherwise `404`.
+- Deleting a project turns its project notes into private notes of their author. Removing a member keeps their notes.
+
+Realtime `note` events (`actor_id` included) go only to the note's audience: `{type:'note', note: NoteSummary}` on
+create/update/restore, `{type:'note', id, deleted: true}` on delete/purge. Private → `target_member_id` (author); workspace →
+`"audience":"employees"` (Admins/Members); project → `project_id` (project ACL). When a PATCH changes the audience, the old
+audience first gets `{id, deleted: true}`.
+
+## AI (`server/src/ai.rs`)
+OpenAI-compatible chat completions proxy (`FOLIO_AI_API_KEY`, `FOLIO_AI_BASE_URL`, `FOLIO_AI_MODEL`; see DEPLOY.md).
+`stream`/`json` are for workspace Admins/Members only (`403` for Clients), answer `503 {error}` when no key is configured and
+are rate limited per member (30 burst, 1 per 2 s → `429`). `text`/`context` are capped at 24k characters, `instruction` at 2k.
+Upstream failures → `502 {error}` (`429` when the provider rate limits). Prompts, replies and the key are never logged.
+
+- `GET /ai/config` (signed in) → `{enabled: boolean, model: string | null}`.
+- `POST /ai/stream {action, text?, context?, instruction?, language?}` → `200 text/plain; charset=utf-8`, chunked stream of
+  **Markdown** deltas (only the upstream `choices[0].delta.content`). If the upstream fails mid-stream the body is aborted
+  (the client's read errors). `language` is only a fallback hint when the input has no language (e.g. empty note).
+  - Rewrite actions (need `text`, else `400`; `context` = surrounding document, reference only): `improve`, `fix-spelling`,
+    `shorter`, `longer`, `simplify`, `professional`, `casual`, `translate` (`instruction` = target language, required),
+    `to-checklist` (`- [ ] …` lines).
+  - Generative actions (work on `text`, or `context` without a selection): `summarize`, `continue`, `outline`, `brainstorm`,
+    `explain`, `custom` (`instruction` required).
+  - `ask`: answers the question in `instruction` (or `text`) concisely using only `context`.
+- `POST /ai/json {action, context}` → strict JSON, validated and sanitized server-side (`502` when unusable):
+  `suggest-tags` → `{tags: string[]}` (lowercase, `#`-less, valid tag pattern, unique, ≤ 8) · `extract-tasks` →
+  `{tasks: {title, description}[]}` (≤ 20; title single line ≤ 200 chars, description ≤ 2000) · `title` → `{title}` (≤ 200 chars).
+  Empty `context` → `400`.
 
 ## Operations (`server/src/ops.rs`, `server/src/backup.rs`)
 - `GET /health` → `200 ok` (liveness, no DB). `GET /ready` → `200 ready` | `503` (DB query fails or

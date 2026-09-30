@@ -43,6 +43,10 @@ services:
       FOLIO_BACKUP_KEEP: ${FOLIO_BACKUP_KEEP:-7}
       # Who may POST /api/admin/backup (default: the first account on the instance).
       FOLIO_ADMIN_EMAILS: ${FOLIO_ADMIN_EMAILS:-}
+      # Optional AI writing assistant (any OpenAI-compatible API). Empty key = disabled.
+      FOLIO_AI_API_KEY: ${FOLIO_AI_API_KEY:-}
+      FOLIO_AI_BASE_URL: ${FOLIO_AI_BASE_URL:-https://openrouter.ai/api/v1}
+      FOLIO_AI_MODEL: ${FOLIO_AI_MODEL:-openai/gpt-4o-mini}
     volumes:
       - folio-data:/data
     # The server needs no Linux capabilities (unprivileged port 3000, non-root user).

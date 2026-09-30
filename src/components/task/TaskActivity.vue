@@ -4,9 +4,10 @@ import { History, SendHorizontal } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
-import TaskRichEditor from '@/components/TaskRichEditor.vue'
+import RichEditor from '@/components/editor/RichEditor.vue'
 import TaskComment from '@/components/task/TaskComment.vue'
 import { del, get, post } from '@/lib/api'
+import { taskUploader } from '@/lib/attachments'
 import type { ActivityItem, CommentItem, Member, TaskActivity } from '@/lib/types'
 import { timeAgo } from '@/lib/meta'
 import { connected, member, taskById } from '@/stores/workspace'
@@ -97,7 +98,8 @@ const expandRun = (key: string) => { expandedRuns.value = new Set(expandedRuns.v
 // ---------- composer ----------
 const draft = ref('')
 const sending = ref(false)
-const composer = ref<InstanceType<typeof TaskRichEditor>>()
+const composer = ref<InstanceType<typeof RichEditor>>()
+const upload = computed(() => taskUploader(props.taskId))
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
 const placeholder = `Leave a comment… (${isMac ? '⌘' : 'Ctrl'}+Enter to send)`
 
@@ -181,8 +183,8 @@ onUnmounted(() => { clearTimeout(reloadTimer); stopTyping(props.taskId) })
         </template>
       </div>
       <div class="flex items-end gap-2">
-        <TaskRichEditor ref="composer" class="min-w-0 flex-1" variant="compact" label="Comment" :placeholder="placeholder"
-          :model-value="draft" :mentionables="mentionables" @update:model-value="onDraft" @submit="send" @blur="stopTyping(taskId)" />
+        <RichEditor ref="composer" class="min-w-0 flex-1" preset="simple" variant="compact" label="Comment" :placeholder="placeholder"
+          :model-value="draft" :mentionables="mentionables" :upload="upload" ai @update:model-value="onDraft" @submit="send" @blur="stopTyping(taskId)" />
         <Button size="sm" class="h-9 gap-1.5 px-3" :disabled="!draft || sending" title="Send comment" @click="send"><SendHorizontal class="size-3.5" /></Button>
       </div>
     </div>

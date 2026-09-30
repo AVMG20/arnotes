@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
-import { Check, LogOut, Moon, Sun, X } from '@lucide/vue'
+import { Check, LogOut, Monitor, Moon, Sun, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import WorkspaceSelect from '@/components/WorkspaceSelect.vue'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
@@ -9,7 +9,14 @@ import { put } from '@/lib/api'
 import type { Member, MemberStatus } from '@/lib/types'
 import { PALETTE } from '@/lib/meta'
 import { cn } from '@/lib/utils'
-import { dark, data, me, queueRefresh, signOut } from '@/stores/workspace'
+import { data, me, queueRefresh, signOut, themeMode } from '@/stores/workspace'
+import type { ThemeMode } from '@/lib/theme'
+
+const THEMES: { id: ThemeMode; label: string; icon: typeof Sun }[] = [
+  { id: 'light', label: 'Light', icon: Sun },
+  { id: 'dark', label: 'Dark', icon: Moon },
+  { id: 'system', label: 'System', icon: Monitor },
+]
 
 /*
  * Personal settings: name, avatar colour, availability status, password, theme, shortcuts.
@@ -234,8 +241,9 @@ const input = 'h-8 w-full rounded-md border bg-transparent px-2.5 text-[13px] ou
         <div class="flex h-12 items-center justify-between rounded-lg border px-3">
           <span class="text-[13px]">Theme</span>
           <nav class="flex items-center rounded-lg bg-muted p-0.5" aria-label="Theme">
-            <button type="button" :class="cn('flex h-6 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground', dark && 'bg-background text-foreground shadow-sm')" @click="dark = true"><Moon class="size-3.5" /> Dark</button>
-            <button type="button" :class="cn('flex h-6 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground', !dark && 'bg-background text-foreground shadow-sm')" @click="dark = false"><Sun class="size-3.5" /> Light</button>
+            <button v-for="t in THEMES" :key="t.id" type="button" :aria-pressed="themeMode === t.id"
+              :class="cn('flex h-6 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground', themeMode === t.id && 'bg-background text-foreground shadow-sm')"
+              @click="themeMode = t.id"><component :is="t.icon" class="size-3.5" /> {{ t.label }}</button>
           </nav>
         </div>
       </section>

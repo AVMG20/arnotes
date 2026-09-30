@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isNarrow } from '@/lib/viewport'
 import { computed, nextTick, onUnmounted, reactive, ref } from 'vue'
 import { ChevronDown, ChevronUp, Columns3, Table2 } from '@lucide/vue'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -48,6 +49,8 @@ function minWidthOf(key: string) {
   return key === 'title' ? TITLE_COLUMN.minWidth : (BUILTIN_COLUMNS.find(c => c.key === key)?.minWidth ?? FIELD_MIN_WIDTH)
 }
 function widthOf(key: string) {
+  // Phones: keep the sticky title column narrow so the other columns stay reachable by horizontal scroll.
+  if (key === 'title' && isNarrow.value) return Math.min(widths.title ?? TITLE_COLUMN.defaultWidth, 168)
   if (widths[key] != null) return widths[key]
   if (key === 'title') return TITLE_COLUMN.defaultWidth
   return BUILTIN_COLUMNS.find(c => c.key === key)?.defaultWidth ?? FIELD_DEFAULT_WIDTH

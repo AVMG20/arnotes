@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import { ApiError, del } from '@/lib/api'
 import {
-  DEFAULT_MAX_UPLOAD_BYTES, UploadAborted, attachmentUrl, extensionOf, fileIcon, formatBytes,
+  DEFAULT_MAX_UPLOAD_BYTES, UploadAborted, attachmentUrl, attachmentsChanged, extensionOf, fileIcon, formatBytes,
   isPreviewable, namePastedFile, uploadAttachment,
 } from '@/lib/attachments'
 import type { Attachment, Task } from '@/lib/types'
@@ -44,6 +44,8 @@ async function load() {
   }
 }
 watch(() => props.task.id, () => { items.value = []; loaded.value = false; load() }, { immediate: true })
+// Files pasted/dropped into the description or a comment are uploaded by the editor itself.
+watch(attachmentsChanged, () => { load(); activityBus.value++ })
 
 // Remote uploads/deletes (`attachments_changed`) trigger a snapshot refresh, which updates the
 // task's attachment count; reload the list when it no longer matches what we show.
@@ -106,9 +108,12 @@ const root = ref<HTMLElement>()
 const panel = shallowRef<HTMLElement | null>(null)
 const dragging = ref(false)
 let depth = 0
-const hasFiles = (e: DragEvent) => !!e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files')
+// Rich text editors with an uploader (description, comments) take their own drops/pastes and insert
+// the file inline; the panel-wide handlers leave those alone.
+const inEditor = (e: Event) => e.target instanceof Element && !!e.target.closest('[data-rich-upload]')
+const hasFiles = (e: DragEvent) => !!e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files') && !inEditor(e)
 
-// Capture phase + stopPropagation so the rich-text editor never receives file drops.
+// Capture phase + stopPropagation so drops elsewhere in the panel become attachments (not editor content).
 function onDragEnter(e: DragEvent) { if (!hasFiles(e)) return; e.preventDefault(); e.stopPropagation(); depth++; dragging.value = true }
 function onDragOver(e: DragEvent) {
   if (!hasFiles(e)) return
@@ -127,7 +132,7 @@ function resetDrag() { depth = 0; dragging.value = false }
 
 function onPaste(e: ClipboardEvent) {
   const files = Array.from(e.clipboardData?.files ?? [])
-  if (!files.length) return
+  if (!files.length || inEditor(e)) return
   const target = e.target instanceof Element ? e.target : null
   const typing = !!target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')
   const picked = typing ? files.filter(f => f.type.startsWith('image/')) : files

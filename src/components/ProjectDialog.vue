@@ -8,6 +8,7 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import ProjectIcon from '@/components/ProjectIcon.vue'
 import IconPicker from '@/components/IconPicker.vue'
+import HexColorInput from '@/components/HexColorInput.vue'
 import OptionPicker from '@/components/props/OptionPicker.vue'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import type { Project } from '@/lib/types'
@@ -96,6 +97,7 @@ async function submit() {
               <Check v-if="form.color === c" class="size-3.5" color="#fff" :stroke-width="3" />
             </button>
           </div>
+          <HexColorInput v-model="form.color" class="w-32" />
         </div>
 
         <div class="space-y-1.5">

@@ -28,11 +28,7 @@ export const commandOpen = ref(false)
 export const createDraft = ref<Partial<TaskCreate> | null>(null)
 
 // ---------- theme ----------
-export const dark = ref(readPref('folio-theme', 'dark') === 'dark')
-watch(dark, v => {
-  document.documentElement.classList.toggle('dark', v)
-  writePref('folio-theme', v ? 'dark' : 'light')
-}, { immediate: true })
+export { dark, themeMode } from '@/lib/theme'  // light / dark / system: see lib/theme.ts
 
 function readPref(key: string, fallback: string) { try { return localStorage.getItem(key) ?? fallback } catch { return fallback } }
 function writePref(key: string, value: string) { try { localStorage.setItem(key, value) } catch { /* private mode */ } }
@@ -52,6 +48,11 @@ function parseHash(): Route {
   if (parts[0] === 'settings') return { name: 'settings' }
   if (parts[0] === 'inbox') return { name: 'inbox' }
   if (parts[0] === 'profile') return { name: 'profile' }
+  if (parts[0] === 'notes') {
+    if (parts[1] === 'trash') return { name: 'notes', trash: true }
+    const noteId = Number(parts[1])
+    return { name: 'notes', noteId: noteId > 0 ? noteId : null }
+  }
   return { name: 'home' }
 }
 function routeHash(r: Route) {
@@ -59,6 +60,7 @@ function routeHash(r: Route) {
     case 'project': return `#/p/${r.projectId}/${r.view}`
     case 'project-settings': return `#/p/${r.projectId}/settings`
     case 'home': return '#/'
+    case 'notes': return r.trash ? '#/notes/trash' : r.noteId ? `#/notes/${r.noteId}` : '#/notes'
     default: return `#/${r.name}`
   }
 }

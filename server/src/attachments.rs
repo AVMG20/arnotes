@@ -5,6 +5,9 @@
 // random 32-hex key, never by the user's filename. Uploads are streamed to `<key>.part`, renamed
 // to `<key>` and only then inserted, all-or-nothing per request.
 //
+// Note attachments (notes.rs) reuse the same storage, trash queue and download headers
+// (`receive_field` / `commit_file` / `serve_file`); their table has the same trigger.
+//
 // Cleanup: an `AFTER DELETE` trigger on `attachments` (db.rs) records every removed row's key in
 // `attachment_trash` — this also covers FK cascades from deleted tasks/projects. `drain_trash`
 // deletes those files; it runs after every attachment delete and from a periodic sweeper, which
@@ -16,7 +19,7 @@
 // the uploader or project editor/admin (workspace Admins are project admins everywhere).
 use axum::{
     body::Body,
-    extract::{multipart::MultipartError, Multipart, Path, Query, State},
+    extract::{multipart::{Field, MultipartError}, Multipart, Path, Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -42,13 +45,15 @@ use crate::{
 const DEFAULT_MAX_MB: u64 = 25;
 const MAX_FILES_PER_REQUEST: usize = 20;
 const MAX_FILENAME_CHARS: usize = 200;
+/// Stray files younger than this survive the startup sweep (see `startup_sweep`).
+const STRAY_MIN_AGE: Duration = Duration::from_secs(10 * 60);
 /// Raster formats that may be rendered inline. Never SVG (scriptable) or anything else.
 const SAFE_INLINE: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
-struct Config { dir: PathBuf, max_bytes: u64 }
+pub(crate) struct Config { pub(crate) dir: PathBuf, pub(crate) max_bytes: u64 }
 static CONFIG: OnceLock<Config> = OnceLock::new();
 
-fn config() -> &'static Config {
+pub(crate) fn config() -> &'static Config {
     CONFIG.get().expect("attachments::configure must run at startup")
 }
 
@@ -71,7 +76,7 @@ pub fn configure(db_path: &str) -> std::io::Result<PathBuf> {
 /// plus multipart framing. Several files per request are fine as long as they fit together.
 pub fn body_limit() -> usize { (config().max_bytes + 1024 * 1024) as usize }
 
-fn max_mb() -> u64 { config().max_bytes / (1024 * 1024) }
+pub(crate) fn max_mb() -> u64 { config().max_bytes / (1024 * 1024) }
 
 // ---------------------------------------------------------------------------------------------
 // Model
@@ -103,7 +108,7 @@ fn random_key() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn is_key(name: &str) -> bool { name.len() == 32 && name.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) }
+pub(crate) fn is_key(name: &str) -> bool { name.len() == 32 && name.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) }
 
 /// Strips any path, control / bidi-override characters and surrounding whitespace/dots, and caps
 /// the length at 200 characters while keeping a short extension.
@@ -208,16 +213,16 @@ pub async fn list(State(state): State<AppState>, headers: HeaderMap, Path(task_i
 
 /// Removes staged files unless disarmed — also when the request future is dropped mid-upload
 /// (client cancelled / disconnected).
-struct Staged { paths: Vec<PathBuf>, armed: bool }
+pub(crate) struct Staged { pub(crate) paths: Vec<PathBuf>, pub(crate) armed: bool }
 impl Drop for Staged {
     fn drop(&mut self) {
         if self.armed { for p in &self.paths { let _ = std::fs::remove_file(p); } }
     }
 }
 
-struct Incoming { key: String, filename: String, mime: String, size: u64 }
+pub(crate) struct Incoming { pub(crate) key: String, pub(crate) filename: String, pub(crate) mime: String, pub(crate) size: u64 }
 
-fn multipart_error(e: MultipartError) -> ApiError {
+pub(crate) fn multipart_error(e: MultipartError) -> ApiError {
     let status = e.status();
     if status == StatusCode::PAYLOAD_TOO_LARGE {
         return ApiError(status, format!("Upload too large (max {} MB per request)", max_mb()));
@@ -229,13 +234,47 @@ fn io_error(e: std::io::Error) -> ApiError {
     ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Could not store the file".into())
 }
 
+/// Streams one multipart file field to `<key>.part` in the upload dir (registered in `staged`, so
+/// it is removed again unless the caller disarms it). Enforces the per-file size limit and
+/// detects the stored MIME type. Shared by task and note attachments.
+pub(crate) async fn receive_field(field: &mut Field<'_>, raw_name: &str, staged: &mut Staged) -> Result<Incoming, ApiError> {
+    let cfg = config();
+    let filename = sanitize_filename(raw_name);
+    let key = random_key();
+    let part = cfg.dir.join(format!("{key}.part"));
+    let mut out = tokio::fs::File::create(&part).await.map_err(io_error)?;
+    staged.paths.push(part);
+    let mut size: u64 = 0;
+    let mut head: Vec<u8> = Vec::with_capacity(16);
+    while let Some(chunk) = field.chunk().await.map_err(multipart_error)? {
+        size += chunk.len() as u64;
+        if size > cfg.max_bytes {
+            return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, format!("\"{filename}\" is larger than {} MB", max_mb())));
+        }
+        if head.len() < 16 { head.extend_from_slice(&chunk[..chunk.len().min(16 - head.len())]); }
+        out.write_all(&chunk).await.map_err(io_error)?;
+    }
+    out.flush().await.map_err(io_error)?;
+    drop(out);
+    let mime = detect_mime(&filename, &head);
+    Ok(Incoming { key, filename, mime, size })
+}
+
+/// Moves a received `<key>.part` to its final name; the final path stays staged for rollback.
+pub(crate) fn commit_file(key: &str, staged: &mut Staged) -> Result<(), ApiError> {
+    let dir = &config().dir;
+    let final_path = dir.join(key);
+    std::fs::rename(dir.join(format!("{key}.part")), &final_path).map_err(io_error)?;
+    staged.paths.push(final_path);
+    Ok(())
+}
+
 pub async fn upload(State(state): State<AppState>, headers: HeaderMap, Path(task_id): Path<i64>, mut multipart: Multipart) -> ApiResult<Vec<Attachment>> {
     let (member, group_id, role) = active_group(&state, &headers)?;
     {
         let db = lock(&state.db)?;
         access::require_task(&db, member.id, group_id, &role, task_id, ProjectRole::Viewer)?;
     }
-    let cfg = config();
     let mut staged = Staged { paths: Vec::new(), armed: true };
     let mut files: Vec<Incoming> = Vec::new();
 
@@ -244,25 +283,7 @@ pub async fn upload(State(state): State<AppState>, headers: HeaderMap, Path(task
         if files.len() >= MAX_FILES_PER_REQUEST {
             return Err(bad_request(&format!("At most {MAX_FILES_PER_REQUEST} files per upload")));
         }
-        let filename = sanitize_filename(&raw_name);
-        let key = random_key();
-        let part = cfg.dir.join(format!("{key}.part"));
-        let mut out = tokio::fs::File::create(&part).await.map_err(io_error)?;
-        staged.paths.push(part);
-        let mut size: u64 = 0;
-        let mut head: Vec<u8> = Vec::with_capacity(16);
-        while let Some(chunk) = field.chunk().await.map_err(multipart_error)? {
-            size += chunk.len() as u64;
-            if size > cfg.max_bytes {
-                return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, format!("\"{filename}\" is larger than {} MB", max_mb())));
-            }
-            if head.len() < 16 { head.extend_from_slice(&chunk[..chunk.len().min(16 - head.len())]); }
-            out.write_all(&chunk).await.map_err(io_error)?;
-        }
-        out.flush().await.map_err(io_error)?;
-        drop(out);
-        let mime = detect_mime(&filename, &head);
-        files.push(Incoming { key, filename, mime, size });
+        files.push(receive_field(&mut field, &raw_name, &mut staged).await?);
     }
     if files.is_empty() { return Err(bad_request("No files in upload")); }
 
@@ -270,11 +291,7 @@ pub async fn upload(State(state): State<AppState>, headers: HeaderMap, Path(task
     let mut db = lock(&state.db)?;
     // Re-check: the task may have been deleted or access revoked while we were streaming.
     let (task, _) = access::require_task(&db, member.id, group_id, &role, task_id, ProjectRole::Viewer)?;
-    for f in &files {
-        let final_path = cfg.dir.join(&f.key);
-        std::fs::rename(cfg.dir.join(format!("{}.part", f.key)), &final_path).map_err(io_error)?;
-        staged.paths.push(final_path);
-    }
+    for f in &files { commit_file(&f.key, &mut staged)?; }
     let tx = db.transaction()?;
     let mut ids = Vec::with_capacity(files.len());
     for f in &files {
@@ -315,21 +332,33 @@ pub async fn download(State(state): State<AppState>, headers: HeaderMap, Path(id
         access::require_task(&db, member.id, group_id, &role, att.task_id, ProjectRole::Viewer)?;
         (att, key)
     };
-    if !is_key(&key) { return Err(not_found()); }
-    let file = tokio::fs::File::open(config().dir.join(&key)).await.map_err(|_| not_found())?;
-    let len = file.metadata().await.map(|m| m.len()).unwrap_or(att.size as u64);
+    serve_file(&key, &att.filename, &att.mime, att.size, q.wants_download()).await
+}
 
-    let force_download = q.download.as_deref().is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-    let safe_image = SAFE_INLINE.contains(&att.mime.as_str());
+impl DownloadQuery {
+    pub(crate) fn wants_download(&self) -> bool {
+        self.download.as_deref().is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    }
+}
+
+/// Streams a stored file with the hardened download headers (shared by task and note
+/// attachments): only vetted raster images are served inline with their type, everything else is
+/// an `application/octet-stream` download; `nosniff`, a sandboxing CSP and same-origin CORP always.
+pub(crate) async fn serve_file(key: &str, filename: &str, mime: &str, size: i64, force_download: bool) -> Result<Response, ApiError> {
+    if !is_key(key) { return Err(not_found()); }
+    let file = tokio::fs::File::open(config().dir.join(key)).await.map_err(|_| not_found())?;
+    let len = file.metadata().await.map(|m| m.len()).unwrap_or(size as u64);
+
+    let safe_image = SAFE_INLINE.contains(&mime);
     let inline = safe_image && !force_download;
     // Only vetted raster images keep their type; everything else is opaque bytes to the browser.
-    let content_type = if safe_image { att.mime.as_str() } else { "application/octet-stream" };
+    let content_type = if safe_image { mime } else { "application/octet-stream" };
 
     let mut res = Body::from_stream(ReaderStream::new(file)).into_response();
     let h = res.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_str(content_type).unwrap_or(HeaderValue::from_static("application/octet-stream")));
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
-    h.insert(header::CONTENT_DISPOSITION, content_disposition(if inline { "inline" } else { "attachment" }, &att.filename));
+    h.insert(header::CONTENT_DISPOSITION, content_disposition(if inline { "inline" } else { "attachment" }, filename));
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox; default-src 'none'; img-src 'self'; style-src 'unsafe-inline'"));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600"));
@@ -365,6 +394,7 @@ pub fn drain_trash(db: &Connection) {
     let Some(cfg) = CONFIG.get() else { return };
     let run = || -> rusqlite::Result<()> {
         db.execute("DELETE FROM attachments WHERE NOT EXISTS(SELECT 1 FROM tasks t WHERE t.id=attachments.task_id)", [])?;
+        db.execute("DELETE FROM note_attachments WHERE NOT EXISTS(SELECT 1 FROM notes n WHERE n.id=note_attachments.note_id)", [])?;
         let keys: Vec<String> = db.prepare("SELECT storage_key FROM attachment_trash")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         for key in keys {
             let gone = !is_key(&key) || match std::fs::remove_file(cfg.dir.join(&key)) {
@@ -380,11 +410,13 @@ pub fn drain_trash(db: &Connection) {
 }
 
 /// Startup sweep: drains the trash, then removes files in the upload dir that no row references
-/// (leftovers of crashes) and `.part` files. Must run before the server accepts requests.
+/// (leftovers of crashes) and `.part` files older than 10 minutes. Must run before the server
+/// accepts requests.
 pub fn startup_sweep(db: &Connection) {
     drain_trash(db);
     let Some(cfg) = CONFIG.get() else { return };
-    let known: HashSet<String> = match db.prepare("SELECT storage_key FROM attachments")
+    // Task and note attachments (notes.rs) share the upload dir and the trash queue.
+    let known: HashSet<String> = match db.prepare("SELECT storage_key FROM attachments UNION ALL SELECT storage_key FROM note_attachments")
         .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()) {
         Ok(k) => k,
         Err(e) => { tracing::warn!(error = %e, "attachment sweep skipped"); return; }
@@ -396,7 +428,11 @@ pub fn startup_sweep(db: &Connection) {
             Some(k) => is_key(k),
             None => is_key(&name) && !known.contains(&name),
         };
-        if stray && entry.file_type().is_ok_and(|t| t.is_file()) { let _ = std::fs::remove_file(entry.path()); }
+        // Recent files may belong to an upload another process (e.g. the old container during a
+        // rolling deploy on the same volume) is committing right now: leave them for a later sweep.
+        let recent = entry.metadata().and_then(|m| m.modified()).ok()
+            .and_then(|t| t.elapsed().ok()).is_none_or(|age| age < STRAY_MIN_AGE);
+        if stray && !recent && entry.file_type().is_ok_and(|t| t.is_file()) { let _ = std::fs::remove_file(entry.path()); }
     }
 }
 

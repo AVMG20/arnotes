@@ -64,16 +64,16 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 - [ ] Avatar image upload
 
 ## 5. UX polish (L)
-- [ ] Mobile layout pass (sidebar drawer, task panel full screen, board horizontal snap)
-- [ ] Custom hex colour input for projects/labels (existing pale legacy colours aren't in the palette)
+- [x] Mobile layout pass (sidebar drawer, task panel full screen, board horizontal snap) — views/TopBar done (board snap columns, table/list at 375px, calendar week agenda, TopBar overflow); sidebar drawer already existed
+- [x] Custom hex colour input for projects/labels (existing pale legacy colours aren't in the palette) — `HexColorInput.vue` in project dialog/settings + label colours
 - [ ] Empty states with one-click sample actions; first-run onboarding checklist
-- [ ] Skeleton loaders instead of spinners
+- [x] Skeleton loaders instead of spinners — workspace/view load (`WorkspaceSkeleton.vue`); the tiny auth-boot spinner in App.vue and button spinners remain
 - [ ] Optimistic creates (show task instantly, reconcile)
 - [ ] Virtualised lists for large projects (1k+ tasks)
-- [ ] Right-click context menu on board cards & calendar pills (list already has it)
-- [ ] Timeline: dependencies arrows, zoom levels (day/week/month), bar labels
+- [x] Right-click context menu on board cards & calendar pills (list already has it)
+- [~] Timeline: zoom levels (day/week/month) and bar labels done; dependencies arrows still open
 - [ ] Calendar: week view, drag to resize multi-day tasks
-- [ ] Theme: system preference option (light/dark/system), accent colour choice
+- [~] Theme: light/dark/system option done (Profile → Appearance; not in the command palette); accent colour choice still open
 - [ ] Accessibility audit (focus order, aria on pickers, reduced motion, contrast)
 - [ ] i18n-ready strings, date locale
 
@@ -87,3 +87,17 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 - [ ] Rate limiting on all write endpoints, not only auth
 - [x] Metrics/health: `/api/health` + `/api/ready` (DB check); metrics endpoint still todo
 - [~] Performance: writer + read-only pool with `state.read/write/write_tx` on the blocking pool (hot paths converted; trash/views/watchers/profile/attachment upload still on legacy `lock`); snapshot pagination/incremental sync todo
+
+## 7. Notes & editor
+Contract: `docs/NOTES_SPEC.md`.
+- [x] Notes backend (U): `server/src/notes.rs` — schema + FTS5 index, server-side `#tag` extraction, visibility/edit rules (private/workspace/project), trash/restore/purge (30-day auto purge), note attachments, audience-scoped realtime `note` events — backend agent
+- [x] AI proxy (U): `server/src/ai.rs` — OpenAI-compatible streaming `/api/ai/stream` (16 actions) + validated `/api/ai/json` (tags / tasks / title), `/api/ai/config`; employees only, per-member rate limit — backend agent
+- [ ] AI: per-workspace usage limits / cost tracking; optional per-workspace API key (L)
+- [ ] Notes: delete orphaned note attachments (files no longer referenced by the note content) (L)
+- [x] Notes tab frontend (U): `#/notes` three-pane page (tags · list · editor), `#tag` search with prefix expansion + FTS merge, scope chips, visibility/pin/delete/trash, autosave, realtime, AI extras (suggest tags / create tasks), mobile single-pane, sidebar + `g n` + command palette — done; follow-ups below
+- [ ] Notes: "Summarize" in the note header (needs an editor-exposed AI runner, e.g. `runAi(action)` on RichEditor; the editor's own AI menu already has summarize) — editor side done: `editorRef.runAi({ action: 'summarize' })` streams into the preview at the caret
+- [x] Shared rich text editor (U): `components/editor/RichEditor.vue` + `RichView.vue` (simple preset for tasks/comments with visible toolbar + inline uploads, full preset for notes: tables, code highlighting, block handle, #tags, smart paste, AI preview with accept/undo) — editor agent
+- [ ] Editor: drag handle for nested list items + table row/column drag handles (L)
+- [ ] Editor: image alignment, captions (L)
+- [ ] Editor: AI in the simple preset for task descriptions beyond improve/fix/shorter (e.g. "draft description from title") (L)
+- [ ] Notes: live draft broadcast ("X is editing") like task descriptions — optional in the spec, not built

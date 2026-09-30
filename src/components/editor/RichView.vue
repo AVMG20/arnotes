@@ -1,0 +1,45 @@
+<script setup lang="ts">
+// Read-only rich text (comments, previews). Renders through the same schema as the editor (DOM built
+// by the schema's renderHTML; never v-html). Legacy plain text is shown as-is. Links open in a new
+// tab, file chips download, #tags are highlighted (full preset), code blocks are syntax-highlighted.
+import { onMounted, ref, watch } from 'vue'
+import { fitToSchema, parseStored } from '@/lib/editor/content'
+import { languagesLoaded, loadLanguages } from '@/lib/editor/highlight'
+import { renderDoc } from '@/lib/editor/render'
+import { schemaFor, type Preset } from '@/lib/editor/schema'
+import { me } from '@/stores/workspace'
+
+const props = withDefaults(defineProps<{ content: string; preset?: Preset; small?: boolean; empty?: string }>(), {
+  preset: 'simple', small: false, empty: 'No description yet.',
+})
+
+// The full schema is a superset: rendering with it shows everything a note or a task can contain.
+const schema = schemaFor('full')
+const host = ref<HTMLElement>()
+const legacy = ref<string | null>(null)
+const isEmpty = ref(!props.content)
+
+function render() {
+  const stored = parseStored(props.content)
+  isEmpty.value = !stored
+  legacy.value = stored && 'legacy' in stored ? stored.legacy.replace(/<[^>]*>/g, ' ').trim() : null
+  if (!host.value) return
+  if (!stored || 'legacy' in stored) { host.value.replaceChildren(); return }
+  try {
+    renderDoc(host.value, fitToSchema(stored.doc, schema), schema, { tags: props.preset === 'full', meId: me.value?.id })
+  } catch {
+    host.value.textContent = ''
+  }
+  if (!languagesLoaded() && host.value.querySelector('pre > code')) void loadLanguages().then(() => render())
+}
+onMounted(render)
+watch(() => [props.content, props.preset, me.value?.id], render)
+</script>
+
+<template>
+  <div class="rich-editor rich-view" :class="{ 'rich-small': small }">
+    <div v-if="isEmpty" class="ProseMirror"><p class="text-faint">{{ empty }}</p></div>
+    <div v-else-if="legacy !== null" class="ProseMirror"><p class="whitespace-pre-wrap">{{ legacy }}</p></div>
+    <div v-show="!isEmpty && legacy === null" ref="host" class="ProseMirror" />
+  </div>
+</template>

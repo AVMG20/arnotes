@@ -14,6 +14,7 @@ import { Textarea } from '@/components/ui/textarea'
 import WorkspaceSelect from '@/components/WorkspaceSelect.vue'
 import ProjectIcon from '@/components/ProjectIcon.vue'
 import IconPicker from '@/components/IconPicker.vue'
+import HexColorInput from '@/components/HexColorInput.vue'
 import AssigneePicker from '@/components/props/AssigneePicker.vue'
 import OptionPicker from '@/components/props/OptionPicker.vue'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
@@ -171,6 +172,7 @@ function removeOption(field: Field, id: string) {
                 <Check v-if="form.color === c" class="size-3.5" color="#fff" :stroke-width="3" />
               </button>
             </div>
+            <HexColorInput v-model="form.color" class="w-32" />
           </div>
 
           <div class="space-y-1.5">

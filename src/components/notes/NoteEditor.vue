@@ -1,0 +1,338 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import {
+  ArrowLeft, Check, CircleAlert, Ellipsis, Link2, ListTodo, Loader2, NotebookPen, Pin, PinOff, RefreshCw, Sparkles, Tags, Text, Trash2, X,
+} from '@lucide/vue'
+import { toast } from 'vue-sonner'
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import RichEditor from '@/components/editor/RichEditor.vue'
+import NoteVisibilityMenu from '@/components/notes/NoteVisibilityMenu.vue'
+import ExtractTasksDialog from '@/components/notes/ExtractTasksDialog.vue'
+import { ApiError } from '@/lib/api'
+import { plainText, timeAgo } from '@/lib/meta'
+import { appendTagToContent, tagChipStyle } from '@/lib/tags'
+import type { Note, NotePatch, NoteVisibility } from '@/lib/types'
+import { cn } from '@/lib/utils'
+import { data, isAdmin, me, member, memberHasAccess } from '@/stores/workspace'
+import {
+  aiAvailable, aiJson, deleteNote, fail, fetchNote, focusTitleOf, knownTags, noteById, remoteNote, saveNote, saveNoteOnUnload,
+  setPinned, uploadNoteFile,
+} from '@/stores/notes'
+
+/*
+ * Right pane: one note. Title + RichEditor (full preset). Debounced autosave (PATCH after 600 ms
+ * idle; flushed on blur, note switch, unmount and page unload). Remote changes (realtime `note`
+ * events) reload the note only while I'm not editing it; otherwise a "Reload" hint appears and
+ * the reload happens on blur if I left no unsaved changes.
+ */
+const props = defineProps<{ noteId: number }>()
+const emit = defineEmits<{ back: []; deleted: [id: number]; missing: [] }>()
+
+const SAVE_DELAY = 600
+const note = shallowRef<Note | null>(null)
+const loading = ref(true)
+const title = ref('')
+const content = ref('')
+/** What the server has (last successful / in-flight save): dirty = local ≠ saved. */
+const saved = { title: '', content: '' }
+const editorKey = ref(0)
+const status = ref<'saved' | 'saving' | 'unsaved' | 'error'>('saved')
+const stale = ref(false)
+const focused = ref(false)
+let pending = 0
+let timer: ReturnType<typeof setTimeout> | undefined
+let chain: Promise<unknown> = Promise.resolve()
+
+const suggested = ref<string[]>([]) // AI tag suggestions for the open note
+const suggesting = ref(false)
+const editorRef = ref<InstanceType<typeof RichEditor> | null>(null)
+const titleEl = ref<HTMLTextAreaElement>()
+
+const summary = computed(() => noteById.value.get(props.noteId))
+const canEdit = computed(() => !!note.value?.can_edit)
+const isAuthor = computed(() => note.value?.author_id != null && note.value.author_id === me.value?.id)
+const canDelete = computed(() => !!note.value && (isAuthor.value || (isAdmin.value && note.value.visibility !== 'private')))
+const canShare = computed(() => !!note.value && canEdit.value && (isAuthor.value || isAdmin.value))
+const isDirty = () => title.value !== saved.title || content.value !== saved.content
+const busy = () => focused.value || pending > 0 || timer !== undefined || isDirty()
+const author = computed(() => member(note.value?.author_id))
+const pinned = computed(() => summary.value?.pinned ?? note.value?.pinned ?? false)
+/** @-mention candidates: people who can see this note. */
+const mentionables = computed(() => {
+  const n = note.value
+  if (!n) return []
+  if (n.visibility === 'private') return []
+  if (n.visibility === 'workspace') return data.value.members.filter(m => m.role !== 'Client')
+  return data.value.members.filter(m => memberHasAccess(m.id, n.project_id))
+})
+
+// ---------- load ----------
+function apply(n: Note) {
+  note.value = n
+  title.value = n.title
+  content.value = n.content
+  saved.title = n.title
+  saved.content = n.content
+  stale.value = false
+  status.value = 'saved'
+  editorKey.value++
+  nextTick(autosize)
+}
+let loadSeq = 0
+async function load(id: number) {
+  const seq = ++loadSeq
+  loading.value = !note.value || note.value.id !== id
+  try {
+    const n = await fetchNote(id)
+    if (seq !== loadSeq || id !== props.noteId) return
+    apply(n)
+    if (focusTitleOf.value === id) { focusTitleOf.value = null; nextTick(() => titleEl.value?.focus()) }
+  } catch (e) {
+    if (seq !== loadSeq) return
+    if (e instanceof ApiError && (e.status === 404 || e.status === 403)) { toast.error('This note is not available'); emit('missing') }
+    else fail(e)
+  } finally { if (seq === loadSeq) loading.value = false }
+}
+watch(() => props.noteId, (id, old) => {
+  if (old != null) flush()
+  suggested.value = []
+  note.value = null
+  void load(id)
+}, { immediate: true })
+
+// ---------- autosave ----------
+function schedule() {
+  if (!canEdit.value) return
+  status.value = 'unsaved'
+  clearTimeout(timer)
+  timer = setTimeout(() => { timer = undefined; flush() }, SAVE_DELAY)
+}
+function changes(): NotePatch | null {
+  const patch: NotePatch = {}
+  if (title.value !== saved.title) patch.title = title.value
+  if (content.value !== saved.content) patch.content = content.value
+  return Object.keys(patch).length ? patch : null
+}
+/** Sends local changes now (captured synchronously, so it is safe to call right before switching notes). */
+function flush() {
+  clearTimeout(timer); timer = undefined
+  const n = note.value
+  const patch = changes()
+  if (!n || !n.can_edit || !patch) return chain
+  const id = n.id
+  const before = { ...saved }
+  Object.assign(saved, patch)
+  pending++
+  status.value = 'saving'
+  chain = chain.then(() => saveNote(id, patch)).then(res => {
+    if (note.value?.id === id) note.value = res
+  }).catch(e => {
+    if (note.value?.id === id) { Object.assign(saved, before); status.value = 'error' }
+    fail(e)
+  }).finally(() => {
+    pending--
+    if (note.value?.id !== id || pending) return
+    if (status.value !== 'error') status.value = isDirty() ? 'unsaved' : 'saved'
+    // A remote change arrived meanwhile and I'm idle now: take it.
+    if (stale.value && !busy()) void load(id)
+  })
+  return chain
+}
+watch(title, v => { if (note.value && v !== saved.title) schedule() })
+function onContent(v: string) {
+  content.value = v
+  if (note.value && v !== saved.content) schedule()
+}
+function onBlur() {
+  focused.value = false
+  flush()
+  if (stale.value && !busy()) void load(props.noteId)
+}
+function retry() { status.value = 'unsaved'; flush() }
+
+function beforeUnload() {
+  const n = note.value, patch = changes()
+  if (n?.can_edit && patch) saveNoteOnUnload(n.id, patch)
+}
+onMounted(() => window.addEventListener('beforeunload', beforeUnload))
+onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload); flush() })
+
+// ---------- realtime ----------
+watch(remoteNote, ev => {
+  if (!ev || ev.id !== props.noteId || !note.value) return
+  if (ev.deleted) {
+    if (!ev.mine) { toast('This note was deleted or is no longer shared with you'); emit('missing') }
+    return
+  }
+  const incoming = ev.note!
+  if (incoming.updated_at <= note.value.updated_at) return
+  if (ev.mine && pending) return // echo of my own save
+  if (busy()) stale.value = true
+  else void load(props.noteId)
+})
+function reloadRemote() { void load(props.noteId) }
+
+// ---------- title ----------
+function autosize() {
+  const el = titleEl.value
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = `${el.scrollHeight}px`
+}
+function onTitleKey(e: KeyboardEvent) {
+  if (e.key === 'Enter' || (e.key === 'ArrowDown' && titleEl.value?.selectionStart === title.value.length)) {
+    e.preventDefault()
+    editorRef.value?.focus()
+  }
+}
+
+// ---------- header actions ----------
+async function changeVisibility(v: { visibility: NoteVisibility; project_id: number | null }) {
+  const n = note.value
+  if (!n) return
+  try {
+    await flush()
+    const res = await saveNote(n.id, v)
+    if (note.value?.id === n.id) note.value = res
+    toast.success(v.visibility === 'private' ? 'Note is now private' : v.visibility === 'workspace' ? 'Shared with the workspace' : 'Shared with the project')
+  } catch (e) { fail(e) }
+}
+function togglePin() { if (note.value) void setPinned(note.value.id, !pinned.value) }
+async function remove() {
+  const n = note.value
+  if (!n) return
+  await flush()
+  if (await deleteNote(n.id)) emit('deleted', n.id)
+}
+function copyLink() {
+  navigator.clipboard?.writeText(`${location.origin}/#/notes/${props.noteId}`).then(() => toast.success('Link copied'), () => toast.error("Couldn't copy the link"))
+}
+async function upload(file: File) {
+  const r = await uploadNoteFile(props.noteId, file)
+  return r ? { url: r.url, name: r.name, mime: r.mime, size: r.size } : null
+}
+
+// ---------- AI ----------
+const aiContext = () => `${title.value}\n\n${plainText(content.value)}`.slice(0, 24000)
+async function suggestTags() {
+  suggesting.value = true
+  try {
+    const r = await aiJson<{ tags: string[] }>('suggest-tags', aiContext())
+    const have = new Set(note.value?.tags ?? [])
+    suggested.value = (r.tags ?? []).map(t => t.toLowerCase().replace(/^#/, '').replace(/\s+/g, '-')).filter(t => t && !have.has(t)).slice(0, 8)
+    if (!suggested.value.length) toast('No new tags to suggest')
+  } catch (e) { fail(e) } finally { suggesting.value = false }
+}
+function addTag(tag: string) {
+  content.value = appendTagToContent(content.value, tag)
+  editorKey.value++ // remount so the editor shows the appended tag
+  suggested.value = suggested.value.filter(t => t !== tag)
+  schedule()
+}
+const extracted = ref<{ title: string; description: string }[]>([])
+const extractOpen = ref(false)
+const extracting = ref(false)
+async function extractTasks() {
+  extracting.value = true
+  try {
+    const r = await aiJson<{ tasks: { title: string; description: string }[] }>('extract-tasks', aiContext())
+    extracted.value = (r.tasks ?? []).filter(t => t.title?.trim())
+    if (!extracted.value.length) { toast('No action items found in this note'); return }
+    extractOpen.value = true
+  } catch (e) { fail(e) } finally { extracting.value = false }
+}
+/** Summarize via the editor's AI when it exposes a runner (spec §3 lists only focus/clear/editor). */
+type AiRunner = { runAi?: (action: string) => void }
+const editorAi = computed(() => (editorRef.value as unknown as AiRunner | null)?.runAi)
+function summarize() { editorAi.value?.('summarize') }
+</script>
+
+<template>
+  <section class="flex h-full min-h-0 flex-col" aria-label="Note">
+    <!-- Header -->
+    <header class="flex h-11 shrink-0 items-center gap-1.5 border-b px-2 sm:px-3">
+      <button class="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground md:hidden" aria-label="Back to notes" @click="emit('back')">
+        <ArrowLeft class="size-4" />
+      </button>
+      <span v-if="note && !canEdit" class="chip chip-ghost">Read only</span>
+      <span v-else-if="note" class="flex items-center gap-1 text-[11px] text-faint" aria-live="polite">
+        <template v-if="status === 'saving'"><Loader2 class="size-3 animate-spin" /> Saving…</template>
+        <template v-else-if="status === 'unsaved'">Unsaved</template>
+        <button v-else-if="status === 'error'" class="flex items-center gap-1 text-destructive hover:underline" @click="retry"><CircleAlert class="size-3" /> Couldn't save · Retry</button>
+        <template v-else><Check class="size-3" /> Saved</template>
+      </span>
+      <button v-if="stale" class="chip border-primary/40 text-primary" title="Someone else changed this note" @click="reloadRemote">
+        <RefreshCw class="size-3" /> Newer version · Reload
+      </button>
+      <div class="flex-1" />
+
+      <template v-if="note">
+        <DropdownMenu v-if="aiAvailable">
+          <DropdownMenuTrigger as-child>
+            <button class="chip" :disabled="suggesting || extracting" title="AI">
+              <Loader2 v-if="suggesting || extracting" class="size-3.5 animate-spin" /><Sparkles v-else class="size-3.5 text-primary" />
+              <span class="max-sm:hidden">AI</span>
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" class="w-56">
+            <DropdownMenuLabel class="text-xs font-normal text-muted-foreground">AI for this note</DropdownMenuLabel>
+            <DropdownMenuItem class="h-7 text-[13px]" :disabled="!canEdit" @select="suggestTags"><Tags class="size-3.5" /> Suggest tags</DropdownMenuItem>
+            <DropdownMenuItem class="h-7 text-[13px]" @select="extractTasks"><ListTodo class="size-3.5" /> Create tasks from note</DropdownMenuItem>
+            <DropdownMenuItem v-if="editorAi && canEdit" class="h-7 text-[13px]" @select="summarize"><Text class="size-3.5" /> Summarize</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <NoteVisibilityMenu :visibility="note.visibility" :project-id="note.project_id" :disabled="!canShare" @change="changeVisibility" />
+        <button v-if="canEdit" :class="cn('grid size-7 place-items-center rounded-md hover:bg-accent', pinned ? 'text-primary' : 'text-muted-foreground hover:text-foreground')"
+          :title="pinned ? 'Unpin' : 'Pin to top'" :aria-pressed="pinned" @click="togglePin">
+          <Pin :class="cn('size-4', pinned && 'fill-current')" />
+        </button>
+        <DropdownMenu>
+          <DropdownMenuTrigger as-child>
+            <button class="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground" aria-label="More actions"><Ellipsis class="size-4" /></button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" class="w-48">
+            <DropdownMenuItem class="h-7 text-[13px]" @select="copyLink"><Link2 class="size-3.5" /> Copy link</DropdownMenuItem>
+            <DropdownMenuItem v-if="canEdit" class="h-7 text-[13px]" @select="togglePin"><PinOff v-if="pinned" class="size-3.5" /><Pin v-else class="size-3.5" /> {{ pinned ? 'Unpin' : 'Pin to top' }}</DropdownMenuItem>
+            <template v-if="canDelete">
+              <DropdownMenuSeparator />
+              <DropdownMenuItem class="h-7 text-[13px] text-destructive focus:text-destructive" @select="remove"><Trash2 class="size-3.5" /> Delete note</DropdownMenuItem>
+            </template>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </template>
+    </header>
+
+    <!-- Body -->
+    <div class="min-h-0 flex-1 overflow-y-auto">
+      <div v-if="loading" class="mx-auto max-w-[760px] space-y-3 px-5 py-8 sm:px-8">
+        <div class="h-7 w-2/3 animate-pulse rounded bg-muted" />
+        <div class="h-4 w-1/3 animate-pulse rounded bg-muted/70" />
+        <div class="h-24 animate-pulse rounded bg-muted/50" />
+      </div>
+      <div v-else-if="note" class="mx-auto max-w-[760px] px-5 pt-6 pb-24 sm:px-8">
+        <textarea ref="titleEl" v-model="title" rows="1" placeholder="Untitled" aria-label="Note title" maxlength="300" :readonly="!canEdit"
+          class="block w-full resize-none overflow-hidden bg-transparent text-[22px] leading-tight font-semibold tracking-tight outline-none placeholder:text-faint"
+          @input="autosize" @keydown="onTitleKey" @focus="focused = true" @blur="onBlur" />
+        <div class="mt-1.5 mb-4 flex flex-wrap items-center gap-x-1.5 text-[11px] text-faint">
+          <span v-if="author">{{ author.name }}</span><span v-if="author">·</span>
+          <span :title="note.updated_at">Edited {{ timeAgo(note.updated_at) }}</span>
+        </div>
+        <div v-if="suggested.length" class="mb-4 flex flex-wrap items-center gap-1.5 rounded-lg border border-dashed px-2.5 py-2">
+          <Sparkles class="size-3.5 text-primary" />
+          <span class="text-xs text-muted-foreground">Suggested tags</span>
+          <button v-for="tag in suggested" :key="tag" class="inline-flex h-5 items-center rounded px-1.5 text-[11px] font-medium hover:brightness-110" :style="tagChipStyle(tag)" :title="`Add #${tag}`" @click="addTag(tag)">+ #{{ tag }}</button>
+          <button class="ml-auto grid size-5 place-items-center rounded text-faint hover:text-foreground" aria-label="Dismiss suggestions" @click="suggested = []"><X class="size-3" /></button>
+        </div>
+        <RichEditor :key="`${note.id}:${editorKey}`" ref="editorRef" :model-value="content" preset="full" label="Note content"
+          placeholder="Write something… use #tags to organise, / for blocks" :editable="canEdit" :mentionables="mentionables"
+          :tags="knownTags" :upload="canEdit ? upload : undefined" :ai="aiAvailable && canEdit"
+          @update:model-value="onContent" @focus="focused = true" @blur="onBlur" />
+      </div>
+      <div v-else class="grid h-full place-items-center text-xs text-faint"><NotebookPen class="size-5" /></div>
+    </div>
+
+    <ExtractTasksDialog v-if="note" v-model:open="extractOpen" :tasks="extracted" :note-id="note.id" :note-title="title" :default-project-id="note.project_id" />
+  </section>
+</template>

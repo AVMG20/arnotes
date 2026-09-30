@@ -56,11 +56,21 @@ pre-wires the domain/origin and production defaults.
    - `FOLIO_ALLOW_SIGNUP` — `1` (default) allows public registration; `0`
      makes the instance invite-only (people can still register through an
      invite link).
-   - `FOLIO_MAX_UPLOAD_MB` — per-file limit for task attachments, default `25`.
+   - `FOLIO_MAX_UPLOAD_MB` — per-file limit for task and note attachments, default `25`.
      If you put another proxy in front with its own body-size limit (e.g. nginx
      `client_max_body_size`), raise it to at least this value + 1 MB.
    - `FOLIO_UPLOAD_DIR` — where attachment files are stored. Defaults to
      `uploads/` next to the database, i.e. `/data/uploads` on the same volume.
+   - AI writing assistant (optional, off by default): any OpenAI-compatible
+     chat-completions API. Only workspace Admins/Members can use it; prompts and
+     the key are never logged. Each member gets 30 requests/minute.
+     - `FOLIO_AI_API_KEY` — API key; unset/empty = AI disabled (the UI hides it).
+     - `FOLIO_AI_BASE_URL` — default `https://openrouter.ai/api/v1` (e.g.
+       `https://api.openai.com/v1`, or a local Ollama/LM Studio `/v1` endpoint).
+     - `FOLIO_AI_MODEL` — default `openai/gpt-4o-mini` (OpenRouter naming; use e.g.
+       `gpt-4o-mini` with OpenAI directly).
+     If a reverse proxy buffers responses, make sure `/api/ai/stream` is not
+     buffered (Folio sends `X-Accel-Buffering: no` for nginx).
 4. Deploy. Coolify builds the image from the root `Dockerfile` and starts the
    `folio` service with a named volume (`folio-data`) mounted at `/data`.
 

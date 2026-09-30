@@ -9,6 +9,9 @@ use std::sync::Once;
 use tower::ServiceExt;
 
 static INIT: Once = Once::new();
+/// Demo-mode starts empty the (process-wide) upload dir: they hold this for writing, tests that
+/// check files on disk hold it for reading.
+static UPLOADS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
 fn init_env() {
     INIT.call_once(|| {
@@ -22,6 +25,8 @@ fn init_env() {
         std::env::set_var("FOLIO_DEMO", "0");
         std::env::set_var("FOLIO_BACKUP_DIR", base.join("backups"));
         std::env::set_var("STATIC_DIR", &statics);
+        // AI is injected per test (`AppState::ai`), never taken from the developer's shell.
+        std::env::remove_var("FOLIO_AI_API_KEY");
     });
 }
 
@@ -394,6 +399,7 @@ async fn readers_cannot_write() {
 
 #[tokio::test]
 async fn demo_login_works_only_in_demo_mode() {
+    let _uploads = UPLOADS.write().await;
     init_env();
     let login = |ip: u8, app: &Router, email: &str, password: &str| {
         let mut req = Request::builder().method("POST").uri("/api/auth/login").header("host", "localhost:3001")
@@ -436,6 +442,7 @@ async fn production_start_never_seeds_demo_data() {
 
 #[tokio::test]
 async fn demo_start_wipes_pre_existing_data() {
+    let _uploads = UPLOADS.write().await;
     init_env();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("folio.db");
@@ -467,4 +474,313 @@ async fn demo_start_wipes_pre_existing_data() {
     req.extensions_mut().insert(ConnectInfo(SocketAddr::from(([10, 9, 0, 5], 40000))));
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK, "seeded demo account can sign in after the wipe+reseed");
+}
+
+// ---------- Notes (notes.rs) + AI (ai.rs) ----------
+
+fn multipart_req(uri: &str, cookie: &str, filename: &str, bytes: &[u8]) -> Request<Body> {
+    let boundary = "folioboundary";
+    let mut body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes();
+    body.extend_from_slice(bytes);
+    body.extend(format!("\r\n--{boundary}--\r\n").into_bytes());
+    Request::builder().method("POST").uri(uri).header("host", "localhost:3001").header("cookie", cookie)
+        .header("content-type", format!("multipart/form-data; boundary={boundary}")).body(Body::from(body)).unwrap()
+}
+
+fn ids(res: &Res) -> Vec<i64> {
+    let mut v: Vec<i64> = res.body.as_array().unwrap_or_else(|| panic!("{:?}", res.body)).iter().map(|n| n["id"].as_i64().unwrap()).collect();
+    v.sort();
+    v
+}
+
+/// Drains every event published so far.
+fn drain_events(rx: &mut tokio::sync::broadcast::Receiver<realtime::Event>) -> Vec<(realtime::Event, Value)> {
+    let mut out = Vec::new();
+    while let Ok(e) = rx.try_recv() {
+        if let realtime::Payload::Json(text) = &e.payload { let v: Value = serde_json::from_str(text).unwrap(); out.push((e.clone(), v)); }
+    }
+    out
+}
+
+#[tokio::test]
+async fn notes_visibility_and_edit_matrix() {
+    let t = &TestApp::new(20);
+    let (group, admin, admin_cookie, project) = t.workspace("notes").await;
+    let mk = |name: &str, role: &str| { let id = t.member(name, &format!("{name}@notes.example"), None); t.join(group, id, role); (id, t.session(id, Some(group))) };
+    let (author, author_cookie) = mk("author", "Member");
+    let (_, other_cookie) = mk("other", "Member");
+    let (viewer, viewer_cookie) = mk("viewer", "Member");
+    let (client, client_cookie) = mk("client", "Client");
+    t.grant(project, author, "editor");
+    t.grant(project, viewer, "viewer");
+    t.grant(project, client, "viewer");
+    let (_, _, outsider_cookie, _) = t.workspace("elsewhere").await;
+
+    let mut rx = t.state.events.subscribe();
+    let create = |body: Value| { let c = author_cookie.clone(); async move { t.call("POST", "/api/notes", Some(&c), Some(body)).await } };
+    let private = create(json!({"title":"Mine"})).await;
+    assert_eq!(private.status, StatusCode::OK, "{:?}", private.body);
+    assert_eq!((private.body["visibility"].as_str(), private.body["can_edit"].as_bool()), (Some("private"), Some(true)));
+    let workspace = create(json!({"title":"Team","visibility":"workspace"})).await.body["id"].as_i64().unwrap();
+    let project_note = create(json!({"title":"Spec","visibility":"project","project_id":project})).await.body["id"].as_i64().unwrap();
+    let private = private.body["id"].as_i64().unwrap();
+
+    // Realtime audience: private → author only, workspace → employees only, project → project ACL.
+    let events = drain_events(&mut rx);
+    let audience = |id: i64| events.iter().find(|(_, v)| v["type"] == "note" && v["note"]["id"].as_i64() == Some(id)).map(|(e, _)| (e.target_member_id, e.employees_only, e.project_id)).unwrap();
+    assert_eq!(audience(private), (Some(author), false, None));
+    assert_eq!(audience(workspace), (None, true, None));
+    assert_eq!(audience(project_note), (None, false, Some(project)));
+
+    let list = |c: String| async move { ids(&t.call("GET", "/api/notes", Some(&c), None).await) };
+    assert_eq!(list(author_cookie.clone()).await, vec![private, workspace, project_note]);
+    assert_eq!(list(other_cookie.clone()).await, vec![workspace], "no project access, never someone else's private note");
+    assert_eq!(list(viewer_cookie.clone()).await, vec![workspace, project_note]);
+    assert_eq!(list(client_cookie.clone()).await, vec![project_note], "Clients never see workspace notes");
+    assert_eq!(list(admin_cookie.clone()).await, vec![workspace, project_note], "Admins see every non-private note");
+    assert!(list(outsider_cookie.clone()).await.is_empty());
+
+    let get = |c: String, id: i64| async move { t.call("GET", &format!("/api/notes/{id}"), Some(&c), None).await };
+    assert_eq!(get(other_cookie.clone(), private).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(get(outsider_cookie.clone(), workspace).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(get(client_cookie.clone(), workspace).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(get(other_cookie.clone(), workspace).await.body["can_edit"], true);
+    assert_eq!(get(viewer_cookie.clone(), project_note).await.body["can_edit"], false);
+    assert_eq!(get(client_cookie.clone(), project_note).await.body["can_edit"], false);
+    assert_eq!(get(admin_cookie.clone(), project_note).await.body["can_edit"], true);
+
+    let patch = |c: String, id: i64, body: Value| async move { t.call("PATCH", &format!("/api/notes/{id}"), Some(&c), Some(body)).await.status };
+    assert_eq!(patch(other_cookie.clone(), workspace, json!({"content":"edited by a teammate"})).await, StatusCode::OK);
+    assert_eq!(patch(viewer_cookie.clone(), project_note, json!({"title":"x"})).await, StatusCode::FORBIDDEN, "project viewers are read-only");
+    assert_eq!(patch(client_cookie.clone(), project_note, json!({"title":"x"})).await, StatusCode::FORBIDDEN);
+    assert_eq!(patch(other_cookie.clone(), private, json!({"title":"x"})).await, StatusCode::NOT_FOUND);
+    assert_eq!(patch(admin_cookie.clone(), project_note, json!({"pinned":true})).await, StatusCode::OK);
+    // Visibility: only the author (or an Admin for non-private notes); targets are validated.
+    assert_eq!(patch(other_cookie.clone(), workspace, json!({"visibility":"private"})).await, StatusCode::FORBIDDEN);
+    assert_eq!(patch(author_cookie.clone(), private, json!({"visibility":"project"})).await, StatusCode::BAD_REQUEST, "project notes need a project");
+    let _ = drain_events(&mut rx);
+    assert_eq!(patch(author_cookie.clone(), workspace, json!({"project_id":project})).await, StatusCode::OK, "project_id implies project visibility");
+    let events = drain_events(&mut rx);
+    assert!(events.iter().any(|(e, v)| v["deleted"] == true && v["id"].as_i64() == Some(workspace) && e.employees_only), "old audience is told the note left");
+    assert!(events.iter().any(|(e, v)| v["note"]["id"].as_i64() == Some(workspace) && e.project_id == Some(project)));
+    assert_eq!(list(other_cookie.clone()).await, Vec::<i64>::new());
+    assert_eq!(patch(author_cookie.clone(), workspace, json!({"visibility":"workspace"})).await, StatusCode::OK);
+    assert_eq!(get(author_cookie.clone(), workspace).await.body["project_id"], Value::Null);
+
+    // Clients may only keep private notes.
+    assert_eq!(t.call("POST", "/api/notes", Some(&client_cookie), Some(json!({"visibility":"workspace"}))).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(t.call("POST", "/api/notes", Some(&client_cookie), Some(json!({"visibility":"project","project_id":project}))).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(t.call("POST", "/api/notes", Some(&client_cookie), Some(json!({"title":"client scratch"}))).await.status, StatusCode::OK);
+    // Viewers cannot file notes under a project they can't edit.
+    assert_eq!(t.call("POST", "/api/notes", Some(&viewer_cookie), Some(json!({"visibility":"project","project_id":project}))).await.status, StatusCode::FORBIDDEN);
+
+    // Delete: author, or an Admin for non-private notes; never someone else's private note.
+    let del = |c: String, id: i64| async move { t.call("DELETE", &format!("/api/notes/{id}"), Some(&c), None).await.status };
+    assert_eq!(del(other_cookie.clone(), workspace).await, StatusCode::FORBIDDEN);
+    assert_eq!(del(admin_cookie.clone(), private).await, StatusCode::NOT_FOUND);
+    assert_eq!(del(admin_cookie.clone(), workspace).await, StatusCode::NO_CONTENT);
+    let _ = admin;
+
+    // Deleting a project keeps its notes as private notes of their author.
+    assert_eq!(t.call("DELETE", &format!("/api/projects/{project}"), Some(&admin_cookie), None).await.status, StatusCode::NO_CONTENT);
+    let kept = get(author_cookie.clone(), project_note).await;
+    assert_eq!((kept.body["visibility"].as_str(), kept.body["project_id"].as_i64()), (Some("private"), None));
+    assert_eq!(get(viewer_cookie.clone(), project_note).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn notes_tags_search_and_trash() {
+    let t = &TestApp::new(21);
+    let (group, _, cookie, _) = t.workspace("kb").await;
+    let bob = t.member("Bob", "bob@kb.example", None);
+    t.join(group, bob, "Member");
+    let bob_cookie = t.session(bob, Some(group));
+    let text = |s: &str| json!({"type":"text","text":s});
+    let doc = json!({"type":"doc","content":[
+        {"type":"paragraph","content":[text("Roadmap for #Design and #café, see #work/client/ "), {"type":"text","text":"#notatag","marks":[{"type":"code"}]}]},
+        {"type":"codeBlock","content":[text("#fenced")]},
+        {"type":"paragraph","content":[text("mail a#b http://x.io/#frag #日本語 #Design")]},
+    ]});
+    let res = t.call("POST", "/api/notes", Some(&cookie), Some(json!({"title":"Q3 #planning","content":doc.to_string(),"visibility":"workspace"}))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    assert_eq!(res.body["tags"], json!(["planning","design","café","work/client","日本語"]));
+    assert!(res.body["excerpt"].as_str().unwrap().starts_with("Roadmap for #Design"));
+    let id = res.body["id"].as_i64().unwrap();
+    // Tags are recomputed on every write (title only here).
+    let res = t.call("PATCH", &format!("/api/notes/{id}"), Some(&cookie), Some(json!({"title":"Q3 #Roadmap"}))).await;
+    assert_eq!(res.body["tags"][0], "roadmap");
+    assert!(!res.body["tags"].as_array().unwrap().contains(&json!("planning")));
+    t.call("POST", "/api/notes", Some(&cookie), Some(json!({"title":"Other","content":"legacy plain text with #design","visibility":"workspace"}))).await;
+    t.call("POST", "/api/notes", Some(&cookie), Some(json!({"title":"Secret","content":"roadmapping #hidden"}))).await; // private
+
+    let tags = t.call("GET", "/api/notes/tags", Some(&bob_cookie), None).await;
+    assert_eq!(tags.body[0], json!({"tag":"design","count":2}), "{:?}", tags.body);
+    assert!(!tags.body.as_array().unwrap().iter().any(|x| x["tag"] == "hidden"), "tags of invisible notes are not counted");
+
+    let search = |c: String, q: &str| { let q = q.to_string(); async move { t.call("GET", &format!("/api/notes/search?q={q}"), Some(&c), None).await } };
+    let hits = search(bob_cookie.clone(), "roadm").await;
+    assert_eq!(hits.status, StatusCode::OK, "{:?}", hits.body);
+    assert_eq!(ids(&hits), vec![id], "prefix match; the private note is not visible to Bob");
+    assert!(hits.body[0]["snippet"].as_str().unwrap().contains('\u{1}'), "{:?}", hits.body);
+    assert_eq!(ids(&search(cookie.clone(), "roadm").await).len(), 2, "the author finds their private note too");
+    assert_eq!(ids(&search(bob_cookie.clone(), "cafe%20design").await), vec![id], "diacritics folded, all words required");
+    assert!(ids(&search(bob_cookie.clone(), "%22%22").await).is_empty());
+
+    // Soft delete → hidden everywhere, in the trash; restore; purge.
+    assert_eq!(t.call("DELETE", &format!("/api/notes/{id}"), Some(&cookie), None).await.status, StatusCode::NO_CONTENT);
+    assert!(!ids(&t.call("GET", "/api/notes", Some(&cookie), None).await).contains(&id));
+    assert!(ids(&search(bob_cookie.clone(), "roadm").await).is_empty());
+    assert_eq!(t.call("GET", &format!("/api/notes/{id}"), Some(&cookie), None).await.status, StatusCode::NOT_FOUND);
+    let trash = t.call("GET", "/api/notes/trash", Some(&cookie), None).await;
+    assert_eq!(ids(&trash), vec![id]);
+    assert!(trash.body[0]["deleted_at"].is_string());
+    assert!(ids(&t.call("GET", "/api/notes/trash", Some(&bob_cookie), None).await).is_empty(), "members only see their own trash");
+    assert_eq!(t.call("POST", &format!("/api/notes/{id}/restore"), Some(&bob_cookie), None).await.status, StatusCode::NOT_FOUND);
+    let restored = t.call("POST", &format!("/api/notes/{id}/restore"), Some(&cookie), None).await;
+    assert_eq!(restored.status, StatusCode::OK, "{:?}", restored.body);
+    assert_eq!(ids(&search(bob_cookie.clone(), "roadm").await), vec![id]);
+    assert_eq!(t.call("DELETE", &format!("/api/notes/{id}/permanent"), Some(&cookie), None).await.status, StatusCode::BAD_REQUEST, "trash first");
+    t.call("DELETE", &format!("/api/notes/{id}"), Some(&cookie), None).await;
+    assert_eq!(t.call("DELETE", &format!("/api/notes/{id}/permanent"), Some(&cookie), None).await.status, StatusCode::NO_CONTENT);
+    assert!(ids(&t.call("GET", "/api/notes/trash", Some(&cookie), None).await).is_empty());
+    let fts: i64 = t.exec(|db| db.query_row("SELECT COUNT(*) FROM notes_fts WHERE rowid=?", [id], |r| r.get(0))).unwrap();
+    assert_eq!(fts, 0, "the search index follows permanent deletes");
+    // Old trash is purged by the background job.
+    let old = t.call("POST", "/api/notes", Some(&cookie), Some(json!({"title":"Old"}))).await.body["id"].as_i64().unwrap();
+    t.exec(|db| db.execute("UPDATE notes SET deleted_at=datetime('now','-31 days') WHERE id=?", [old])).unwrap();
+    assert_eq!(t.exec(|db| notes::purge_expired(db, 30)).unwrap(), 1);
+}
+
+#[tokio::test]
+async fn note_attachments_upload_download_and_cleanup() {
+    let _uploads = UPLOADS.read().await;
+    let t = &TestApp::new(22);
+    let (group, _, admin_cookie, project) = t.workspace("noteatt").await;
+    let mk = |name: &str, role: &str| { let id = t.member(name, &format!("{name}@noteatt.example"), None); t.join(group, id, role); (id, t.session(id, Some(group))) };
+    let (_, other_cookie) = mk("other", "Member");
+    let (viewer, viewer_cookie) = mk("viewer", "Member");
+    t.grant(project, viewer, "viewer");
+    let private = t.call("POST", "/api/notes", Some(&admin_cookie), Some(json!({"title":"Private"}))).await.body["id"].as_i64().unwrap();
+    let shared = t.call("POST", "/api/notes", Some(&admin_cookie), Some(json!({"visibility":"project","project_id":project}))).await.body["id"].as_i64().unwrap();
+
+    let png = b"\x89PNG\r\n\x1a\n0000000000000000";
+    let up = t.send(&t.app, multipart_req(&format!("/api/notes/{private}/attachments"), &admin_cookie, "shot.png", png)).await;
+    assert_eq!(up.status, StatusCode::OK, "{:?}", up.body);
+    assert_eq!((up.body["name"].as_str(), up.body["mime"].as_str(), up.body["size"].as_i64()), (Some("shot.png"), Some("image/png"), Some(png.len() as i64)));
+    let url = up.body["url"].as_str().unwrap().to_string();
+    assert!(url.starts_with("/api/note-attachments/"));
+    let html = t.send(&t.app, multipart_req(&format!("/api/notes/{shared}/attachments"), &admin_cookie, "x.html", b"<script>alert(1)</script>")).await;
+    let html_url = html.body["url"].as_str().unwrap().to_string();
+
+    let get = |c: String, u: String| async move { t.call("GET", &u, Some(&c), None).await };
+    let ok = get(admin_cookie.clone(), url.clone()).await;
+    assert_eq!(ok.status, StatusCode::OK);
+    assert_eq!(ok.headers["content-type"], "image/png");
+    assert!(ok.headers["content-disposition"].to_str().unwrap().starts_with("inline"));
+    assert_eq!(ok.headers["x-content-type-options"], "nosniff");
+    assert!(ok.headers["content-security-policy"].to_str().unwrap().starts_with("sandbox"));
+    assert_eq!(get(other_cookie.clone(), url.clone()).await.status, StatusCode::NOT_FOUND, "private note → 404 for others");
+    let script = get(viewer_cookie.clone(), html_url.clone()).await;
+    assert_eq!(script.status, StatusCode::OK, "project viewers can read attachments");
+    assert_eq!(script.headers["content-type"], "application/octet-stream");
+    assert!(script.headers["content-disposition"].to_str().unwrap().starts_with("attachment"));
+    // Uploading needs edit rights.
+    let denied = t.send(&t.app, multipart_req(&format!("/api/notes/{shared}/attachments"), &viewer_cookie, "a.txt", b"hi")).await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    let denied = t.send(&t.app, multipart_req(&format!("/api/notes/{private}/attachments"), &other_cookie, "a.txt", b"hi")).await;
+    assert_eq!(denied.status, StatusCode::NOT_FOUND);
+    let too_big = t.send(&t.app, multipart_req(&format!("/api/notes/{private}/attachments"), &admin_cookie, "big.bin", &vec![0u8; 1024 * 1024 + 10])).await;
+    assert_eq!(too_big.status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    // Permanent delete removes the files from disk.
+    let key: String = t.exec(|db| db.query_row("SELECT storage_key FROM note_attachments WHERE note_id=?", [private], |r| r.get(0))).unwrap();
+    let path = attachments::config().dir.join(&key);
+    assert!(path.exists());
+    t.call("DELETE", &format!("/api/notes/{private}"), Some(&admin_cookie), None).await;
+    assert_eq!(get(admin_cookie.clone(), url.clone()).await.status, StatusCode::OK, "still viewable from the trash by its author");
+    assert_eq!(t.call("DELETE", &format!("/api/notes/{private}/permanent"), Some(&admin_cookie), None).await.status, StatusCode::NO_CONTENT);
+    assert!(!path.exists(), "file deleted with the note");
+    assert_eq!(get(admin_cookie.clone(), url).await.status, StatusCode::NOT_FOUND);
+    let queued: i64 = t.exec(|db| db.query_row("SELECT COUNT(*) FROM attachment_trash WHERE storage_key=?", [&key], |r| r.get(0))).unwrap();
+    assert_eq!(queued, 0, "nothing left in the file trash queue");
+}
+
+#[tokio::test]
+async fn ai_is_disabled_without_config_and_employees_only() {
+    let t = &TestApp::new(23);
+    let (group, _, cookie, _) = t.workspace("ai").await;
+    let client = t.member("Client", "client@ai.example", None);
+    t.join(group, client, "Client");
+    let client_cookie = t.session(client, Some(group));
+    assert_eq!(t.call("GET", "/api/ai/config", None, None).await.status, StatusCode::UNAUTHORIZED);
+    let cfg = t.call("GET", "/api/ai/config", Some(&cookie), None).await;
+    assert_eq!(cfg.body, json!({"enabled": false, "model": null}));
+    let body = json!({"action":"improve","text":"hello"});
+    let res = t.call("POST", "/api/ai/stream", Some(&cookie), Some(body.clone())).await;
+    assert_eq!(res.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(res.body["error"].is_string());
+    assert_eq!(t.call("POST", "/api/ai/json", Some(&cookie), Some(json!({"action":"title","context":"x"}))).await.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(t.call("POST", "/api/ai/stream", Some(&client_cookie), Some(body)).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(t.call("POST", "/api/ai/json", Some(&client_cookie), Some(json!({"action":"title","context":"x"}))).await.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn ai_proxies_an_openai_compatible_upstream() {
+    use std::sync::{Arc, Mutex};
+    let t = &TestApp::new(24);
+    let (group, admin, cookie, _) = t.workspace("aiup").await;
+    let seen: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+    let log = seen.clone();
+    // Fake provider: SSE for streams (with a comment, a role-only chunk and CRLFs), JSON otherwise.
+    let upstream = Router::new().route("/v1/chat/completions", post(move |headers: HeaderMap, Json(body): Json<Value>| {
+        let log = log.clone();
+        async move {
+            let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+            log.lock().unwrap().push((auth, body.clone()));
+            if body["stream"] == true {
+                let sse = ": OPENROUTER PROCESSING\n\n\
+                    data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\r\n\r\n\
+                    data: {\"choices\":[{\"delta\":{\"content\":\"## Hello\"}}]}\n\n\
+                    data: {\"choices\":[{\"delta\":{\"content\":\" wörld\"}}]}\n\ndata: [DONE]\n\n";
+                ([(header::CONTENT_TYPE, "text/event-stream")], sse.to_string()).into_response()
+            } else {
+                let content = "```json\n{\"tags\":[\"Design\",\"#UX\",\"not ok!\"]}\n```";
+                Json(json!({"choices":[{"message":{"content":content}}]})).into_response()
+            }
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    let mut state = t.state.clone();
+    state.ai = ai::AiConfig::new("sk-test".into(), &format!("http://{addr}/v1/"), "test/model");
+    let app = build_app(state);
+    let call = |uri: &str, body: Value| Request::builder().method("POST").uri(uri).header("host", "localhost:3001").header("cookie", &cookie)
+        .header("content-type", "application/json").body(Body::from(body.to_string())).unwrap();
+
+    let cfg = t.send(&app, Request::builder().uri("/api/ai/config").header("cookie", &cookie).body(Body::empty()).unwrap()).await;
+    assert_eq!(cfg.body, json!({"enabled": true, "model": "test/model"}));
+    let res = t.send(&app, call("/api/ai/stream", json!({"action":"summarize","context":"Long note","language":"English"}))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    assert_eq!(res.headers["content-type"], "text/plain; charset=utf-8");
+    assert_eq!(res.body, Value::String("## Hello wörld".into()), "only content deltas are forwarded");
+    {
+        let seen = seen.lock().unwrap();
+        let (auth, body) = &seen[0];
+        assert_eq!(auth, "Bearer sk-test");
+        assert_eq!(body["model"], "test/model");
+        assert_eq!(body["messages"][0]["role"], "system");
+        assert!(body["messages"][1]["content"].as_str().unwrap().contains("<text>\nLong note\n</text>"));
+    }
+    let res = t.send(&app, call("/api/ai/stream", json!({"action":"improve"}))).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST, "rewrite actions need text");
+    let res = t.send(&app, call("/api/ai/json", json!({"action":"suggest-tags","context":"A note about design"}))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    assert_eq!(res.body, json!({"tags":["design","ux"]}), "validated + sanitized");
+    assert_eq!(t.send(&app, call("/api/ai/json", json!({"action":"nope","context":"x"}))).await.status, StatusCode::BAD_REQUEST);
+
+    // Per-member rate limit (30 burst): exhaust the bucket directly, the next request is refused.
+    while security::limiter().hit(&format!("ai:{admin}"), 30.0, 0.5).is_ok() {}
+    assert_eq!(t.send(&app, call("/api/ai/stream", json!({"action":"improve","text":"x"}))).await.status, StatusCode::TOO_MANY_REQUESTS);
+    let _ = group;
 }

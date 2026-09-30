@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import {
-  Bell, CalendarDays, ChevronRight, UserRound, Columns3, GanttChart, Home, Inbox, List, PanelLeftOpen, Plus, Search, Settings, Settings2, Sheet, Users,
+  Bell, CalendarDays, ChevronRight, UserRound, Columns3, GanttChart, Home, Inbox, List, NotebookPen, PanelLeftOpen, Plus, Search, Settings, Settings2, Sheet, Users,
 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import ProjectIcon from '@/components/ProjectIcon.vue'
@@ -30,6 +30,7 @@ const pageMeta = computed(() => ({
   settings: { icon: Settings, label: 'Settings' },
   inbox: { icon: Bell, label: 'Inbox' },
   profile: { icon: UserRound, label: 'Profile' },
+  notes: { icon: NotebookPen, label: 'Notes' },
 }[route.value.name as 'home']))
 // People actually working in this project, busiest first.
 const projectPeople = computed(() => {
@@ -40,20 +41,20 @@ const projectPeople = computed(() => {
 </script>
 
 <template>
-  <header class="flex h-11 shrink-0 items-center gap-2 border-b px-3">
+  <header class="flex h-11 min-w-0 shrink-0 items-center gap-2 border-b px-2 sm:px-3">
     <button v-if="collapsed" class="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground" title="Expand sidebar  [" @click="emit('expand')">
       <PanelLeftOpen class="size-4" />
     </button>
 
     <!-- Project: name › view switcher -->
     <template v-if="route.name === 'project' && activeProject">
-      <button class="flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1 hover:bg-accent" :title="activeProject.description || activeProject.name"
+      <button class="flex min-w-0 shrink items-center gap-2 rounded-md px-1.5 py-1 hover:bg-accent max-sm:max-w-[7rem]" :title="activeProject.description || activeProject.name"
         @click="canEdit && navigate({ name: 'project-settings', projectId: activeProject.id })">
         <ProjectIcon :project="activeProject" :size="18" />
         <span class="truncate text-[13px] font-semibold">{{ activeProject.name }}</span>
       </button>
-      <ChevronRight class="size-3.5 shrink-0 text-faint" />
-      <nav class="flex items-center rounded-lg bg-muted p-0.5" aria-label="Views">
+      <ChevronRight class="size-3.5 shrink-0 text-faint max-sm:hidden" />
+      <nav class="flex shrink-0 items-center rounded-lg bg-muted p-0.5" aria-label="Views">
         <button v-for="v in views" :key="v.id" :title="`${v.label}  ${v.key}`"
           :class="cn('flex h-6 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground',
             route.view === v.id && 'bg-background text-foreground shadow-sm')"
@@ -61,7 +62,7 @@ const projectPeople = computed(() => {
           <component :is="v.icon" class="size-3.5" /><span class="hidden lg:inline">{{ v.label }}</span>
         </button>
       </nav>
-      <div class="ml-2 flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+      <div class="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto sm:ml-2 [&>*]:shrink-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <SavedViewsMenu />
         <FilterMenu />
         <DisplayMenu />
@@ -73,7 +74,7 @@ const projectPeople = computed(() => {
       <div class="hidden items-center -space-x-1.5 xl:flex">
         <MemberAvatar v-for="m in projectPeople.slice(0, 4)" :key="m.id" :member="m" :size="22" presence class="ring-2 ring-background" />
       </div>
-      <Button v-if="canEdit" size="sm" class="h-7 gap-1 px-2.5 text-xs font-semibold" @click="newTask()"><Plus class="size-3.5" /> Task</Button>
+      <Button v-if="canEdit" size="sm" class="h-7 shrink-0 gap-1 px-2.5 text-xs font-semibold max-sm:w-7 max-sm:px-0" aria-label="New task" @click="newTask()"><Plus class="size-3.5" /><span class="max-sm:hidden">Task</span></Button>
     </template>
 
     <!-- Project settings -->
@@ -89,7 +90,7 @@ const projectPeople = computed(() => {
     <template v-else-if="pageMeta">
       <span class="flex items-center gap-2 px-1.5 text-[13px] font-semibold"><component :is="pageMeta.icon" class="size-4 text-muted-foreground" />{{ pageMeta.label }}</span>
       <div class="flex-1" />
-      <Button v-if="canEdit && !['settings', 'profile'].includes(route.name)" size="sm" class="h-7 gap-1 px-2.5 text-xs font-semibold" @click="newTask()"><Plus class="size-3.5" /> Task</Button>
+      <Button v-if="canEdit && !['settings', 'profile', 'notes'].includes(route.name)" size="sm" class="h-7 gap-1 px-2.5 text-xs font-semibold" @click="newTask()"><Plus class="size-3.5" /> Task</Button>
     </template>
   </header>
 </template>
