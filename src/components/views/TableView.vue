@@ -10,6 +10,9 @@ import AssigneePicker from '@/components/props/AssigneePicker.vue'
 import LabelPicker from '@/components/props/LabelPicker.vue'
 import DatePicker from '@/components/props/DatePicker.vue'
 import FieldValueEditor from '@/components/props/FieldValueEditor.vue'
+import EstimatePicker from '@/components/props/EstimatePicker.vue'
+import CyclePicker from '@/components/props/CyclePicker.vue'
+import { estimateScale } from '@/stores/cycles'
 import { isClosed, isOverdue, taskKey } from '@/lib/meta'
 import type { Field, FieldValue } from '@/lib/types'
 import { activeProject, canAdminProject, canEdit, createTask, data, fieldsFor, newTask, peekTaskId, updateTask, viewTasks } from '@/stores/workspace'
@@ -42,7 +45,8 @@ function toggleColumnVisible(key: string) {
   hidden.value = next
   persistPrefs()
 }
-const visibleBuiltins = computed(() => BUILTIN_COLUMNS.filter(c => !hidden.value.has(c.key)))
+// Estimate column only while the project uses estimates (stores/cycles.ts).
+const visibleBuiltins = computed(() => BUILTIN_COLUMNS.filter(c => !hidden.value.has(c.key) && (c.key !== 'estimate' || estimateScale(activeProject.value?.id) !== 'off')))
 const visibleFields = computed(() => fields.value.filter(f => !hidden.value.has(fieldKey(f))))
 
 function minWidthOf(key: string) {
@@ -217,6 +221,8 @@ function submitAdd() {
                 <LabelPicker v-else-if="c.key === 'labels'" :model-value="t.label_ids" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { label_ids: v })" />
                 <DatePicker v-else-if="c.key === 'start_date'" :model-value="t.start_date" placeholder="Start date" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { start_date: v })" />
                 <DatePicker v-else-if="c.key === 'due_date'" :model-value="t.due_date" placeholder="Due date" compact :overdue="isOverdue(t)" :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { due_date: v })" />
+                <EstimatePicker v-else-if="c.key === 'estimate'" :model-value="t.estimate" :project-id="t.project_id" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { estimate: v })" />
+                <CyclePicker v-else-if="c.key === 'cycle'" :model-value="t.cycle_id" :project-id="t.project_id" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { cycle_id: v })" />
               </div>
             </td>
             <td v-for="f in visibleFields" :key="f.id" class="border-b border-r p-0">

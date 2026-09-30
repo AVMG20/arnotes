@@ -28,7 +28,7 @@ fn format_date(s: &str) -> String {
 }
 const MAX_TITLE: usize = 500;
 const MAX_DESCRIPTION: usize = 200_000;
-fn validate_date(s: &str) -> Result<(), ApiError> {
+pub fn validate_date(s: &str) -> Result<(), ApiError> {
     let b = s.as_bytes();
     let ok = s.len() == 10 && b[4] == b'-' && b[7] == b'-'
         && s[0..4].bytes().all(|c| c.is_ascii_digit())
@@ -65,6 +65,10 @@ pub struct Task {
     pub attachments: i64,
     /// Workflow state (states.rs); `status` is the legacy status of this state's category.
     pub state_id: Option<i64>,
+    /// Estimate on the project's scale (cycles.rs); null = none.
+    pub estimate: Option<i64>,
+    /// Cycle / sprint of the same project (cycles.rs).
+    pub cycle_id: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -84,10 +88,10 @@ fn task_row(row: &rusqlite::Row) -> rusqlite::Result<Task> {
         assignee_id: row.get(8)?, start_date: row.get(9)?, due_date: row.get(10)?, position: row.get(11)?,
         label_ids: Vec::new(), fields: serde_json::Map::new(), attachments: 0,
         created_by: row.get(12)?, created_at: row.get(13)?, updated_at: row.get(14)?, completed_at: row.get(15)?,
-        state_id: row.get(16)?,
+        state_id: row.get(16)?, estimate: row.get(17)?, cycle_id: row.get(18)?,
     })
 }
-const TASK_COLUMNS: &str = "id,project_id,seq,parent_id,title,description,status,priority,assignee_id,start_date,due_date,position,created_by,created_at,updated_at,completed_at,state_id";
+const TASK_COLUMNS: &str = "id,project_id,seq,parent_id,title,description,status,priority,assignee_id,start_date,due_date,position,created_by,created_at,updated_at,completed_at,state_id,estimate,cycle_id";
 
 pub fn get_task(db: &Connection, id: i64) -> Result<Task, ApiError> {
     let mut task = db
@@ -116,7 +120,7 @@ pub fn get_live_task(db: &Connection, id: i64) -> Result<Task, ApiError> {
 /// All tasks for a group's projects, with `label_ids` and `fields` populated in bulk.
 pub fn list_tasks_for_group(db: &Connection, group_id: i64) -> Result<Vec<Task>, ApiError> {
     let mut tasks: Vec<Task> = db
-        .prepare(&format!("SELECT t.id,t.project_id,t.seq,t.parent_id,t.title,t.description,t.status,t.priority,t.assignee_id,t.start_date,t.due_date,t.position,t.created_by,t.created_at,t.updated_at,t.completed_at,t.state_id FROM tasks t JOIN projects p ON p.id=t.project_id WHERE p.group_id=? AND t.deleted_at IS NULL ORDER BY t.project_id,t.position,t.id"))?
+        .prepare(&format!("SELECT t.id,t.project_id,t.seq,t.parent_id,t.title,t.description,t.status,t.priority,t.assignee_id,t.start_date,t.due_date,t.position,t.created_by,t.created_at,t.updated_at,t.completed_at,t.state_id,t.estimate,t.cycle_id FROM tasks t JOIN projects p ON p.id=t.project_id WHERE p.group_id=? AND t.deleted_at IS NULL ORDER BY t.project_id,t.position,t.id"))?
         .query_map([group_id], task_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut label_map: HashMap<i64, Vec<i64>> = HashMap::new();
@@ -239,6 +243,9 @@ pub struct TaskInput {
     #[serde(default)] pub position: Option<f64>,
     /// Workflow state (wins over `status`).
     #[serde(default)] pub state_id: Option<i64>,
+    /// Estimate on the project's scale; cycle of the same project (cycles.rs).
+    #[serde(default)] pub estimate: Option<serde_json::Value>,
+    #[serde(default)] pub cycle_id: Option<i64>,
 }
 
 pub async fn create_task(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<TaskInput>) -> ApiResult<Task> {
@@ -286,6 +293,8 @@ pub async fn create_task(State(state): State<AppState>, headers: HeaderMap, Json
             None => crate::states::state_for_category(&db, input.project_id, crate::states::category_for(&status))?,
         };
         let status = crate::states::status_for(&wf_state.category).to_string();
+        let estimate = match &input.estimate { Some(v) => crate::cycles::parse_estimate(&db, input.project_id, v)?, None => None };
+        if let Some(cid) = input.cycle_id { crate::cycles::assignable_cycle(&db, cid, input.project_id)?; }
         let seq: i64 = db.query_row("SELECT COALESCE(MAX(seq),0)+1 FROM tasks WHERE project_id=?", [input.project_id], |r| r.get(0))?;
         let position = match input.position {
             Some(p) => p,
@@ -296,8 +305,8 @@ pub async fn create_task(State(state): State<AppState>, headers: HeaderMap, Json
         };
         let completed_at: Option<String> = if matches!(status.as_str(), "done" | "cancelled") { Some(db.query_row("SELECT datetime('now')", [], |r| r.get(0))?) } else { None };
         db.execute(
-            "INSERT INTO tasks(project_id,seq,parent_id,title,description,status,priority,assignee_id,start_date,due_date,position,created_by,state_id,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            params![input.project_id, seq, parent_id, title, input.description, status, priority, input.assignee_id, input.start_date, input.due_date, position, actor.id, wf_state.id, completed_at],
+            "INSERT INTO tasks(project_id,seq,parent_id,title,description,status,priority,assignee_id,start_date,due_date,position,created_by,state_id,completed_at,estimate,cycle_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            params![input.project_id, seq, parent_id, title, input.description, status, priority, input.assignee_id, input.start_date, input.due_date, position, actor.id, wf_state.id, completed_at, estimate, input.cycle_id],
         )?;
         let id = db.last_insert_rowid();
         if let Some(ids) = &input.label_ids {
@@ -420,6 +429,27 @@ pub async fn patch_task(State(state): State<AppState>, headers: HeaderMap, Path(
             // Moving a subtask to another project detaches it (parents must share the project).
             parent_id = None;
         }
+        // Estimate (validated against the (new) project's scale; a move drops values that don't fit)
+        // and cycle (same project, not completed; a move to another project leaves the cycle).
+        let mut estimate = old.estimate;
+        if let Some(v) = raw.get("estimate") {
+            if Some(v) != old.estimate.map(serde_json::Value::from).as_ref() || project_id != old.project_id {
+                estimate = crate::cycles::parse_estimate(&db, project_id, v)?;
+            }
+        } else if project_id != old.project_id {
+            estimate = estimate.filter(|n| crate::cycles::project_scale(&db, project_id).is_ok_and(|s| crate::cycles::estimate_fits(&s, *n)));
+        }
+        let mut cycle_id = old.cycle_id;
+        if raw.contains_key("cycle_id") {
+            let v = &raw["cycle_id"];
+            cycle_id = if v.is_null() { None } else {
+                let n = v.as_i64().ok_or_else(|| bad_request("Invalid cycle_id"))?;
+                if Some(n) != old.cycle_id || project_id != old.project_id { crate::cycles::assignable_cycle(&db, n, project_id)?; }
+                Some(n)
+            };
+        } else if project_id != old.project_id {
+            cycle_id = None;
+        }
         let label_ids: Option<Vec<i64>> = match raw.get("label_ids") {
             Some(v) => {
                 let arr = v.as_array().ok_or_else(|| bad_request("Invalid label_ids"))?;
@@ -457,8 +487,8 @@ pub async fn patch_task(State(state): State<AppState>, headers: HeaderMap, Path(
         }
 
         db.execute(
-            "UPDATE tasks SET project_id=?,seq=?,title=?,description=?,status=?,priority=?,assignee_id=?,start_date=?,due_date=?,position=?,parent_id=?,updated_at=datetime('now'),completed_at=?,state_id=? WHERE id=?",
-            params![project_id, seq, title, description, status, priority, assignee_id, start_date, due_date, position, parent_id, completed_at, state_id, id],
+            "UPDATE tasks SET project_id=?,seq=?,title=?,description=?,status=?,priority=?,assignee_id=?,start_date=?,due_date=?,position=?,parent_id=?,updated_at=datetime('now'),completed_at=?,state_id=?,estimate=?,cycle_id=? WHERE id=?",
+            params![project_id, seq, title, description, status, priority, assignee_id, start_date, due_date, position, parent_id, completed_at, state_id, estimate, cycle_id, id],
         )?;
         if let Some(ref ids) = label_ids {
             db.execute("DELETE FROM task_labels WHERE task_id=?", [id])?;
@@ -493,6 +523,16 @@ pub async fn patch_task(State(state): State<AppState>, headers: HeaderMap, Path(
             events.push(match &due_date { Some(d) => format!("set due date to {}", format_date(d)), None => "cleared the due date".to_string() });
         }
         if project_id != old.project_id { events.push(format!("moved to {}", project_name(&db, project_id)?)); }
+        if estimate != old.estimate {
+            events.push(match estimate { Some(n) => format!("set estimate to {n}"), None => "cleared the estimate".to_string() });
+        }
+        if cycle_id != old.cycle_id {
+            events.push(match (old.cycle_id, cycle_id) {
+                (_, Some(c)) => format!("added to cycle {}", crate::cycles::cycle_name(&db, c)),
+                (Some(c), None) => format!("removed from cycle {}", crate::cycles::cycle_name(&db, c)),
+                (None, None) => unreachable!(),
+            });
+        }
         if parent_id != old.parent_id {
             events.push(match parent_id {
                 Some(pid) => format!("set parent task to {}", get_task(&db, pid)?.title),

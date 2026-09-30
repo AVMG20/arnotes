@@ -990,3 +990,7 @@ async fn project_notes_of_archived_projects_are_invisible() {
     assert_eq!(t.call("GET", &format!("/api/notes/{shared}"), Some(&admin), None).await.status, StatusCode::OK);
     assert_eq!(ids(&t.call("GET", "/api/notes/trash", Some(&author_cookie), None).await), vec![trashed]);
 }
+
+// Cycles + estimates (cycles.rs); uses the TestApp helpers above.
+#[path = "cycles_tests.rs"]
+mod cycles_tests;

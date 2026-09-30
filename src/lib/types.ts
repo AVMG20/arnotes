@@ -39,7 +39,14 @@ export interface Task {
   attachments?: number
   /** Workflow state (project_states); `status` is the legacy status of its category. */
   state_id?: number | null
+  /** Estimate on the project's scale (null = none) and cycle of the same project (server: cycles.rs). */
+  estimate?: number | null
+  cycle_id?: number | null
 }
+/** Per-project estimate scale: off | points (1,2,3,5,8,13) | linear (0–10). */
+export type EstimateScale = 'off' | 'points' | 'linear'
+/** A date-boxed cycle (sprint). `completed_at` is set by "Complete cycle"; current/upcoming derive from the dates. */
+export interface Cycle { id: number; project_id: number; name: string; start_date: string; end_date: string; created_by: number | null; created_at: string; completed_at: string | null }
 /** Workflow state category — drives icon + semantics (completed/cancelled = closed). */
 export type StateCategory = 'backlog' | 'unstarted' | 'started' | 'review' | 'completed' | 'cancelled'
 export interface ProjectState { id: number; project_id: number; name: string; color: string; category: StateCategory; position: number }
@@ -63,18 +70,19 @@ export interface TrashItem { task: Task; deleted_at: string; deleted_by: number 
 /** Project-level access. Workspace Admins implicitly have `admin` on every project; Clients are always `viewer`. */
 export type ProjectRole = 'admin' | 'editor' | 'viewer'
 export interface ProjectMember { project_id: number; member_id: number; role: ProjectRole }
-export interface Workspace { group: Group; projects: Project[]; members: Member[]; tasks: Task[]; labels: Label[]; fields: Field[]; project_members: ProjectMember[]; states?: ProjectState[]; relations?: TaskRelation[]; saved_views?: SavedView[] }
+export interface Workspace { group: Group; projects: Project[]; members: Member[]; tasks: Task[]; labels: Label[]; fields: Field[]; project_members: ProjectMember[]; states?: ProjectState[]; relations?: TaskRelation[]; saved_views?: SavedView[]; cycles?: Cycle[]; estimate_scales?: Record<string, EstimateScale> }
 
-export type TaskPatch = Partial<Pick<Task, 'title' | 'description' | 'status' | 'state_id' | 'priority' | 'assignee_id' | 'start_date' | 'due_date' | 'position' | 'project_id' | 'parent_id' | 'label_ids'>> & { fields?: Record<string, FieldValue> }
+export type TaskPatch = Partial<Pick<Task, 'title' | 'description' | 'status' | 'state_id' | 'priority' | 'assignee_id' | 'start_date' | 'due_date' | 'position' | 'project_id' | 'parent_id' | 'label_ids' | 'estimate' | 'cycle_id'>> & { fields?: Record<string, FieldValue> }
 export type TaskCreate = Partial<Omit<TaskPatch, 'project_id'>> & { project_id: number; title: string }
 
 export type ViewKind = 'list' | 'board' | 'table' | 'calendar' | 'timeline'
-export type GroupBy = 'status' | 'priority' | 'assignee' | 'label' | 'none'
+export type GroupBy = 'status' | 'priority' | 'assignee' | 'label' | 'cycle' | 'none'
 export type Route =
   | { name: 'home' }
   | { name: 'my-tasks' }
   | { name: 'project'; projectId: number; view: ViewKind }
   | { name: 'project-settings'; projectId: number }
+  | { name: 'cycles'; projectId: number; cycleId?: number }
   | { name: 'members' }
   | { name: 'inbox' }
   | { name: 'profile' }
@@ -86,6 +94,8 @@ export interface Filters {
   statuses: Status[]
   /** Workflow state ids (project views); empty = all. */
   states?: number[]
+  /** Cycle ids (project views); null = no cycle; empty = all. */
+  cycles?: (number | null)[]
   priorities: Priority[]
   assignees: (number | null)[]   // null = unassigned
   labels: number[]

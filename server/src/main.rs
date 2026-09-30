@@ -24,6 +24,7 @@ mod archive;
 mod attachments;
 mod backup;
 mod comments;
+mod cycles;
 mod db;
 mod inbox;
 mod notes;
@@ -158,7 +159,7 @@ struct FieldOption { id: String, label: String, color: String }
 struct Field { id: i64, project_id: i64, name: String, kind: String, options: Vec<FieldOption>, position: i64 }
 
 #[derive(Serialize)]
-struct Workspace { group: Group, projects: Vec<Project>, members: Vec<Member>, tasks: Vec<Task>, labels: Vec<Label>, fields: Vec<Field>, project_members: Vec<access::ProjectMember>, saved_views: Vec<views::SavedView>, states: Vec<states::ProjectState>, relations: Vec<states::Relation> }
+struct Workspace { group: Group, projects: Vec<Project>, members: Vec<Member>, tasks: Vec<Task>, labels: Vec<Label>, fields: Vec<Field>, project_members: Vec<access::ProjectMember>, saved_views: Vec<views::SavedView>, states: Vec<states::ProjectState>, relations: Vec<states::Relation>, cycles: Vec<cycles::Cycle>, estimate_scales: std::collections::HashMap<i64, String> }
 
 #[derive(Deserialize)]
 struct ProjectInput {
@@ -496,7 +497,8 @@ async fn workspace(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
         let saved_views = views::visible(&db, member.id, &visible)?;
         let states = states::list_for_group(&db, group_id, &visible)?;
         let relations = states::relations_for_group(&db, group_id, &visible)?;
-        Ok(Workspace { group: Group { id: group_id, name: group_name, role }, projects, members, tasks, labels, fields, project_members, saved_views, states, relations })
+        let (cycles, estimate_scales) = (cycles::list_for_group(&db, group_id, &visible)?, cycles::scales_for_group(&db, group_id, &visible)?);
+        Ok(Workspace { group: Group { id: group_id, name: group_name, role }, projects, members, tasks, labels, fields, project_members, saved_views, states, relations, cycles, estimate_scales })
     }).await.map(Json)
 }
 
@@ -661,6 +663,7 @@ fn open_state_with(db_path: &str, demo: bool) -> Result<AppState, Box<dyn std::e
     views::init_schema(&conn)?;
     archive::init_schema(&conn)?; // projects.archived_at (before anything reads projects)
     notes::init_schema(&conn)?; // before the attachment sweep: it knows note attachment files too
+    cycles::init_schema(&conn)?; // cycles + estimates (tasks.cycle_id/estimate, projects.estimate_scale)
     attachments::startup_sweep(&conn);
     tracing::info!(dir = %upload_dir.display(), "attachments directory");
     let _ = dummy_password_hash();
@@ -734,6 +737,10 @@ fn build_app(state: AppState) -> Router {
         .route("/states/{id}", axum::routing::put(states::update_state).delete(states::delete_state))
         .route("/tasks/{id}/relations", post(states::create_relation))
         .route("/relations/{id}", axum::routing::delete(states::delete_relation))
+        .route("/projects/{id}/cycles", post(cycles::create))
+        .route("/projects/{id}/estimates", axum::routing::put(cycles::set_scale))
+        .route("/cycles/{id}", axum::routing::put(cycles::update).delete(cycles::delete))
+        .route("/cycles/{id}/complete", post(cycles::complete))
         .route("/labels", post(tasks::create_label))
         .route("/labels/{id}", axum::routing::put(tasks::update_label).delete(tasks::delete_label))
         .route("/members", post(create_member))

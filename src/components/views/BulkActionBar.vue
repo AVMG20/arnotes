@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
-import { ArrowRightLeft, CalendarDays, CircleDot, Flag, Tag, Trash2, UserRound, X } from '@lucide/vue'
+import { ArrowRightLeft, CalendarDays, CircleDot, Flag, IterationCw, Tag, Trash2, Triangle, UserRound, X } from '@lucide/vue'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import StatusIcon from '@/components/props/StatusIcon.vue'
 import PriorityIcon from '@/components/props/PriorityIcon.vue'
@@ -9,6 +9,8 @@ import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import DatePicker from '@/components/props/DatePicker.vue'
 import { PRIORITIES, STATE_CATEGORIES } from '@/lib/meta'
 import { statesFor } from '@/stores/states'
+import { estimateScale, openCyclesFor } from '@/stores/cycles'
+import { estimateLabel, estimateValues } from '@/lib/cycles'
 import type { TaskPatch } from '@/lib/types'
 import { activeProjectId, canEdit, data, deleteTasks, editableProjects, memberHasAccess, taskById, updateTask } from '@/stores/workspace'
 import { clearSelection, selectedIds } from './selection'
@@ -18,6 +20,9 @@ const count = computed(() => selectedIds.value.size)
 const sharedProject = computed(() => { const ps = new Set([...selectedIds.value].map(id => taskById.value.get(id)?.project_id)); return ps.size === 1 ? [...ps][0] ?? null : null })
 const bulkStates = computed(() => statesFor(sharedProject.value))
 const ids = computed(() => [...selectedIds.value])
+// Cycle / estimate need one shared project (cycles and scales are per project).
+const bulkCycles = computed(() => openCyclesFor(sharedProject.value))
+const bulkScale = computed(() => estimateScale(sharedProject.value))
 const assignees = computed(() => data.value.members.filter(m => m.role !== 'Client' && memberHasAccess(m.id, activeProjectId.value)))
 const moveTargets = computed(() => editableProjects.value.filter(p => p.id !== activeProjectId.value))
 
@@ -110,6 +115,28 @@ async function handleDelete() {
             </DropdownMenuItem>
           </template>
           <p v-else class="px-2 py-3 text-center text-xs text-faint">No labels yet</p>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      <DropdownMenu v-if="sharedProject != null && bulkCycles.length">
+        <DropdownMenuTrigger as-child>
+          <button type="button" class="chip chip-ghost shrink-0"><IterationCw class="size-3.5" /> Cycle</button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="center" class="w-48">
+          <DropdownMenuItem @select="applyBulk({ cycle_id: null }, 'Updated')"><IterationCw class="size-3.5 text-faint" /> No cycle</DropdownMenuItem>
+          <DropdownMenuItem v-for="c in bulkCycles" :key="c.id" @select="applyBulk({ cycle_id: c.id }, 'Updated')">
+            <IterationCw class="size-3.5 text-faint" /> {{ c.name }}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      <DropdownMenu v-if="sharedProject != null && bulkScale !== 'off'">
+        <DropdownMenuTrigger as-child>
+          <button type="button" class="chip chip-ghost shrink-0"><Triangle class="size-3.5" /> Estimate</button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="center" class="w-40">
+          <DropdownMenuItem @select="applyBulk({ estimate: null }, 'Updated')">No estimate</DropdownMenuItem>
+          <DropdownMenuItem v-for="n in estimateValues(bulkScale)" :key="n" @select="applyBulk({ estimate: n }, 'Updated')">{{ estimateLabel(n, bulkScale) }}</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
 

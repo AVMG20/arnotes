@@ -11,6 +11,7 @@ const groupOptions: { id: GroupBy; label: string }[] = [
   { id: 'priority', label: 'Priority' },
   { id: 'assignee', label: 'Assignee' },
   { id: 'label', label: 'Label' },
+  { id: 'cycle', label: 'Cycle' },
   { id: 'none', label: 'None' },
 ]
 </script>

@@ -11,6 +11,9 @@ import AssigneePicker from '@/components/props/AssigneePicker.vue'
 import LabelPicker from '@/components/props/LabelPicker.vue'
 import DatePicker from '@/components/props/DatePicker.vue'
 import FieldValueEditor from '@/components/props/FieldValueEditor.vue'
+import EstimatePicker from '@/components/props/EstimatePicker.vue'
+import CyclePicker from '@/components/props/CyclePicker.vue'
+import { estimateScale } from '@/stores/cycles'
 import type { FieldKind, FieldValue, Task, TaskPatch } from '@/lib/types'
 import { FIELD_KINDS, PALETTE, dateLabel, isOverdue, timeAgo } from '@/lib/meta'
 import { canAdminProject, canEditTask, createField, fieldsFor, member, navigate, updateTask } from '@/stores/workspace'
@@ -65,6 +68,14 @@ const creator = () => member(props.task.created_by)
         <div class="flex h-8 items-center gap-2">
           <span class="w-[86px] shrink-0 text-xs text-muted-foreground">Due date</span>
           <DatePicker :model-value="task.due_date" placeholder="Due date" :overdue="isOverdue(task)" :disabled="!canEdit" @update:model-value="patch({ due_date: $event })" />
+        </div>
+        <div v-if="estimateScale(task.project_id) !== 'off'" class="flex h-8 items-center gap-2">
+          <span class="w-[86px] shrink-0 text-xs text-muted-foreground">Estimate</span>
+          <EstimatePicker :model-value="task.estimate" :project-id="task.project_id" :disabled="!canEdit" @update:model-value="patch({ estimate: $event })" />
+        </div>
+        <div class="flex h-8 items-center gap-2">
+          <span class="w-[86px] shrink-0 text-xs text-muted-foreground">Cycle</span>
+          <CyclePicker :model-value="task.cycle_id" :project-id="task.project_id" :disabled="!canEdit" @update:model-value="patch({ cycle_id: $event })" />
         </div>
         <div v-for="field in fieldsFor(task.project_id)" :key="field.id" class="flex min-h-8 items-center gap-2">
           <span class="w-[86px] shrink-0 truncate text-xs text-muted-foreground" :title="field.name">{{ field.name }}</span>

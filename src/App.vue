@@ -28,6 +28,7 @@ import ProfilePage from '@/components/pages/ProfilePage.vue'
 import MembersPage from '@/components/pages/MembersPage.vue'
 import WorkspaceSettings from '@/components/pages/WorkspaceSettings.vue'
 import ProjectSettings from '@/components/pages/ProjectSettings.vue'
+import CyclesPage from '@/components/cycles/CyclesPage.vue'
 import { get, post } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import {
@@ -166,6 +167,7 @@ const currentView = computed(() => (route.value.name === 'project' ? views[route
         <div v-else class="flex min-h-0 flex-1 flex-col">
           <component :is="currentView" v-if="currentView && activeProject" :key="activeProject.id" />
           <ProjectSettings v-else-if="route.name === 'project-settings' && activeProject" :key="`s${activeProject.id}`" />
+          <CyclesPage v-else-if="route.name === 'cycles' && activeProject" :key="`c${activeProject.id}`" />
           <InboxPage v-else-if="route.name === 'inbox' || route.name === 'my-tasks'" />
           <NotesPage v-else-if="route.name === 'notes'" />
           <ProfilePage v-else-if="route.name === 'profile'" />

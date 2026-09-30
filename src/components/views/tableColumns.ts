@@ -1,5 +1,6 @@
 import { PRIORITIES, STATUSES } from '@/lib/meta'
 import { stateById } from '@/stores/states'
+import { cycleById } from '@/stores/cycles'
 import type { Field, Member, Task } from '@/lib/types'
 
 /** TableView's built-in (non-custom-field) columns — everything besides the always-visible title column. */
@@ -13,6 +14,8 @@ export const BUILTIN_COLUMNS: ColumnDef[] = [
   { key: 'labels', label: 'Labels', defaultWidth: 170, minWidth: 110 },
   { key: 'start_date', label: 'Start date', defaultWidth: 110, minWidth: 90 },
   { key: 'due_date', label: 'Due date', defaultWidth: 110, minWidth: 90 },
+  { key: 'estimate', label: 'Estimate', defaultWidth: 90, minWidth: 70 },
+  { key: 'cycle', label: 'Cycle', defaultWidth: 140, minWidth: 90 },
 ]
 export const FIELD_DEFAULT_WIDTH = 150
 export const FIELD_MIN_WIDTH = 90
@@ -35,6 +38,8 @@ function sortValue(task: Task, key: string, members: Member[], fields: Field[]):
     case 'labels': return task.label_ids.length || null
     case 'start_date': return task.start_date
     case 'due_date': return task.due_date
+    case 'estimate': return task.estimate ?? null
+    case 'cycle': { const c = task.cycle_id != null ? cycleById.value.get(task.cycle_id) : undefined; return c ? c.start_date : null }
     default: {
       if (!key.startsWith('field:')) return null
       const id = key.slice('field:'.length)

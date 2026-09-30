@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Search, SlidersHorizontal, X } from '@lucide/vue'
+import { IterationCw, Search, SlidersHorizontal, X } from '@lucide/vue'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import StatusIcon from '@/components/props/StatusIcon.vue'
 import PriorityIcon from '@/components/props/PriorityIcon.vue'
@@ -8,17 +8,25 @@ import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import { PRIORITIES, priorityMeta, STATUSES, statusMeta } from '@/lib/meta'
 import { activeProjectId, data, filters, label, member } from '@/stores/workspace'
 import { stateById, statesFor } from '@/stores/states'
+import { cycleById, cyclesFor } from '@/stores/cycles'
 
 const open = ref(false)
 const query = ref('')
 
-const activeCount = computed(() => filters.statuses.length + (filters.states?.length ?? 0) + filters.priorities.length + filters.assignees.length + filters.labels.length)
+const activeCount = computed(() => filters.statuses.length + (filters.states?.length ?? 0) + (filters.cycles?.length ?? 0) + filters.priorities.length + filters.assignees.length + filters.labels.length)
 
 const q = computed(() => query.value.trim().toLowerCase())
 // Inside a project: filter by its workflow states; elsewhere by legacy status (= state category).
 const stateRows = computed(() => statesFor(activeProjectId.value).filter(s => s.name.toLowerCase().includes(q.value)))
 const statusRows = computed(() => (activeProjectId.value != null ? [] : STATUSES.filter(s => s.label.toLowerCase().includes(q.value))))
 const toggleState = (id: number) => { filters.states = toggle(filters.states ?? [], id) }
+// Cycles of the active project (+ "No cycle"); hidden while the project has none.
+const cycleRows = computed(() => {
+  const list = cyclesFor(activeProjectId.value)
+  if (!list.length) return []
+  return [{ id: null as number | null, name: 'No cycle' }, ...list.map(c => ({ id: c.id as number | null, name: c.name }))].filter(r => r.name.toLowerCase().includes(q.value))
+})
+const toggleCycle = (id: number | null) => { filters.cycles = toggle(filters.cycles ?? [], id) }
 const priorityRows = computed(() => PRIORITIES.filter(p => p.label.toLowerCase().includes(q.value)))
 const assigneeRows = computed(() => {
   const rows: { id: number | null; name: string }[] = [{ id: null, name: 'No assignee' }, ...data.value.members.filter(m => m.role !== 'Client')]
@@ -27,12 +35,13 @@ const assigneeRows = computed(() => {
 const labelRows = computed(() => data.value.labels.filter(l => l.name.toLowerCase().includes(q.value)))
 
 function toggle<T>(arr: T[], value: T): T[] { return arr.includes(value) ? arr.filter(v => v !== value) : [...arr, value] }
-function clearAll() { filters.statuses = []; filters.states = []; filters.priorities = []; filters.assignees = []; filters.labels = [] }
+function clearAll() { filters.statuses = []; filters.states = []; filters.cycles = []; filters.priorities = []; filters.assignees = []; filters.labels = [] }
 
 const pills = computed(() => {
   const arr: { key: string; text: string; clear: () => void }[] = []
   if (filters.statuses.length) arr.push({ key: 'status', text: `Status: ${filters.statuses.map(s => statusMeta(s).label).join(', ')}`, clear: () => (filters.statuses = []) })
   if (filters.states?.length) arr.push({ key: 'state', text: `Status: ${filters.states.map(id => stateById.value.get(id)?.name ?? '?').join(', ')}`, clear: () => (filters.states = []) })
+  if (filters.cycles?.length) arr.push({ key: 'cycle', text: `Cycle: ${filters.cycles.map(id => (id == null ? 'No cycle' : (cycleById.value.get(id)?.name ?? '?'))).join(', ')}`, clear: () => (filters.cycles = []) })
   if (filters.priorities.length) arr.push({ key: 'priority', text: `Priority: ${filters.priorities.map(p => priorityMeta(p).label).join(', ')}`, clear: () => (filters.priorities = []) })
   if (filters.assignees.length) arr.push({ key: 'assignee', text: `Assignee: ${filters.assignees.map(id => (id == null ? 'No assignee' : (member(id)?.name ?? '?'))).join(', ')}`, clear: () => (filters.assignees = []) })
   if (filters.labels.length) arr.push({ key: 'label', text: `Label: ${filters.labels.map(id => label(id)?.name ?? '?').join(', ')}`, clear: () => (filters.labels = []) })
@@ -69,6 +78,13 @@ const pills = computed(() => {
               <span v-if="filters.states?.includes(s.id)" class="size-1.5 rounded-full bg-primary" />
             </button>
           </template>
+          <template v-if="cycleRows.length">
+            <p class="section-label px-1.5 pt-2 pb-0.5">Cycle</p>
+            <button v-for="c in cycleRows" :key="c.id ?? 'none'" type="button" class="menu-item justify-between" @click="toggleCycle(c.id)">
+              <span class="flex items-center gap-2"><IterationCw class="size-3.5 text-faint" /> {{ c.name }}</span>
+              <span v-if="filters.cycles?.includes(c.id)" class="size-1.5 rounded-full bg-primary" />
+            </button>
+          </template>
           <template v-if="priorityRows.length">
             <p class="section-label px-1.5 pt-2 pb-0.5">Priority</p>
             <button v-for="p in priorityRows" :key="p.id" type="button" class="menu-item justify-between" @click="filters.priorities = toggle(filters.priorities, p.id)">
@@ -90,7 +106,7 @@ const pills = computed(() => {
               <span v-if="filters.labels.includes(l.id)" class="size-1.5 rounded-full bg-primary" />
             </button>
           </template>
-          <p v-if="!statusRows.length && !stateRows.length && !priorityRows.length && !assigneeRows.length && !labelRows.length" class="py-6 text-center text-xs text-faint">Nothing found</p>
+          <p v-if="!statusRows.length && !stateRows.length && !cycleRows.length && !priorityRows.length && !assigneeRows.length && !labelRows.length" class="py-6 text-center text-xs text-faint">Nothing found</p>
         </div>
         <button v-if="activeCount" type="button" class="menu-item h-9 justify-center rounded-none border-t text-xs text-muted-foreground" @click="clearAll">Clear all</button>
       </PopoverContent>
