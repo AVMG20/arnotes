@@ -214,9 +214,9 @@ async function confirmArchive() {
             </div>
             <div class="w-32 space-y-1.5">
               <Label class="text-xs text-muted-foreground">Role</Label>
-              <WorkspaceSelect v-model="addDraft.role" :options="addMemberIsClient ? PROJECT_ROLES.filter(o => o.value === 'viewer') : PROJECT_ROLES" label="Role" />
+              <WorkspaceSelect v-model="addDraft.role" size="md" :options="addMemberIsClient ? PROJECT_ROLES.filter(o => o.value === 'viewer') : PROJECT_ROLES" label="Role" />
             </div>
-            <Button size="sm" :disabled="addDraft.memberId == null" @click="grantAccess">Add</Button>
+            <Button class="h-9" :disabled="addDraft.memberId == null" @click="grantAccess">Add</Button>
           </div>
         </TabsContent>
         <TabsContent v-if="canEditProject(proj.id)" value="templates">

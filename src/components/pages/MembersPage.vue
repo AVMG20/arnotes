@@ -198,7 +198,7 @@ function confirmRemove(name: string, id: number) {
         <div class="flex gap-2">
           <div class="flex-1 space-y-1.5">
             <Label class="text-xs text-muted-foreground">Role</Label>
-            <WorkspaceSelect v-model="addForm.role" :options="ROLE_OPTIONS" label="Role" />
+            <WorkspaceSelect v-model="addForm.role" size="md" :options="ROLE_OPTIONS" label="Role" />
           </div>
           <div class="flex-1 space-y-1.5">
             <Label class="text-xs text-muted-foreground">Temporary password</Label>

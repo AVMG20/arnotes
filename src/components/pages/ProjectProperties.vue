@@ -152,9 +152,9 @@ function removeOption(field: Field, id: string) {
       </div>
       <div class="w-40 space-y-1.5">
         <Label class="text-xs text-muted-foreground">Type</Label>
-        <WorkspaceSelect v-model="draft.kind" label="Type" :options="FIELD_KINDS.map(k => ({ value: k.id, label: k.label }))" />
+        <WorkspaceSelect v-model="draft.kind" size="md" label="Type" :options="FIELD_KINDS.map(k => ({ value: k.id, label: k.label }))" />
       </div>
-      <Button size="sm" :disabled="!draft.name.trim()" @click="addProperty">Add property</Button>
+      <Button class="h-9" :disabled="!draft.name.trim()" @click="addProperty">Add property</Button>
     </div>
   </fieldset>
 </template>
