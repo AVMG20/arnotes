@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// Visible formatting toolbar. simple: the handful of things a client needs (marks, lists, link, image,
+// Visible formatting toolbar. simple: the handful of things a client needs (marks, lists, link,
 // attach) — at the bottom of comment composers, on top of an editable description. full: sticky bar
 // with history, text style, marks, highlight, lists, blocks, table and media.
 import { computed, ref } from 'vue'
@@ -136,8 +136,8 @@ function insertTable(size: { rows: number; cols: number }) {
 
     <template v-if="canUpload">
       <span class="tb-sep" />
-      <button type="button" class="tb-btn" title="Insert image (or paste / drop it here)" aria-label="Insert image" @click="emit('attach', 'image')"><ImagePlus class="size-3.5" /></button>
-      <button type="button" class="tb-btn" title="Attach file (added as a file, images too)" aria-label="Attach file" @click="emit('attach', 'file')"><Paperclip class="size-3.5" /></button>
+      <button v-if="full" type="button" class="tb-btn" title="Insert image" aria-label="Insert image" @click="emit('attach', 'image')"><ImagePlus class="size-3.5" /></button>
+      <button type="button" class="tb-btn" title="Attach file or image (or paste / drop it here)" aria-label="Attach file" @click="emit('attach', 'file')"><Paperclip class="size-3.5" /></button>
     </template>
 
     <slot />

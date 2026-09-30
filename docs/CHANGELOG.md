@@ -15,9 +15,6 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
-### 2026-09-30 — Paperclip attaches files, image button inserts images
-- [ux] The toolbar's paperclip did the same as the image button for images (both inserted them inline). Now the paperclip always adds a **file chip** (images too, like an attachment) and the image button inserts an **inline image**; paste/drop still inline images. The image button is also in the simple toolbar (task descriptions, comments). — `EditorToolbar.vue`, `RichEditor.vue`
-
 ### 2026-09-30 — Reasoning level per workspace, arrow keys in the Inbox
 - [feature] Workspace settings → AI → **Reasoning**: Off (default) · Minimal · Low · Medium · High · Extra high (OpenRouter's effort levels). Stored in `group_ai_settings.reasoning` (added by migration), `GET/PUT /workspace/ai` `reasoning` + `reasoning_levels`; applies to the server key too. Off sends `{enabled: false}` (→ `{effort: "low", exclude: true}` → none on 400/422), a level sends `{effort, exclude: true}` (→ none). — `ai_settings.rs`, `ai.rs`, `WorkspaceAiSettings.vue`
 - [ux] Inbox: ↑/↓ move through the list like j/k (hint updated). — `InboxPage.vue`

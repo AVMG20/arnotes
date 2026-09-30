@@ -352,18 +352,17 @@ function pickFiles(kind: 'image' | 'file') {
 }
 function onPicked(e: Event) {
   const input = e.target as HTMLInputElement
-  // The paperclip attaches everything as a file chip; the image button (and paste/drop) inline images.
-  uploadFiles(Array.from(input.files ?? []), undefined, pickKind.value === 'file')
+  uploadFiles(Array.from(input.files ?? []))
   input.value = ''
 }
 let uploadSeq = 0
-function uploadFiles(files: File[], at?: number, asFile = false) {
+function uploadFiles(files: File[], at?: number) {
   const e = editor.value
   if (!e || !props.upload || !files.length) return
   const pos = Math.min(at ?? e.state.selection.from, e.state.doc.content.size)
-  for (const file of files) void uploadOne(e, file, pos, asFile)
+  for (const file of files) void uploadOne(e, file, pos)
 }
-async function uploadOne(e: Editor, file: File, pos: number, asFile: boolean) {
+async function uploadOne(e: Editor, file: File, pos: number) {
   const id = `u${++uploadSeq}`
   setWidgets(e.view, { addUpload: { id, pos, label: file.name } })
   let result: Awaited<ReturnType<Uploader>> = null
@@ -376,7 +375,7 @@ async function uploadOne(e: Editor, file: File, pos: number, asFile: boolean) {
   if (!result || where == null) return
   const src = safeMediaSrc(result.url)
   if (!src) { toast.error(`Couldn't insert "${file.name}"`); return }
-  if (!asFile && INLINE_IMAGE.includes(result.mime)) {
+  if (INLINE_IMAGE.includes(result.mime)) {
     e.chain().insertContentAt(blockInsertRange(e.state, where), { type: 'image', attrs: { src, alt: result.name } }).run()
   } else {
     e.chain().insertContentAt(where, [{ type: 'fileAttachment', attrs: { src, name: result.name, mime: result.mime, size: result.size } }, { type: 'text', text: ' ' }]).run()
