@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { Loader2, Lock, NotebookPen, Pin, Plus, Search, Trash2, Users, X } from '@lucide/vue'
+import { Download, Ellipsis, Loader2, Lock, NotebookPen, Pin, Plus, Search, Trash2, Users, X } from '@lucide/vue'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import NotesViewPicker from '@/components/notes/NotesViewPicker.vue'
 import ProjectIcon from '@/components/ProjectIcon.vue'
 import { timeAgo } from '@/lib/meta'
@@ -8,7 +9,7 @@ import { completeTrailingTag, parseQuery, snippetParts, tagChipStyle } from '@/l
 import type { NoteSummary } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { isAdmin, me, project } from '@/stores/workspace'
-import { deleteNote } from '@/stores/notes'
+import { deleteNote, exportAllNotes, exportingNotes } from '@/stores/notes'
 import type { NotesScope } from '@/stores/notes'
 
 export interface NoteRow { note: NoteSummary; snippet?: string }
@@ -62,6 +63,16 @@ watch(() => props.selectedId, id => nextTick(() => list.value?.querySelector(`[d
       <div class="flex items-center gap-1.5">
         <NotesViewPicker v-model:scope="scope" v-model:query="query" class="min-w-0 flex-1" :notes="notes" :trash="trash" :trash-count="trashCount"
           @trash="emit('trash')" @leave-trash="emit('leaveTrash')" />
+        <DropdownMenu>
+          <DropdownMenuTrigger as-child>
+            <button class="grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground" aria-label="More actions" title="More actions"><Ellipsis class="size-4" /></button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" class="w-56">
+            <DropdownMenuItem class="h-7 text-[13px]" :disabled="exportingNotes || !notes.length" @select="exportAllNotes">
+              <Loader2 v-if="exportingNotes" class="size-3.5 animate-spin" /><Download v-else class="size-3.5" /> Export all as Markdown
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
         <button v-if="canCreate" class="grid size-9 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground hover:bg-primary/90" title="New note  C" aria-label="New note" @click="emit('create')">
           <Plus class="size-4" />
         </button>
