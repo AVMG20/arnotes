@@ -6,17 +6,18 @@ import { computed, ref } from 'vue'
 import type { Editor } from '@tiptap/core'
 import {
   Bold, ChevronDown, Code, Heading1, Heading2, Heading3, ImagePlus, Italic, Link2, List, ListChecks, ListOrdered, Minus, Paperclip,
-  Pilcrow, Quote, Redo2, Sparkles, SquareCode, Strikethrough, Table, Underline, Undo2,
+  Pilcrow, Quote, Redo2, Sparkles, SquareCode, Strikethrough, Table, Underline, Undo2, WandSparkles,
 } from '@lucide/vue'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { REWRITE_ACTIONS, SIMPLE_ACTIONS, type AiAction } from '@/lib/editor/ai'
 import type { Preset } from '@/lib/editor/schema'
 import HighlightPicker from './HighlightPicker.vue'
 import LinkForm from './LinkForm.vue'
 import TableGridPicker from './TableGridPicker.vue'
 
-const props = defineProps<{ editor: Editor; preset: Preset; canUpload: boolean; ai: boolean; aiBusy?: boolean }>()
-const emit = defineEmits<{ editLink: []; attach: [kind: 'image' | 'file']; ai: [] }>()
+const props = defineProps<{ editor: Editor; preset: Preset; canUpload: boolean; ai: boolean; aiBusy?: boolean; aiDraft?: string }>()
+const emit = defineEmits<{ editLink: []; attach: [kind: 'image' | 'file']; ai: []; aiAction: [action: AiAction | 'draft'] }>()
 
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
 const key = (k: string) => k.replace('Mod', isMac ? '⌘' : 'Ctrl').replace('Shift', isMac ? '⇧' : 'Shift').replace('Alt', isMac ? '⌥' : 'Alt').replace(/\+/g, isMac ? '' : '+')
@@ -62,6 +63,14 @@ const styles = computed(() => {
   ]
 })
 const currentStyle = computed(() => styles.value.filter(s => s.active).pop() ?? styles.value[0])
+
+// ---------- simple AI menu (task descriptions): rewrites the selection, or the whole text ----------
+const simpleAi = computed(() => {
+  const order: AiAction[] = ['to-checklist', ...SIMPLE_ACTIONS.filter(a => a !== 'to-checklist')]
+  return order.map(id => REWRITE_ACTIONS.find(a => a.id === id)).filter(a => !!a)
+})
+const isEmpty = computed(() => props.editor.isEmpty)
+const hasSelection = computed(() => !props.editor.state.selection.empty)
 
 // ---------- link ----------
 const linkOpen = ref(false)
@@ -140,7 +149,27 @@ function insertTable(size: { rows: number; cols: number }) {
       <button type="button" class="tb-btn" title="Attach file or image (or paste / drop it here)" aria-label="Attach file" @click="emit('attach', 'file')"><Paperclip class="size-3.5" /></button>
     </template>
 
-    <template v-if="ai">
+    <template v-if="ai && !full">
+      <span class="tb-sep" />
+      <DropdownMenu :modal="false">
+        <DropdownMenuTrigger as-child>
+          <button type="button" class="tb-btn w-auto! gap-1 px-1.5 text-xs font-medium text-primary!" :disabled="aiBusy" title="AI" aria-label="AI">
+            <Sparkles class="size-3.5" /><span class="hidden sm:inline">AI</span>
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" class="w-56" data-rich-popup @close-auto-focus.prevent="editor.commands.focus()">
+          <template v-if="aiDraft && isEmpty">
+            <DropdownMenuItem class="text-[13px]" @select="emit('aiAction', 'draft')"><Sparkles class="size-3.5 text-primary" /> {{ aiDraft }}</DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </template>
+          <DropdownMenuItem v-for="a in simpleAi" :key="a.id" class="text-[13px]" :disabled="isEmpty" @select="emit('aiAction', a.id)">
+            <component :is="a.id === 'to-checklist' ? ListChecks : WandSparkles" class="size-3.5" /> {{ a.label }}
+          </DropdownMenuItem>
+          <p class="px-2 pt-1 pb-0.5 text-[11px] text-faint">{{ isEmpty ? 'Write something first' : hasSelection ? 'Applies to the selected text' : 'Applies to the whole text' }}</p>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </template>
+    <template v-if="ai && full">
       <span class="tb-sep" />
       <button type="button" class="tb-btn w-auto! gap-1 px-1.5 text-xs font-medium text-primary!" :disabled="aiBusy" :title="`Ask AI (${key('Mod+J')})`" aria-label="Ask AI" @click="emit('ai')">
         <Sparkles class="size-3.5" /><span class="hidden sm:inline">Ask AI</span>

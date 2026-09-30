@@ -128,6 +128,10 @@ fn generate_task(action: &str, instruction: &str) -> Option<String> {
         "brainstorm" => "Brainstorm 8 to 12 concrete, varied ideas related to the text as a Markdown bullet list: one line per idea, starting with a short **bold** title.".into(),
         "explain" => "Explain the text clearly and concisely for someone new to the topic: what it means and why it matters. Use short paragraphs or bullets.".into(),
         "custom" => format!("Follow this instruction from the user and reply with content that can be inserted into their document as is:\n{instruction}"),
+        "draft-description" => "<text> is the title of a task in a project management app; <context> lists what is known about the task (project, parent task, labels, due date, planned subtasks). \
+Draft a short, practical description for it, written in the language of the title: one or two sentences on the goal and the expected outcome, \
+then, only if the work clearly has several steps, a short \"- [ ] \" checklist of 3 to 6 concrete steps (skip steps that are already listed as subtasks). \
+At most about 120 words. No headings, no title line, no greeting. Do not invent names, numbers, dates, links or requirements that are not implied by the title or context; keep unknown details general.".into(),
         _ => return None,
     })
 }
@@ -172,6 +176,7 @@ fn stream_messages(input: &StreamInput) -> Result<Vec<Value>, ApiError> {
         }
         parts.push(block("text", &text));
     } else if let Some(task) = generate_task(action, &instruction) {
+        if action == "draft-description" && text.is_empty() { return Err(bad_request("Give the task a title first")); }
         let (material, surrounding) = if text.is_empty() { (context, String::new()) } else { (text, context) };
         if material.is_empty() && action != "custom" && instruction.is_empty() { return Err(bad_request("Write something first")); }
         parts.push(task);
@@ -453,6 +458,10 @@ mod tests {
         assert!(stream_messages(&input("to-checklist", "a, b", "")).unwrap()[1]["content"].as_str().unwrap().contains("- [ ]"));
         assert!(stream_messages(&input("ask", "", "What is due?")).unwrap()[1]["content"].as_str().unwrap().contains("Question: What is due?"));
         assert!(stream_messages(&input("nope", "x", "")).is_err());
+        let draft = stream_messages(&input("draft-description", "Plan the launch", "")).unwrap();
+        let user = draft[1]["content"].as_str().unwrap();
+        assert!(user.contains("title of a task") && user.contains("<text>\nPlan the launch\n</text>") && user.contains("<context>\nDoc\n</context>"));
+        assert!(stream_messages(&input("draft-description", "", "")).is_err(), "a draft needs the task title");
         let long = "x".repeat(MAX_INPUT_CHARS + 500);
         let m = stream_messages(&input("summarize", &long, "")).unwrap();
         assert!(m[1]["content"].as_str().unwrap().len() < MAX_INPUT_CHARS * 2 + 2_000, "input is capped");

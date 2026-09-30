@@ -4,7 +4,7 @@
 import { ref, shallowRef, type ShallowRef } from 'vue'
 import type { Editor } from '@tiptap/core'
 import type { Schema } from '@tiptap/pm/model'
-import { ACTION_LABELS, AiError, capContext, streamAi, type AiRequest } from '@/lib/editor/ai'
+import { ACTION_LABELS, AiError, REWRITES, capContext, streamAi, type AiRequest } from '@/lib/editor/ai'
 import type { JSONNode } from '@/lib/editor/content'
 import { docToMarkdown } from '@/lib/editor/markdown'
 import { aiSlotOf, blockInsertRange, markdownNodes, setWidgets } from '@/lib/editor/plugins'
@@ -19,8 +19,6 @@ export interface AiSession {
   error: string
 }
 
-const REWRITES = new Set(['improve', 'fix-spelling', 'shorter', 'longer', 'simplify', 'professional', 'casual', 'translate', 'to-checklist', 'custom'])
-
 export function useEditorAi(editor: ShallowRef<Editor | undefined>, schema: Schema) {
   const session = ref<AiSession | null>(null)
   const slot = shallowRef<HTMLElement | null>(null)
@@ -28,19 +26,18 @@ export function useEditorAi(editor: ShallowRef<Editor | undefined>, schema: Sche
   let runId = 0
 
   const docMarkdown = (e: Editor) => capContext(docToMarkdown(e.getJSON() as JSONNode))
-  function selectionMarkdown(e: Editor) {
-    const { from, to } = e.state.selection
+  function rangeMarkdown(e: Editor, from: number, to: number) {
     const json = e.state.doc.slice(from, to).content.toJSON() as JSONNode[] | null
     return json ? docToMarkdown(json) : ''
   }
 
-  /** Rewrite/explain the current selection. */
-  function runOnSelection(request: Omit<AiRequest, 'text' | 'context'>) {
+  /** Rewrite/explain the current selection (or `range`, e.g. the whole document). */
+  function runOnSelection(request: Omit<AiRequest, 'text' | 'context'>, range?: { from: number; to: number }) {
     const e = editor.value
     if (!e) return
-    const { from, to } = e.state.selection
+    const { from, to } = range ?? e.state.selection
     if (from === to) return
-    const text = selectionMarkdown(e)
+    const text = rangeMarkdown(e, from, to)
     if (!text.trim()) return
     const kind = REWRITES.has(request.action) ? 'rewrite' : 'insert'
     const $to = e.state.doc.resolve(to)
@@ -48,14 +45,18 @@ export function useEditorAi(editor: ShallowRef<Editor | undefined>, schema: Sche
     start(e, { ...request, text, context: docMarkdown(e) }, { from, to, anchor }, kind)
   }
 
-  /** Generate at the caret (continue / summarize / outline / brainstorm / custom / ask). */
-  function runAtCaret(request: Omit<AiRequest, 'context'>) {
+  /**
+   * Generate at the caret, or at `at` (continue / summarize / outline / brainstorm / custom / ask /
+   * draft-description). A `context` given by the caller (e.g. task details) replaces the document.
+   */
+  function runAtCaret(request: AiRequest, at?: number) {
     const e = editor.value
     if (!e) return
-    const caret = e.state.selection.to
-    const context = request.action === 'continue'
-      ? capContext(docToMarkdown(e.state.doc.slice(0, caret).content.toJSON() as JSONNode[]), 20_000, 'end')
-      : docMarkdown(e)
+    const caret = at ?? e.state.selection.to
+    const context = request.context != null ? capContext(request.context)
+      : request.action === 'continue'
+        ? capContext(docToMarkdown(e.state.doc.slice(0, caret).content.toJSON() as JSONNode[]), 20_000, 'end')
+        : docMarkdown(e)
     const range = blockInsertRange(e.state, caret)
     start(e, { ...request, context }, { from: caret, to: caret, anchor: range.to }, 'insert')
   }

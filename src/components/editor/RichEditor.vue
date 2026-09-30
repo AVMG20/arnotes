@@ -21,7 +21,7 @@ import {
 import { toast } from 'vue-sonner'
 import type { Member } from '@/lib/types'
 import { namePastedFile } from '@/lib/attachments'
-import { aiConfig, loadAiConfig } from '@/lib/editor/ai'
+import { REWRITES, aiConfig, loadAiConfig, type AiAction, type AiRequest } from '@/lib/editor/ai'
 import { toEditorDoc } from '@/lib/editor/content'
 import { languagesLoaded, loadLanguages } from '@/lib/editor/highlight'
 import {
@@ -55,7 +55,9 @@ const props = withDefaults(defineProps<{
   tags?: string[]
   upload?: Uploader
   ai?: boolean
-}>(), { preset: 'simple', variant: 'document', placeholder: '', editable: true, mentionables: () => [], tags: () => [], upload: undefined, ai: false })
+  /** Simple preset: an extra "draft" entry in the toolbar AI menu while the document is empty (e.g. task description from its title). */
+  aiDraft?: { label: string; request: () => AiRequest | null }
+}>(), { preset: 'simple', variant: 'document', placeholder: '', editable: true, mentionables: () => [], tags: () => [], upload: undefined, ai: false, aiDraft: undefined })
 const hasUpload = computed(() => typeof props.upload === 'function')
 const emit = defineEmits<{ 'update:modelValue': [value: string]; focus: []; blur: []; submit: [] }>()
 
@@ -315,6 +317,8 @@ function handleFileDrop(view: EditorView, event: DragEvent, moved: boolean) {
 // ---------- AI ----------
 const aiAvailable = computed(() => props.ai && props.editable && !!aiConfig.value?.enabled && isEmployee.value)
 const caretAi = computed(() => aiAvailable.value && full)
+/** Simple preset, document variant (task descriptions): a small AI menu in the toolbar. Composers stay plain. */
+const toolbarAi = computed(() => aiAvailable.value && !full && !compact)
 const ai = useEditorAi(editor, schema)
 const aiPrompt = ref<Record<string, string> | null>(null)
 function openAiPrompt() {
@@ -338,6 +342,36 @@ function runBubbleAi(request: Parameters<typeof ai.runOnSelection>[0]) {
   ai.runOnSelection(request)
 }
 function accept(mode: 'replace' | 'insert') { ai.accept(mode) }
+
+/**
+ * Runs an AI action from outside the bubble (page headers, the simple toolbar menu). Rewrites work on
+ * the selection, or on the whole document when nothing is selected; everything else generates at the
+ * caret, or at the top of the document with `at: 'start'`. False when AI is unavailable.
+ */
+function runAi(request: AiRequest, opts: { at?: 'caret' | 'start' } = {}) {
+  const e = editor.value
+  if (!aiAvailable.value || !e || ai.session.value?.status === 'streaming') return false
+  if (REWRITES.has(request.action)) {
+    if (e.isEmpty) return false
+    const { from, to } = e.state.selection
+    const range = from !== to && e.state.doc.textBetween(from, to, ' ', ' ').trim() ? { from, to } : { from: 0, to: e.state.doc.content.size }
+    ai.runOnSelection(request, range)
+  } else {
+    // Top of the document: into an empty first paragraph (replacing it on accept), else before the first block.
+    const first = e.state.doc.firstChild
+    const at = opts.at === 'start' ? (first?.isTextblock && !first.content.size ? 1 : 0) : undefined
+    ai.runAtCaret(request, at)
+  }
+  if (!ai.session.value) return false
+  e.commands.focus(null, { scrollIntoView: false })
+  nextTick(() => ai.slot.value?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
+  return true
+}
+function runToolbarAi(action: AiAction | 'draft') {
+  if (action !== 'draft') { runAi({ action }); return }
+  const request = props.aiDraft?.request()
+  if (request) runAi(request, { at: 'start' })
+}
 
 // ---------- misc ----------
 const bubble = ref<InstanceType<typeof EditorBubbleMenu>>()
@@ -368,12 +402,10 @@ onBeforeUnmount(() => {
 defineExpose({
   focus: () => editor.value?.commands.focus('end'),
   clear: () => editor.value?.commands.clearContent(true),
-  /** Runs an AI action at the caret (e.g. `{action: 'summarize'}` from a page header); false when AI is unavailable. */
-  runAi: (request: Parameters<typeof ai.runAtCaret>[0]) => {
-    if (!aiAvailable.value) return false
-    ai.runAtCaret(request)
-    return true
-  },
+  /** Runs an AI action (e.g. `runAi({action: 'summarize'}, {at: 'start'})` from a page header); false when AI is unavailable. */
+  runAi,
+  /** True while an AI preview is open (streaming or waiting for Accept / Discard). */
+  aiBusy: computed(() => !!ai.session.value),
   editor,
 })
 </script>
@@ -386,8 +418,8 @@ defineExpose({
 
     <EditorContent :editor="editor" class="rich-editor" />
 
-    <EditorToolbar v-if="editor && showToolbar && !full" :editor="editor" preset="simple" :can-upload="hasUpload" :ai="false"
-      @edit-link="bubble?.editLink()" @attach="pickFiles"><slot name="toolbar" /></EditorToolbar>
+    <EditorToolbar v-if="editor && showToolbar && !full" :editor="editor" preset="simple" :can-upload="hasUpload" :ai="toolbarAi"
+      :ai-busy="!!ai.session.value" :ai-draft="aiDraft?.label" @edit-link="bubble?.editLink()" @attach="pickFiles" @ai-action="runToolbarAi"><slot name="toolbar" /></EditorToolbar>
 
     <EditorBubbleMenu v-if="editor && editable" ref="bubble" :editor="editor" :preset="preset" :ai="aiAvailable" :suppressed="!!ai.session.value" @ai="runBubbleAi" />
     <BlockHandle v-if="editor && editable && full" :editor="editor" :root="root" />

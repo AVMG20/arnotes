@@ -93,11 +93,13 @@ Contract: `docs/NOTES_SPEC.md`.
 - [x] Notes backend (U): `server/src/notes.rs` — schema + FTS5 index, server-side `#tag` extraction, visibility/edit rules (private/workspace/project), trash/restore/purge (30-day auto purge), note attachments, audience-scoped realtime `note` events — backend agent
 - [x] AI proxy (U): `server/src/ai.rs` — OpenAI-compatible streaming `/api/ai/stream` (16 actions) + validated `/api/ai/json` (tags / tasks / title), `/api/ai/config`; employees only, per-member rate limit — backend agent
 - [ ] AI: per-workspace usage limits / cost tracking; optional per-workspace API key (L)
-- [ ] Notes: delete orphaned note attachments (files no longer referenced by the note content) (L)
+- [x] Notes: delete orphaned note attachments (files no longer referenced by any stored text for > 24 h; hourly, two-phase `unreferenced_since`) — follow-ups agent
 - [x] Notes tab frontend (U): `#/notes` three-pane page (tags · list · editor), `#tag` search with prefix expansion + FTS merge, scope chips, visibility/pin/delete/trash, autosave, realtime, AI extras (suggest tags / create tasks), mobile single-pane, sidebar + `g n` + command palette — done; follow-ups below
-- [ ] Notes: "Summarize" in the note header (needs an editor-exposed AI runner, e.g. `runAi(action)` on RichEditor; the editor's own AI menu already has summarize) — editor side done: `editorRef.runAi({ action: 'summarize' })` streams into the preview at the caret
+- [x] Notes: "Summarize" in the note header — `editorRef.runAi({ action: 'summarize' }, { at: 'start' })` streams into the preview at the top of the note
 - [x] Shared rich text editor (U): `components/editor/RichEditor.vue` + `RichView.vue` (simple preset for tasks/comments with visible toolbar + inline uploads, full preset for notes: tables, code highlighting, block handle, #tags, smart paste, AI preview with accept/undo) — editor agent
 - [ ] Editor: drag handle for nested list items + table row/column drag handles (L)
 - [ ] Editor: image alignment, captions (L)
-- [ ] Editor: AI in the simple preset for task descriptions beyond improve/fix/shorter (e.g. "draft description from title") (L)
-- [ ] Notes: live draft broadcast ("X is editing") like task descriptions — optional in the spec, not built
+- [x] Editor: AI in the simple preset for task descriptions — toolbar AI menu (checklist / improve / fix / shorter on selection or whole text) + "Draft from title" (`draft-description` action), employees only
+- [x] Notes: live "X is editing" presence (`note_editing` socket message, note audience only); live content drafts intentionally not broadcast (autosave + `note` events reload)
+- [ ] Editor: block drag handle inside task descriptions (simple preset, document variant) (L)
+- [ ] Docs: add `draft-description` + `note_editing` to `docs/API.md` (documented in CHANGELOG / NOTES_SPEC for now)

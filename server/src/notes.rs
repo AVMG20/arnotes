@@ -99,6 +99,10 @@ pub fn init_schema(db: &Connection) -> rusqlite::Result<()> {
         END;
         "#,
     )?;
+    // Orphan tracking (see `purge_orphaned_attachments`): when the hourly job first saw the file unreferenced.
+    if !crate::db::has_column(db, "note_attachments", "unreferenced_since")? {
+        db.execute("ALTER TABLE note_attachments ADD COLUMN unreferenced_since TEXT", [])?;
+    }
     // Keep the index in sync with the table (e.g. after restoring an old backup or a crash
     // between statements): rebuild when the row counts differ.
     let notes: i64 = db.query_row("SELECT COUNT(*) FROM notes", [], |r| r.get(0))?;
@@ -116,9 +120,55 @@ pub fn init_schema(db: &Connection) -> rusqlite::Result<()> {
 }
 
 /// Hourly (from trash.rs): permanently deletes notes trashed more than `days` ago. Attachment
-/// rows cascade and their files are queued for the attachment sweeper.
+/// rows cascade and their files are queued for the attachment sweeper. Also runs the orphaned
+/// attachment cleanup (and drains its files itself, so trash.rs needs no change).
 pub fn purge_expired(db: &Connection, days: i64) -> rusqlite::Result<usize> {
+    match purge_orphaned_attachments(db) {
+        Ok(n) if n > 0 => { tracing::info!(note_attachments = n, "orphaned note attachments deleted"); attachments::drain_trash(db); }
+        Ok(_) => {}
+        Err(e) => tracing::error!(error = %e, "orphaned note attachment cleanup error"),
+    }
     db.execute("DELETE FROM notes WHERE deleted_at IS NOT NULL AND deleted_at < datetime('now', ?)", [format!("-{days} days")])
+}
+
+/// `/api/note-attachments/{id}` inside stored rich text.
+static NOTE_ATTACHMENT_REF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/api/note-attachments/(\d+)").expect("ref regex"));
+/// How long a file must be unreferenced (and at least how old) before it goes: covers unsaved
+/// edits, undo within a session and restoring an older copy of the text.
+const ORPHAN_GRACE: &str = "-24 hours";
+
+/// Deletes attachments of live notes that no stored text has referenced for more than a day.
+/// Two-phase, so a file is never deleted on a single observation: a pass marks unreferenced files
+/// (`unreferenced_since`), clears the mark when a reference is back, and deletes files marked
+/// more than 24 h ago. "Referenced" is checked everywhere a note image may have been pasted: every note
+/// (incl. trashed ones), task descriptions, private descriptions, comments and task updates.
+/// Runs on the writer connection, so no write can slip in between the scan and the delete.
+/// Attachments of trashed notes are left to the trash purge.
+pub fn purge_orphaned_attachments(db: &Connection) -> rusqlite::Result<usize> {
+    let candidates: Vec<i64> = db.prepare(&format!(
+        "SELECT a.id FROM note_attachments a JOIN notes n ON n.id=a.note_id
+         WHERE n.deleted_at IS NULL AND a.created_at < datetime('now','{ORPHAN_GRACE}')"))?
+        .query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    if candidates.is_empty() { return Ok(0); }
+    let mut referenced = std::collections::HashSet::new();
+    for (table, column) in [("notes", "content"), ("tasks", "description"), ("task_private_descriptions", "content"), ("comments", "content"), ("task_updates", "content")] {
+        let mut stmt = db.prepare(&format!("SELECT {column} FROM {table} WHERE instr({column}, '/api/note-attachments/') > 0"))?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let text: String = row.get(0)?;
+            referenced.extend(NOTE_ATTACHMENT_REF.captures_iter(&text).filter_map(|c| c[1].parse::<i64>().ok()));
+        }
+    }
+    let mut deleted = 0;
+    for id in candidates {
+        if referenced.contains(&id) {
+            db.execute("UPDATE note_attachments SET unreferenced_since=NULL WHERE id=? AND unreferenced_since IS NOT NULL", [id])?;
+        } else {
+            deleted += db.execute(&format!("DELETE FROM note_attachments WHERE id=? AND unreferenced_since < datetime('now','{ORPHAN_GRACE}')"), [id])?;
+            db.execute("UPDATE note_attachments SET unreferenced_since=datetime('now') WHERE id=? AND unreferenced_since IS NULL", [id])?;
+        }
+    }
+    Ok(deleted)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -349,18 +399,35 @@ fn audience(s: &NoteSummary) -> Audience {
     }
 }
 
+/// Adds the routing fields of `audience` to an event object; false when nobody can see the note.
+fn address(value: &mut Value, audience: Audience) -> bool {
+    let obj = value.as_object_mut().expect("event object");
+    match audience {
+        Audience::Author(Some(author)) => { obj.insert("target_member_id".into(), json!(author)); }
+        Audience::Author(None) => return false, // orphaned private note: nobody can see it
+        Audience::Employees => { obj.insert("audience".into(), json!("employees")); }
+        Audience::Project(pid) => { obj.insert("project_id".into(), json!(pid)); }
+    }
+    true
+}
+
 fn emit_to(state: &AppState, group_id: i64, actor_id: i64, audience: Audience, mut value: Value) {
     let obj = value.as_object_mut().expect("event object");
     obj.insert("type".into(), json!("note"));
     obj.insert("group_id".into(), json!(group_id));
     obj.insert("actor_id".into(), json!(actor_id));
-    match audience {
-        Audience::Author(Some(author)) => { obj.insert("target_member_id".into(), json!(author)); }
-        Audience::Author(None) => return, // orphaned private note: nobody can see it
-        Audience::Employees => { obj.insert("audience".into(), json!("employees")); }
-        Audience::Project(pid) => { obj.insert("project_id".into(), json!(pid)); }
-    }
-    state.emit(value);
+    if address(&mut value, audience) { state.emit(value); }
+}
+
+/// Live "X is editing" signal (websocket client message `note_editing`, relayed by realtime.rs to
+/// the note's audience, never back to the sending socket). `None` unless the member may edit this
+/// live, shared note (private notes have nobody else to tell).
+pub fn editing_event(db: &Connection, member_id: i64, group_id: i64, role: &str, note_id: i64, active: bool) -> Option<Value> {
+    let viewer = Viewer { id: member_id, group_id, role: role.to_string() };
+    let note = load(db, note_id).ok()?;
+    if note.deleted_at.is_some() || note.summary.visibility == "private" || !viewer.can_edit(db, &note).ok()? { return None; }
+    let mut value = json!({"type": "note_editing", "group_id": group_id, "actor_id": member_id, "note_id": note_id, "active": active});
+    address(&mut value, audience(&note.summary)).then_some(value)
 }
 
 fn emit_note(state: &AppState, group_id: i64, actor_id: i64, note: &NoteSummary) {
@@ -706,5 +773,66 @@ mod tests {
         assert_eq!(clean_tag(""), None);
         assert_eq!(fts_query(r#"road "map" #tag"#).as_deref(), Some(r#""road"* "map"* "tag"*"#));
         assert_eq!(fts_query("  ,, "), None);
+    }
+
+    #[test]
+    fn editing_signal_needs_edit_rights_and_follows_the_audience() {
+        let db = Connection::open_in_memory().unwrap();
+        crate::db::init(&db).unwrap();
+        init_schema(&db).unwrap();
+        db.execute_batch("
+            INSERT INTO members(id,name,email) VALUES(1,'Ann','a@x'),(2,'Bob','b@x'),(3,'Cy','c@x'),(4,'Vi','v@x');
+            INSERT INTO groups(id,name) VALUES(1,'G'),(2,'Other');
+            INSERT INTO group_members VALUES(1,1,'Member'),(1,2,'Member'),(1,3,'Client'),(1,4,'Member');
+            INSERT INTO projects(id,group_id,name) VALUES(7,1,'P');
+            INSERT INTO project_members VALUES(7,1,'editor'),(7,3,'viewer'),(7,4,'viewer');
+            INSERT INTO notes(id,group_id,author_id,visibility,project_id) VALUES(10,1,1,'private',NULL),(11,1,1,'workspace',NULL),(12,1,1,'project',7);
+            INSERT INTO notes(id,group_id,author_id,visibility,deleted_at) VALUES(13,1,1,'workspace',datetime('now'));
+        ").unwrap();
+        let ev = |member: i64, role: &str, note: i64| editing_event(&db, member, 1, role, note, true);
+        assert!(ev(1, "Member", 10).is_none(), "private notes have no one else to tell");
+        let workspace = ev(2, "Member", 11).expect("any employee edits workspace notes");
+        assert_eq!((workspace["type"].as_str(), workspace["audience"].as_str(), workspace["note_id"].as_i64()), (Some("note_editing"), Some("employees"), Some(11)));
+        assert!(ev(3, "Client", 11).is_none(), "clients can't see workspace notes");
+        assert_eq!(ev(1, "Member", 12).unwrap()["project_id"].as_i64(), Some(7));
+        assert!(ev(4, "Member", 12).is_none() && ev(3, "Client", 12).is_none(), "project viewers only read");
+        assert!(ev(2, "Member", 13).is_none(), "trashed notes are not edited");
+        assert!(editing_event(&db, 2, 2, "Admin", 11, true).is_none(), "other workspaces never see it");
+        assert!(ev(2, "Member", 999).is_none());
+    }
+
+    #[test]
+    fn orphaned_attachments_go_after_a_day_unreferenced() {
+        let db = Connection::open_in_memory().unwrap();
+        crate::db::init(&db).unwrap();
+        init_schema(&db).unwrap();
+        let old = "datetime('now','-3 days')";
+        db.execute_batch(&format!("
+            INSERT INTO members(id,name,email) VALUES(1,'Ann','a@x');
+            INSERT INTO groups(id,name) VALUES(1,'G');
+            INSERT INTO projects(id,group_id,name) VALUES(7,1,'P');
+            INSERT INTO tasks(id,project_id,title,description) VALUES(5,7,'T','{{\"src\":\"/api/note-attachments/4\"}}');
+            INSERT INTO notes(id,group_id,author_id,content) VALUES(10,1,1,'{{\"src\":\"/api/note-attachments/1\"}}');
+            INSERT INTO notes(id,group_id,author_id,deleted_at) VALUES(11,1,1,datetime('now'));
+            INSERT INTO note_attachments(id,note_id,filename,mime,size,storage_key,created_at) VALUES
+              (1,10,'used.png','image/png',1,'k1',{old}),   -- referenced by its note
+              (2,10,'gone.png','image/png',1,'k2',{old}),   -- unreferenced
+              (3,10,'new.png','image/png',1,'k3',datetime('now')), -- too young to judge
+              (4,10,'task.png','image/png',1,'k4',{old}),   -- pasted into a task description
+              (5,11,'trashed.png','image/png',1,'k5',{old}); -- note in the trash: left to the trash purge
+        ")).unwrap();
+        let alive = |db: &Connection| -> Vec<i64> { db.prepare("SELECT id FROM note_attachments ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect() };
+        let marked = |db: &Connection| -> Vec<i64> { db.prepare("SELECT id FROM note_attachments WHERE unreferenced_since IS NOT NULL ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect() };
+        assert_eq!(purge_orphaned_attachments(&db).unwrap(), 0, "the first sighting only marks");
+        assert_eq!(marked(&db), vec![2]);
+        assert_eq!(purge_orphaned_attachments(&db).unwrap(), 0, "marked less than a day ago");
+        db.execute("UPDATE note_attachments SET unreferenced_since=datetime('now','-25 hours') WHERE id=2", []).unwrap();
+        // A reference that comes back clears the mark instead.
+        db.execute("UPDATE note_attachments SET unreferenced_since=datetime('now','-25 hours') WHERE id=1", []).unwrap();
+        assert_eq!(purge_orphaned_attachments(&db).unwrap(), 1);
+        assert_eq!(alive(&db), vec![1, 3, 4, 5]);
+        assert!(marked(&db).is_empty());
+        let queued: i64 = db.query_row("SELECT COUNT(*) FROM attachment_trash WHERE storage_key='k2'", [], |r| r.get(0)).unwrap();
+        assert_eq!(queued, 1, "the file is queued for the sweeper");
     }
 }
