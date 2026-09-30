@@ -12,10 +12,11 @@ import { liveTask } from '@/stores/inbox'
 
 /**
  * One Inbox row = one task: unread dot, actor avatar, key + title + time, and the latest event on a
- * second muted line ("+N" when the task has more notifications). `compact` = Home "Needs you".
+ * second muted line ("+N" when the task has more notifications; in the Inbox it toggles the event list
+ * under the row). `compact` = Home "Needs you" (no hover actions, static pill).
  */
-const props = defineProps<{ group: TaskGroup<InboxNotification>; selected?: boolean; compact?: boolean }>()
-defineEmits<{ open: []; toggleRead: []; toggleArchive: [] }>()
+const props = defineProps<{ group: TaskGroup<InboxNotification>; selected?: boolean; compact?: boolean; expanded?: boolean }>()
+defineEmits<{ open: []; toggleRead: []; toggleArchive: []; toggleEvents: [] }>()
 
 const n = computed(() => props.group.latest)
 const task = computed(() => liveTask(n.value))
@@ -41,8 +42,11 @@ const archived = computed(() => !!n.value.archived_at)
       </div>
       <div class="flex h-[18px] items-center gap-1.5 text-xs text-muted-foreground">
         <span class="min-w-0 truncate">{{ line }}</span>
-        <span v-if="group.items.length > 1" class="shrink-0 rounded bg-muted px-1 text-[10px] font-medium tabular-nums leading-4 text-muted-foreground"
+        <span v-if="group.items.length > 1 && compact" class="shrink-0 rounded bg-muted px-1 text-[10px] font-medium tabular-nums leading-4 text-muted-foreground"
           :title="`${group.items.length - 1} more notification${group.items.length > 2 ? 's' : ''} on this task`">+{{ group.items.length - 1 }}</span>
+        <button v-else-if="group.items.length > 1" type="button" :aria-expanded="!!expanded"
+          :class="cn('shrink-0 rounded px-1 text-[10px] font-medium tabular-nums leading-4 hover:bg-accent hover:text-foreground', expanded ? 'bg-accent text-foreground' : 'bg-muted text-muted-foreground')"
+          :title="expanded ? 'Hide the events' : `Show all ${group.items.length} events on this task`" @click.stop="$emit('toggleEvents')">+{{ group.items.length - 1 }}</button>
       </div>
     </div>
     <!-- hover actions -->

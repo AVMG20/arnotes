@@ -70,7 +70,10 @@ const props = withDefaults(defineProps<{
   /** Known comments by anchor id: open ones are highlighted, resolved ones and unknown anchors render plain. */
   commentState?: CommentState
   activeComment?: string | null
+  /** false = no visible toolbar row; formatting only via the selection bubble + Markdown shortcuts (Home scratchpad). */
+  toolbar?: boolean
 }>(), {
+  toolbar: true,
   preset: 'simple', variant: 'document', placeholder: '', editable: true, mentionables: () => [], tags: () => [], tagHints: () => ({}), upload: undefined,
   ai: false, comment: undefined, commentState: () => ({}), activeComment: null,
 })
@@ -419,7 +422,7 @@ watch(ai.busy, busy => {
 // ---------- misc ----------
 const bubble = ref<InstanceType<typeof EditorBubbleMenu>>()
 /** Notes and composers always; task descriptions (toolbar on top) whenever editable, dimmed until focused. */
-const showToolbar = computed(() => props.editable)
+const showToolbar = computed(() => props.editable && props.toolbar)
 
 onMounted(() => {
   document.addEventListener('keydown', onDocumentKey)

@@ -1,24 +1,23 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Archive, CheckCheck, Inbox as InboxIcon } from '@lucide/vue'
 import NotificationRow from '@/components/inbox/NotificationRow.vue'
-import InboxTaskPane from '@/components/inbox/InboxTaskPane.vue'
+import NotificationEvents from '@/components/inbox/NotificationEvents.vue'
 import type { InboxNotification } from '@/lib/types'
 import { groupByTask, type TaskGroup } from '@/lib/inboxGroups'
 import { addDays, todayISO } from '@/lib/meta'
 import { cn } from '@/lib/utils'
-import { isSplit } from '@/lib/viewport'
 import { filters, peekTaskId } from '@/stores/workspace'
-import { rememberTask } from '@/stores/recentTasks'
 import {
   archive, inboxFilter, inboxLoading, liveTask, loadInbox, markAllRead, markRead, markUnread, notifications, saveInboxFilter,
   savedInboxFilter, showArchived, unarchive, unreadCount, type InboxFilter,
 } from '@/stores/inbox'
 
 /*
- * Inbox = notifications only, one row per task (lib/inboxGroups.ts). Wide screens: split view — the list
- * on the left, the selected task inline on the right (InboxTaskPane → TaskDetail). Below `lg` the list
- * alone; opening a row opens the task panel (TaskPeek). Opening / showing a row marks it read.
+ * Inbox = notifications only: a centered list, one row per task (lib/inboxGroups.ts), grouped by day.
+ * Opening a row opens the task in the regular task panel (TaskPeek, `peekTaskId`) and marks the task's
+ * notifications read; moving the selection doesn't (unless the panel is open — then it follows).
+ * A row's "+N" pill lists the individual events under it.
  * Keys: j/k or ↑/↓ move, Enter/o open, e archive, r read/unread, Shift+R mark all read.
  * The Assigned / Mentioned / Created task lists live on My tasks (MyTasksPage.vue).
  */
@@ -35,7 +34,7 @@ onMounted(() => {
   window.addEventListener('keydown', onKey)
 })
 onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
-watch([inboxFilter, showArchived], () => { selected.value = null; loadInbox() })
+watch([inboxFilter, showArchived], () => { selected.value = null; expanded.value = new Set(); loadInbox() })
 
 const q = computed(() => filters.search.trim().toLowerCase())
 const visible = computed(() => notifications.value.filter(n =>
@@ -60,31 +59,19 @@ const dayGroups = computed(() => {
 /** Row order (task ids) for the keyboard. */
 const order = computed(() => dayGroups.value.flatMap(d => d.items.map(g => g.taskId)))
 
-// ---------------------------------------------------------------- selection & the pane
-/** Selected row = task id. */
+/** Selected row = task id (keyboard highlight). */
 const selected = ref<number | null>(null)
-/** Last known group of the selected task: the pane keeps showing it if a reload drops the row. */
-const paneGroup = shallowRef<TaskGroup<InboxNotification> | null>(null)
-/** Notifications that were unread when the task was opened ("New since you last looked"). */
-const paneNewIds = ref<number[]>([])
-watch([selected, groups], ([sel], [oldSel]) => {
-  const g = sel == null ? undefined : groupOf.value.get(sel)
-  // Split view: notifications arriving for the task I'm looking at are read on arrival (and listed as new).
-  if (g && sel === oldSel && isSplit.value && paneGroup.value?.taskId === sel) {
-    const known = new Set(paneGroup.value.ids)
-    const arrived = g.unreadIds.filter(id => !known.has(id))
-    if (arrived.length) { paneNewIds.value = [...paneNewIds.value, ...arrived]; void markRead(arrived) }
-  }
-  if (g) paneGroup.value = g
-  else if (sel == null) paneGroup.value = null
-})
+/** Rows whose individual events are listed under them (their "+N" pill). */
+const expanded = ref(new Set<number>())
+function toggleEvents(taskId: number) {
+  const next = new Set(expanded.value)
+  if (!next.delete(taskId)) next.add(taskId)
+  expanded.value = next
+}
 
 function open(g: TaskGroup<InboxNotification>) {
-  if (selected.value !== g.taskId) paneNewIds.value = g.unreadIds
   selected.value = g.taskId
-  paneGroup.value = g
-  if (isSplit.value) rememberTask(g.taskId)
-  else peekTaskId.value = g.taskId
+  peekTaskId.value = g.taskId
   if (g.unread) markRead(g.unreadIds)
 }
 function toggleRead(g: TaskGroup<InboxNotification>) { return g.unread ? markRead(g.unreadIds) : markUnread(g.ids) }
@@ -92,12 +79,11 @@ function toggleArchive(g: TaskGroup<InboxNotification>) {
   const ids = order.value, i = ids.indexOf(g.taskId)
   const next = ids[i + 1] ?? ids[i - 1] ?? null
   void (g.latest.archived_at ? unarchive(g.ids) : archive(g.ids))
-  if (selected.value === g.taskId) {
-    selected.value = null
-    const n = next == null ? undefined : groupOf.value.get(next)
-    if (n && (isSplit.value || peekTaskId.value != null)) open(n)
-    else selected.value = next
-  }
+  if (selected.value !== g.taskId) return
+  selected.value = next
+  // With the task panel open, it moves on to the next row too.
+  const n = next == null ? undefined : groupOf.value.get(next)
+  if (n && peekTaskId.value != null) open(n)
 }
 
 // ---------------------------------------------------------------- keyboard
@@ -110,10 +96,10 @@ function move(delta: number) {
   if (!ids.length) return
   const i = selected.value == null ? -1 : ids.indexOf(selected.value)
   const id = ids[Math.min(ids.length - 1, Math.max(0, i === -1 ? (delta > 0 ? 0 : ids.length - 1) : i + delta))]
+  selected.value = id
+  // With the task panel open, the panel follows the selection (that opens, so it reads); otherwise only the highlight moves.
   const g = groupOf.value.get(id)
-  // Split view: the pane follows the selection; narrow: so does an open task panel.
-  if (g && (isSplit.value || peekTaskId.value != null)) open(g)
-  else selected.value = id
+  if (g && peekTaskId.value != null) open(g)
   nextTick(() => document.querySelector(`[data-inbox-task="${id}"]`)?.scrollIntoView({ block: 'nearest' }))
 }
 function onKey(e: KeyboardEvent) {
@@ -133,39 +119,43 @@ function onKey(e: KeyboardEvent) {
 
 const emptyText = computed(() => (q.value ? 'Nothing matches your search' : showArchived.value ? 'No archived notifications'
   : inboxFilter.value === 'unread' || inboxFilter.value === 'all' ? "You're all caught up" : 'Nothing here'))
-const paneArchived = computed(() => !!paneGroup.value?.latest.archived_at)
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-1">
-    <!-- ============ List ============ -->
-    <div class="flex min-h-0 w-full flex-col lg:w-[380px] lg:shrink-0 lg:border-r xl:w-[440px]">
-      <div class="flex h-10 shrink-0 items-center gap-1.5 px-3">
-        <span class="text-xs text-faint">{{ showArchived ? 'Archived' : unreadCount ? `${unreadCount} unread` : 'No unread' }}</span>
+  <div class="min-h-0 flex-1 overflow-y-auto">
+    <div class="mx-auto max-w-3xl px-4 pt-3 pb-6">
+      <!-- Header: filter tabs + actions -->
+      <div class="flex h-10 items-end gap-3 border-b">
+        <nav class="flex items-end gap-3" aria-label="Inbox filter">
+          <button v-for="t in TABS" :key="t.value" type="button"
+            :class="cn('-mb-px flex h-10 items-center gap-1.5 border-b-2 border-transparent text-xs font-medium text-muted-foreground transition-colors hover:text-foreground',
+              inboxFilter === t.value && 'border-primary text-foreground')"
+            @click="setFilter(t.value)">
+            {{ t.label }}
+            <span v-if="t.value === 'unread' && unreadCount" class="text-[11px] tabular-nums text-faint">{{ unreadCount > 99 ? '99+' : unreadCount }}</span>
+          </button>
+        </nav>
         <div class="flex-1" />
-        <button type="button" class="chip shrink-0" :disabled="!unreadCount" title="Mark all read (Shift+R)" @click="markAllRead()">
-          <CheckCheck class="size-3.5" /> Mark all read
-        </button>
-        <button type="button" :class="cn('chip shrink-0 px-1.5', showArchived && 'bg-selected text-foreground')" :aria-pressed="showArchived"
-          :title="showArchived ? 'Back to the inbox' : 'Show archived'" @click="showArchived = !showArchived">
-          <Archive class="size-3.5" />
-        </button>
+        <div class="flex h-10 items-center gap-1.5">
+          <button type="button" class="chip shrink-0" :disabled="!unreadCount" title="Mark all read (Shift+R)" @click="markAllRead()">
+            <CheckCheck class="size-3.5" /><span class="max-sm:hidden">Mark all read</span>
+          </button>
+          <button type="button" :class="cn('chip shrink-0', showArchived && 'bg-selected text-foreground')" :aria-pressed="showArchived"
+            :title="showArchived ? 'Back to the inbox' : 'Show archived'" @click="showArchived = !showArchived">
+            <Archive class="size-3.5" /><span class="max-sm:hidden">Archived</span>
+          </button>
+        </div>
       </div>
-      <nav class="flex h-9 shrink-0 items-end gap-3 border-b px-3" aria-label="Inbox filter">
-        <button v-for="t in TABS" :key="t.value" type="button"
-          :class="cn('-mb-px flex h-9 items-center gap-1.5 border-b-2 border-transparent text-xs font-medium text-muted-foreground transition-colors hover:text-foreground',
-            inboxFilter === t.value && 'border-primary text-foreground')"
-          @click="setFilter(t.value)">
-          {{ t.label }}
-          <span v-if="t.value === 'unread' && unreadCount" class="text-[11px] tabular-nums text-faint">{{ unreadCount > 99 ? '99+' : unreadCount }}</span>
-        </button>
-      </nav>
 
-      <div class="min-h-0 flex-1 overflow-y-auto px-1.5 py-1.5">
+      <!-- List -->
+      <div class="py-1.5">
         <section v-for="d in dayGroups" :key="d.id" class="mb-2">
-          <p class="section-label px-2 pt-1.5 pb-1">{{ d.label }}</p>
-          <NotificationRow v-for="g in d.items" :key="g.taskId" :data-inbox-task="g.taskId" :group="g" :selected="selected === g.taskId"
-            @open="open(g)" @toggle-read="toggleRead(g)" @toggle-archive="toggleArchive(g)" />
+          <p class="section-label px-2 pt-2 pb-1">{{ d.label }}</p>
+          <template v-for="g in d.items" :key="g.taskId">
+            <NotificationRow :data-inbox-task="g.taskId" :group="g" :selected="selected === g.taskId" :expanded="expanded.has(g.taskId)"
+              @open="open(g)" @toggle-read="toggleRead(g)" @toggle-archive="toggleArchive(g)" @toggle-events="toggleEvents(g.taskId)" />
+            <NotificationEvents v-if="expanded.has(g.taskId)" :items="g.items" />
+          </template>
         </section>
 
         <div v-if="!dayGroups.length && !inboxLoading" class="flex flex-col items-center gap-2 py-16 text-center">
@@ -175,20 +165,9 @@ const paneArchived = computed(() => !!paneGroup.value?.latest.archived_at)
         </div>
       </div>
 
-      <div class="flex h-8 shrink-0 items-center gap-3 border-t px-3 text-[11px] text-faint">
-        <span>j / k move</span><span>e archive</span><span>r read</span><span>⇧R all read</span>
-      </div>
-    </div>
-
-    <!-- ============ Selected task (wide screens) ============ -->
-    <div v-if="isSplit" class="flex min-h-0 min-w-0 flex-1">
-      <InboxTaskPane v-if="paneGroup" :task-id="paneGroup.taskId" :items="paneGroup.items" :new-ids="paneNewIds"
-        :unread="paneGroup.unread" :archived="paneArchived" @toggle-read="toggleRead(paneGroup)" @toggle-archive="toggleArchive(paneGroup)" />
-      <div v-else class="flex flex-1 flex-col items-center justify-center gap-2 text-center">
-        <InboxIcon class="size-5 text-faint" />
-        <p class="text-xs text-muted-foreground">{{ groups.length ? 'Select a notification' : "You're all caught up" }}</p>
-        <p v-if="groups.length" class="text-[11px] text-faint"><span class="kbd">J</span> / <span class="kbd">K</span> to move through the list</p>
-      </div>
+      <p v-if="dayGroups.length" class="flex flex-wrap justify-center gap-x-3 gap-y-1 border-t pt-3 text-[11px] text-faint max-sm:hidden">
+        <span>j / k move</span><span>Enter open</span><span>e archive</span><span>r read</span><span>⇧R all read</span>
+      </p>
     </div>
   </div>
 </template>

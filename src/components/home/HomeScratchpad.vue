@@ -6,7 +6,8 @@ import { get, put } from '@/lib/api'
 import { data } from '@/stores/workspace'
 
 /*
- * Home "Notes" card: a personal scratchpad (lists, checklists, bold; Markdown shortcuts like "- ").
+ * Home "Notes" card: a personal scratchpad (lists, checklists, bold; Markdown shortcuts like "- ", "1. ",
+ * "[ ] "). No toolbar row: formatting comes from the selection bubble only (`:toolbar="false"`).
  * Server-side per member + workspace (GET/PUT /me/scratchpad, scratchpad.rs), autosaved ~600 ms
  * after the last keystroke, flushed when leaving Home.
  */
@@ -68,7 +69,7 @@ onBeforeUnmount(() => { void flush(); clearTimeout(savedTimer) })
       </span>
     </header>
     <div class="home-scratchpad px-3 py-2">
-      <RichEditor v-if="loaded" preset="simple" label="Notes" placeholder="Jot something down…"
+      <RichEditor v-if="loaded" preset="simple" label="Notes" placeholder="Jot something down…" :toolbar="false"
         :model-value="content" @update:model-value="onInput" @blur="flush" />
       <p v-else class="py-2 text-xs text-faint">{{ state === 'error' ? 'Could not load your notes' : 'Loading…' }}</p>
     </div>
