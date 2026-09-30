@@ -51,3 +51,49 @@ export function useDragReorder() {
 
   return { dragTask, dropHint, onDragStart, onItemDragOver, onGroupDragOver, onDrop, resetDrag, isDropBefore, isDropEnd }
 }
+
+/**
+ * Same HTML5 drag mechanics for a flat list of keyed rows (Project settings → Properties).
+ * `keys()` is the current order; `commit` receives the new one. The drop target is the key the
+ * dragged row lands in front of, or `null` for the end of the list.
+ */
+export function useKeyReorder(keys: () => string[], commit: (order: string[]) => void, enabled: () => boolean) {
+  const dragKey = ref<string | null>(null)
+  const before = ref<string | null | undefined>(undefined) // undefined = no drop target
+
+  function onDragStart(e: DragEvent, key: string) {
+    if (!enabled()) { e.preventDefault(); return }
+    dragKey.value = key
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move'
+      e.dataTransfer.setData('text/plain', key)
+      const row = (e.currentTarget as HTMLElement).closest('[data-reorder-row]')
+      if (row) e.dataTransfer.setDragImage(row, 12, 16)
+    }
+  }
+  function onDragOver(e: DragEvent, key: string) {
+    if (dragKey.value == null) return
+    e.preventDefault()
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    const list = keys()
+    before.value = e.clientY - rect.top < rect.height / 2 ? key : (list[list.indexOf(key) + 1] ?? null)
+  }
+  function onDrop() {
+    const key = dragKey.value
+    const target = before.value
+    end()
+    if (key == null || target === undefined || target === key) return
+    const current = keys()
+    const rest = current.filter(k => k !== key)
+    const at = target === null ? rest.length : rest.indexOf(target)
+    if (at < 0) return
+    rest.splice(at, 0, key)
+    if (rest.some((k, i) => k !== current[i])) commit(rest)
+  }
+  function end() { dragKey.value = null; before.value = undefined }
+  /** Drop indicator: a line above `key`, or below the last row when dropping at the end. */
+  const dropAbove = (key: string) => dragKey.value != null && before.value === key && key !== dragKey.value
+  const dropBelow = (key: string) => dragKey.value != null && before.value === null && keys().at(-1) === key
+
+  return { dragKey, onDragStart, onDragOver, onDrop, end, dropAbove, dropBelow }
+}

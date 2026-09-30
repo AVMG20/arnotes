@@ -1005,3 +1005,6 @@ mod mcp_tests;
 
 // Inline note comments (note_comments.rs).
 mod note_comments_tests;
+
+// Per-project property order (property_order.rs).
+mod property_order_tests;

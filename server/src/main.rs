@@ -32,6 +32,7 @@ mod note_comments;
 mod notes;
 mod ops;
 mod pool;
+mod property_order;
 mod profile;
 mod realtime;
 mod search;
@@ -141,6 +142,8 @@ struct Project {
     identifier: String,
     lead_id: Option<i64>,
     created_at: String,
+    // Saved task-property order (property_order.rs); null = default order.
+    property_order: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -463,7 +466,7 @@ async fn accept_invite(State(state): State<AppState>, headers: HeaderMap, Path(t
 }
 
 fn project_row(row: &rusqlite::Row) -> rusqlite::Result<Project> {
-    Ok(Project { id: row.get(0)?, name: row.get(1)?, description: row.get(2)?, color: row.get(3)?, icon: row.get(4)?, identifier: row.get(5)?, lead_id: row.get(6)?, created_at: row.get(7)? })
+    Ok(Project { id: row.get(0)?, name: row.get(1)?, description: row.get(2)?, color: row.get(3)?, icon: row.get(4)?, identifier: row.get(5)?, lead_id: row.get(6)?, created_at: row.get(7)?, property_order: property_order::parse(row.get(8)?) })
 }
 fn member_row(row: &rusqlite::Row) -> rusqlite::Result<Member> {
     // Status columns (5..=7) are optional so SELECTs that only list the first five still work.
@@ -473,7 +476,9 @@ fn member_row(row: &rusqlite::Row) -> rusqlite::Result<Member> {
     })
 }
 fn get_project(db: &Connection, id: i64) -> Result<Project, ApiError> {
-    db.query_row("SELECT id,name,description,color,icon,identifier,lead_id,created_at FROM projects WHERE id=?", [id], project_row).optional()?.ok_or_else(not_found)
+    let mut project = db.query_row("SELECT id,name,description,color,icon,identifier,lead_id,created_at,property_order FROM projects WHERE id=?", [id], project_row).optional()?.ok_or_else(not_found)?;
+    property_order::prune_in_db(db, id, &mut project.property_order)?;
+    Ok(project)
 }
 fn get_member(db: &Connection, id: i64) -> Result<Member, ApiError> {
     db.query_row("SELECT id,name,email,color,role,status,status_text,status_until FROM members WHERE id=?", [id], member_row).optional()?.ok_or_else(not_found)
@@ -490,7 +495,7 @@ async fn workspace(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
         let group_name: String = db.query_row("SELECT name FROM groups WHERE id=?", [group_id], |r| r.get(0))?;
         // Project ACL: only projects the caller can access (and their tasks/fields/access lists).
         let visible = access::accessible_project_ids(&db, member.id, group_id, &role)?;
-        let mut projects = db.prepare("SELECT id,name,description,color,icon,identifier,lead_id,created_at FROM projects WHERE group_id=? ORDER BY id")?.query_map([group_id], project_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut projects = db.prepare("SELECT id,name,description,color,icon,identifier,lead_id,created_at,property_order FROM projects WHERE group_id=? ORDER BY id")?.query_map([group_id], project_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         projects.retain(|p| visible.contains(&p.id));
         let members = db.prepare("SELECT m.id,m.name,m.email,m.color,gm.role,m.status,m.status_text,m.status_until FROM members m JOIN group_members gm ON gm.member_id=m.id WHERE gm.group_id=? ORDER BY m.id")?.query_map([group_id], member_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         let mut tasks = tasks::list_tasks_for_group(&db, group_id)?;
@@ -500,6 +505,9 @@ async fn workspace(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
         let mut fields = db.prepare("SELECT f.id,f.project_id,f.name,f.kind,f.options,f.position FROM fields f JOIN projects p ON p.id=f.project_id WHERE p.group_id=? ORDER BY f.project_id,f.position,f.id")?
             .query_map([group_id], tasks::field_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         fields.retain(|f| visible.contains(&f.project_id));
+        for p in projects.iter_mut() {
+            property_order::prune(&mut p.property_order, &fields.iter().filter(|f| f.project_id == p.id).map(|f| f.id).collect());
+        }
         let project_members = access::list_project_members(&db, group_id, &visible)?;
         let saved_views = views::visible(&db, member.id, &visible)?;
         let states = states::list_for_group(&db, group_id, &visible)?;
@@ -671,6 +679,7 @@ fn open_state_with(db_path: &str, demo: bool) -> Result<AppState, Box<dyn std::e
     archive::init_schema(&conn)?; // projects.archived_at (before anything reads projects)
     notes::init_schema(&conn)?; // before the attachment sweep: it knows note attachment files too
     note_comments::init_schema(&conn)?; // inline note comments (cascade with the note)
+    property_order::init_schema(&conn)?; // projects.property_order (before anything reads projects)
     cycles::init_schema(&conn)?; // cycles + estimates (tasks.cycle_id/estimate, projects.estimate_scale)
     templates::init_schema(&conn)?; // task templates (transfer.rs)
     mcp::init_schema(&conn)?; // personal MCP tokens (mcp/tokens.rs)
@@ -751,6 +760,7 @@ fn build_app(state: AppState) -> Router {
         .route("/tasks/{id}/relations", post(states::create_relation))
         .route("/relations/{id}", axum::routing::delete(states::delete_relation))
         .route("/projects/{id}/cycles", post(cycles::create))
+        .route("/projects/{id}/property-order", axum::routing::put(property_order::set_order))
         .route("/projects/{id}/estimates", axum::routing::put(cycles::set_scale))
         .route("/cycles/{id}", axum::routing::put(cycles::update).delete(cycles::delete))
         .route("/cycles/{id}/complete", post(cycles::complete))

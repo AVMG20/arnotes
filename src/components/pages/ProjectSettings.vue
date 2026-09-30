@@ -2,10 +2,9 @@
 import { confirmDialog } from '@/lib/confirm'
 import { computed, reactive, ref } from 'vue'
 import {
-  Archive, CalendarDays, Check, ChevronDown, ChevronUp, CircleDot, Hash, Link2 as LinkIcon, ListChecks, Plus, ShieldCheck, SquareCheck, Trash2, Type, UserPlus, UserRound, X,
+  Archive, Check, ShieldCheck, Trash2, UserPlus, X,
 } from '@lucide/vue'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -22,13 +21,14 @@ import ProjectTrash from '@/components/pages/ProjectTrash.vue'
 import ProjectTemplates from '@/components/pages/ProjectTemplates.vue'
 import ProjectImportExport from '@/components/pages/ProjectImportExport.vue'
 import ProjectStates from '@/components/states/ProjectStates.vue'
+import ProjectProperties from '@/components/pages/ProjectProperties.vue'
 import EstimateScaleSetting from '@/components/cycles/EstimateScaleSetting.vue'
 import { canEditProject } from '@/stores/workspace'
-import type { Field, FieldKind, Member, ProjectRole } from '@/lib/types'
-import { FIELD_KINDS, PALETTE, PROJECT_ICONS } from '@/lib/meta'
+import type { Member, ProjectRole } from '@/lib/types'
+import { PALETTE, PROJECT_ICONS } from '@/lib/meta'
 import {
-  activeProject, addProjectMember, archiveProject, canAdminProject, createField, data, deleteField, deleteProject, fieldsFor, me, member,
-  projectMembers, removeProjectMember, setProjectMemberRole, updateField, updateProject,
+  activeProject, addProjectMember, archiveProject, canAdminProject, data, deleteProject, me, member,
+  projectMembers, removeProjectMember, setProjectMemberRole, updateProject,
 } from '@/stores/workspace'
 
 const proj = computed(() => activeProject.value!)
@@ -68,10 +68,6 @@ function revoke(m: Member) {
   void confirmDialog({ title: self ? `Remove your own access to "${p.name}"?` : `Remove ${m.name}'s access to "${p.name}"?`, description: 'Their task assignments are kept.', confirmLabel: 'Remove access' }).then(ok => { if (ok) void removeProjectMember(p.id, m.id) })
 }
 
-const KIND_ICON: Record<FieldKind, typeof Type> = {
-  text: Type, number: Hash, select: CircleDot, multi_select: ListChecks, date: CalendarDays, checkbox: SquareCheck, url: LinkIcon, person: UserRound,
-}
-
 // ---------- General ----------
 const form = reactive({
   name: proj.value.name, description: proj.value.description, color: proj.value.color, icon: proj.value.icon,
@@ -95,48 +91,6 @@ async function confirmArchive() {
   if (ok) await archiveProject(proj.value.id)
 }
 
-// ---------- Properties ----------
-const draft = reactive({ name: '', kind: 'text' as FieldKind })
-async function addProperty() {
-  if (!draft.name.trim()) return
-  const options = draft.kind === 'select' || draft.kind === 'multi_select'
-    ? [{ id: crypto.randomUUID(), label: 'Option 1', color: PALETTE[0] }, { id: crypto.randomUUID(), label: 'Option 2', color: PALETTE[1] }]
-    : undefined
-  const created = await createField(proj.value.id, { name: draft.name.trim(), kind: draft.kind, options })
-  if (created) { draft.name = ''; draft.kind = 'text' }
-}
-
-function renameField(field: Field, value: string) {
-  const name = value.trim()
-  if (name && name !== field.name) updateField(field.id, { name })
-}
-function move(field: Field, dir: -1 | 1) {
-  const list = fieldsFor(proj.value.id)
-  const idx = list.findIndex(f => f.id === field.id)
-  const swap = list[idx + dir]
-  if (!swap) return
-  updateField(field.id, { name: field.name, position: swap.position })
-  updateField(swap.id, { name: swap.name, position: field.position })
-}
-function removeField(field: Field) {
-  void confirmDialog({ title: `Delete property "${field.name}"?`, description: 'This removes its value from every task. This cannot be undone.', confirmLabel: 'Delete property' }).then(ok => { if (ok) void deleteField(field.id) })
-}
-
-function addOption(field: Field) {
-  const options = [...field.options, { id: crypto.randomUUID(), label: `Option ${field.options.length + 1}`, color: PALETTE[field.options.length % PALETTE.length] }]
-  updateField(field.id, { name: field.name, options })
-}
-function renameOption(field: Field, id: string, value: string) {
-  const label = value.trim()
-  if (!label) return
-  updateField(field.id, { name: field.name, options: field.options.map(o => (o.id === id ? { ...o, label } : o)) })
-}
-function recolorOption(field: Field, id: string, color: string) {
-  updateField(field.id, { name: field.name, options: field.options.map(o => (o.id === id ? { ...o, color } : o)) })
-}
-function removeOption(field: Field, id: string) {
-  updateField(field.id, { name: field.name, options: field.options.filter(o => o.id !== id) })
-}
 </script>
 
 <template>
@@ -215,59 +169,7 @@ function removeOption(field: Field, id: string) {
           <ProjectStates :project-id="proj.id" :disabled="!canAdmin" />
         </TabsContent>
         <TabsContent value="properties">
-          <fieldset :disabled="!canAdmin" class="min-w-0 space-y-4">
-          <div class="divide-y rounded-lg border">
-            <div v-for="(field, i) in fieldsFor(proj.id)" :key="field.id" class="flex min-h-11 items-center gap-2 px-3 py-2">
-              <component :is="KIND_ICON[field.kind]" class="size-3.5 shrink-0 text-faint" />
-              <input :value="field.name" class="h-7 min-w-0 flex-1 rounded bg-transparent px-1 text-[13px] outline-none focus:bg-accent"
-                @keydown.enter.prevent="($event.target as HTMLInputElement).blur()" @blur="renameField(field, ($event.target as HTMLInputElement).value)" />
-              <span class="shrink-0 text-[11px] text-faint">{{ FIELD_KINDS.find(k => k.id === field.kind)?.label }}</span>
-
-              <Popover v-if="field.kind === 'select' || field.kind === 'multi_select'">
-                <PopoverTrigger as-child>
-                  <button type="button" class="chip chip-ghost h-6 shrink-0 text-xs">Options</button>
-                </PopoverTrigger>
-                <PopoverContent align="end" class="w-64 space-y-1.5 p-2 shadow-pop">
-                  <div v-for="opt in field.options" :key="opt.id" class="flex items-center gap-1.5">
-                    <Popover>
-                      <PopoverTrigger as-child><button type="button" class="size-3 shrink-0 rounded-full" :style="{ background: opt.color }" /></PopoverTrigger>
-                      <PopoverContent align="start" class="w-40 p-1.5 shadow-pop">
-                        <div class="grid grid-cols-6 gap-1">
-                          <button v-for="c in PALETTE" :key="c" type="button" class="size-4 rounded-full" :style="{ background: c }" @click="recolorOption(field, opt.id, c)" />
-                        </div>
-                      </PopoverContent>
-                    </Popover>
-                    <input :value="opt.label" class="h-6 min-w-0 flex-1 rounded bg-transparent px-1 text-xs outline-none focus:bg-accent"
-                      @keydown.enter.prevent="($event.target as HTMLInputElement).blur()" @blur="renameOption(field, opt.id, ($event.target as HTMLInputElement).value)" />
-                    <button type="button" class="grid size-5 shrink-0 place-items-center rounded text-faint hover:text-destructive" @click="removeOption(field, opt.id)">
-                      <Trash2 class="size-3" />
-                    </button>
-                  </div>
-                  <button type="button" class="menu-item h-7 text-xs text-muted-foreground" @click="addOption(field)"><Plus class="size-3.5" /> Add option</button>
-                </PopoverContent>
-              </Popover>
-
-              <div class="flex shrink-0 items-center">
-                <button type="button" class="grid size-6 place-items-center rounded text-faint hover:bg-accent hover:text-foreground disabled:opacity-30" :disabled="i === 0" @click="move(field, -1)"><ChevronUp class="size-3.5" /></button>
-                <button type="button" class="grid size-6 place-items-center rounded text-faint hover:bg-accent hover:text-foreground disabled:opacity-30" :disabled="i === fieldsFor(proj.id).length - 1" @click="move(field, 1)"><ChevronDown class="size-3.5" /></button>
-              </div>
-              <button type="button" class="grid size-6 shrink-0 place-items-center rounded text-faint hover:bg-accent hover:text-destructive" title="Delete property" @click="removeField(field)"><Trash2 class="size-3.5" /></button>
-            </div>
-            <p v-if="!fieldsFor(proj.id).length" class="px-3 py-5 text-center text-xs text-faint">No custom properties yet</p>
-          </div>
-
-          <div v-if="canAdmin" class="flex items-end gap-2 rounded-lg border border-dashed p-2.5">
-            <div class="flex-1 space-y-1.5">
-              <Label class="text-xs text-muted-foreground">Property name</Label>
-              <Input v-model="draft.name" maxlength="40" placeholder="e.g. Sprint, Effort, Client" @keydown.enter.prevent="addProperty" />
-            </div>
-            <div class="w-40 space-y-1.5">
-              <Label class="text-xs text-muted-foreground">Type</Label>
-              <WorkspaceSelect v-model="draft.kind" label="Type" :options="FIELD_KINDS.map(k => ({ value: k.id, label: k.label }))" />
-            </div>
-            <Button size="sm" :disabled="!draft.name.trim()" @click="addProperty">Add property</Button>
-          </div>
-          </fieldset>
+          <ProjectProperties :project-id="proj.id" :disabled="!canAdmin" />
         </TabsContent>
 
         <!-- Access -->

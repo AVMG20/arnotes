@@ -15,6 +15,12 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-09-30 — Sortable task properties
+- [backend] New `server/src/property_order.rs`: `projects.property_order TEXT NULL` (JSON array; built-ins `status, priority, assignee, labels, start_date, due_date, estimate, cycle` + `field:<id>`), returned as `Project.property_order`; `PUT /projects/{id}/property-order {order|null}` (project admin) validates known keys / no duplicates / ≤ 200 / fields of this project, emits `project_changed`. Keys of deleted fields are pruned on read (snapshot + project responses). Test `integration_tests/property_order_tests.rs` (permissions, validation, deleted field, reset). (docs/API.md → "Property order")
+- [frontend] `lib/propertyOrder.ts` (`orderedProperties(project, fields)`: saved order first, unknown/duplicate keys dropped, anything missing appended in default order; `moveKey`/`moveKeyTo`) + Vitest. Store: `propertiesFor(projectId)`, `setPropertyOrder` (optimistic, rolled back with a toast on error).
+- [ux] Project settings → Properties is now `ProjectProperties.vue` (moved out of `ProjectSettings.vue`): one list of built-in properties (lock + "Built-in" badge, no rename/delete) and custom fields (rename, options, delete as before). Each row has a grip handle (HTML5 drag via `useKeyReorder` in `views/dragReorder.ts`) plus keyboard alternatives (Alt+↑/↓ on the grip, up/down buttons). Saves immediately; non-admins see the list read-only. This replaces the old per-field `position` swapping.
+- [ux] The order applies to the task panel (`TaskProperties.vue`) and to the Table view's column order (`TableView.vue`; the Task column stays first, the "Columns" menu follows the same order). The Table view has no per-user column order (only hidden/widths in localStorage), so nothing of a user's own is overridden. Estimate is still skipped while the project scale is off.
+
 ### 2026-09-30 — Block handle for individual list items
 - [editor] The block handle now targets the individual list / checklist item under the pointer (nested items too), placed at the item's indentation: drag it, or use the menu's Move up/down / Duplicate / Delete — items move within their own list (with their nested children). "+" adds a sibling item below. `listItemAt` + node-selected list items in `selectedBlocks` (`lib/editor/plugins.ts`), `BlockHandle.vue`.
 

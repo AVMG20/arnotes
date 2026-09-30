@@ -77,6 +77,7 @@ interface Project {
   identifier: string          // 2–5 uppercase letters/digits, unique per group, e.g. "WEB"
   lead_id: number | null
   created_at: string
+  property_order: string[] | null  // saved order of task properties, see "Property order"; null = default
 }
 interface Label { id: number; name: string; color: string }                // group level
 interface FieldOption { id: string; label: string; color: string }
@@ -188,6 +189,16 @@ their author too, until the project is restored.
 - `POST /projects/{id}/fields {name, kind, options?: FieldOption[]}` → Field (option ids: client may send, server fills missing ones)
 - `PUT /fields/{id} {name, options?, position?}` → Field (kind is immutable)
 - `DELETE /fields/{id}` → 204 (removes values)
+
+### Property order (`server/src/property_order.rs`) — project admin
+Per-project display order of the task properties, used by the task panel and as the Table view's default column order.
+- Stored in `projects.property_order` (nullable JSON array) and returned as `Project.property_order` in the snapshot and
+  project responses. Keys: built-ins `status, priority, assignee, labels, start_date, due_date, estimate, cycle` and custom
+  fields as `field:<id>`. The list may be partial: clients append anything missing (new fields, built-ins) in default order.
+- `PUT /projects/{id}/property-order {order: string[] | null}` (project admin, `403` otherwise, `404` without access) →
+  `{project_id, property_order}`; emits `project_changed`. `null` or `[]` restores the default. Validation (`400`): known
+  keys only (custom fields must belong to this project, canonical `field:<id>`), no duplicates, at most 200 entries.
+- `field:<id>` keys of fields deleted later are dropped on read (never returned).
 
 ## Labels (Admin/Member)
 - `POST /labels {name,color}` → Label; `PUT /labels/{id} {name,color}` → Label; `DELETE /labels/{id}` → 204
