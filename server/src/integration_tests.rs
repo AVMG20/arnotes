@@ -1179,3 +1179,6 @@ async fn anonymous_requests_are_rejected_everywhere() {
 
 // Invite management, leaving and deleting a workspace (workspace_admin.rs).
 mod workspace_admin_tests;
+
+// The periodic due-reminder sweep (inbox.rs).
+mod due_sweep_tests;
