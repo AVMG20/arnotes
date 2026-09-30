@@ -81,8 +81,13 @@ export function navigate(r: Route) {
 }
 watch(peekTaskId, () => { if (location.hash !== fullHash(route.value)) history.replaceState(null, '', fullHash(route.value)) })
 window.addEventListener('popstate', () => { route.value = parseHash(); peekTaskId.value = hashTask() })
-/** Shareable URL for a task: opens its panel over the list view of its project. */
-export const taskUrl = (task: { id: number; project_id: number }) => `${location.origin}/#/p/${task.project_id}/list?task=${task.id}`
+/** Shareable URL for a task: opens its panel over its project, in the reader's own preferred view (no view in the link). */
+export const taskUrl = (task: { id: number; project_id: number }) => `${location.origin}/#/p/${task.project_id}?task=${task.id}`
+/** Opens a task's project (in my preferred view) with the task panel on top. */
+export function openTaskInProject(task: { id: number; project_id: number }) {
+  peekTaskId.value = task.id
+  openProject(task.project_id)
+}
 export const openProject = (projectId: number, view?: ViewKind) =>
   navigate({ name: 'project', projectId, view: view ?? (readPref('folio-view', 'list') as ViewKind) })
 

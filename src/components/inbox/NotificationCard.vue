@@ -6,7 +6,7 @@ import StatusIcon from '@/components/props/StatusIcon.vue'
 import type { InboxNotification, NotificationKind } from '@/lib/types'
 import { timeAgo } from '@/lib/meta'
 import { cn } from '@/lib/utils'
-import { me, member, project } from '@/stores/workspace'
+import { me, member, openTaskInProject, project } from '@/stores/workspace'
 import { describe, liveTask } from '@/stores/inbox'
 
 /** One notification card — shared by the Inbox activity tab and the Home page (`compact`). */
@@ -50,8 +50,11 @@ const hasQuote = () => !!props.n.snippet && (props.n.kind === 'mentioned' || pro
         <span class="shrink-0 text-xs text-faint">{{ timeAgo(n.created_at) }}</span>
       </div>
       <div class="mt-0.5 flex min-w-0 items-center gap-1.5">
-        <ProjectIcon v-if="project(task().project_id)" :project="project(task().project_id)!" :size="12" />
-        <span class="task-key shrink-0">{{ keyOf() }}</span>
+        <button type="button" class="-mx-1 flex shrink-0 items-center gap-1.5 rounded px-1 hover:bg-accent" :title="project(task().project_id) ? `Open in ${project(task().project_id)!.name}` : 'Open project'"
+          @click.stop="openTaskInProject(task())">
+          <ProjectIcon v-if="project(task().project_id)" :project="project(task().project_id)!" :size="12" />
+          <span class="task-key">{{ keyOf() }}</span>
+        </button>
         <StatusIcon :status="task().status" :state-id="task().state_id" :size="12" />
         <span class="truncate text-[13px]" :class="n.read_at ? 'text-muted-foreground' : ''">{{ task().title }}</span>
       </div>
