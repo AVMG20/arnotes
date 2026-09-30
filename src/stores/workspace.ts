@@ -3,6 +3,7 @@ import { toast } from 'vue-sonner'
 import { ApiError, del, get, patch, post, put } from '@/lib/api'
 import { isClosed, statusOfCategory } from '@/lib/meta'
 import { orderedProperties } from '@/lib/propertyOrder'
+import { layoutPrefs, sameLayout, sidebarLayout, toggleFavorite, type SidebarLayout } from '@/lib/sidebarOrder'
 import { connectRealtime, disconnectRealtime } from '@/stores/realtime'
 import type {
   ArchivedProject, Field, FieldKind, FieldOption, Filters, GroupBy, Group, Label, Member, Project, ProjectMember, ProjectRole, Route,
@@ -482,6 +483,18 @@ export async function setPropertyOrder(projectId: number, order: string[]) {
   apply(order)
   try { await put(`/projects/${projectId}/property-order`, { order }) } catch (e) { apply(before); fail(e) }
 }
+
+// ---------- favourite projects + sidebar order (per user; server project_prefs.rs) ----------
+/** The sidebar's favourites and other projects in the signed-in user's saved order (lib/sidebarOrder.ts). */
+export const sidebarProjects = computed(() => sidebarLayout(data.value.projects, data.value.project_prefs))
+/** Saves the whole layout: optimistic, rolled back with a toast on failure. */
+export async function setSidebarLayout(layout: SidebarLayout) {
+  if (sameLayout(layout, sidebarProjects.value)) return
+  const before = data.value.project_prefs
+  data.value = { ...data.value, project_prefs: layoutPrefs(layout) }
+  try { await put('/projects/prefs', layout) } catch (e) { data.value = { ...data.value, project_prefs: before }; fail(e) }
+}
+export const toggleFavoriteProject = (projectId: number) => setSidebarLayout(toggleFavorite(sidebarProjects.value, projectId))
 
 // ---------- labels ----------
 export async function createLabel(name: string, color: string) {

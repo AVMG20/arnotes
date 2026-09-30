@@ -74,7 +74,12 @@ export type ProjectRole = 'admin' | 'editor' | 'viewer'
 export interface ProjectMember { project_id: number; member_id: number; role: ProjectRole }
 export interface Workspace { group: Group; projects: Project[]; members: Member[]; tasks: Task[]; labels: Label[]; fields: Field[]; project_members: ProjectMember[]; states?: ProjectState[]; relations?: TaskRelation[]; saved_views?: SavedView[]; cycles?: Cycle[]; estimate_scales?: Record<string, EstimateScale> }
 
-export type TaskPatch = Partial<Pick<Task, 'title' | 'description' | 'status' | 'state_id' | 'priority' | 'assignee_id' | 'start_date' | 'due_date' | 'position' | 'project_id' | 'parent_id' | 'label_ids' | 'estimate' | 'cycle_id'>> & { fields?: Record<string, FieldValue> }
+/** The signed-in user's sidebar place of a project (server project_prefs.rs): favourite + index inside its list. */
+export interface ProjectPref { project_id: number; favorite: boolean; position: number | null }
+// Declaration merging keeps the long `Workspace` line above untouched.
+export interface Workspace { project_prefs?: ProjectPref[] }
+
+export type TaskPatch =Partial<Pick<Task, 'title' | 'description' | 'status' | 'state_id' | 'priority' | 'assignee_id' | 'start_date' | 'due_date' | 'position' | 'project_id' | 'parent_id' | 'label_ids' | 'estimate' | 'cycle_id'>> & { fields?: Record<string, FieldValue> }
 export type TaskCreate = Partial<Omit<TaskPatch, 'project_id'>> & { project_id: number; title: string }
 
 export type ViewKind = 'list' | 'board' | 'table' | 'calendar' | 'timeline'

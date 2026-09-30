@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import {
-  Bell, Check, ChevronsUpDown, Home, Lock, NotebookPen, UserRound, LogOut, Moon, PanelLeftClose, Plus, Search, Settings, Settings2, SquarePen, Sun, Users,
+  Bell, Check, ChevronsUpDown, Home, NotebookPen, UserRound, LogOut, Moon, PanelLeftClose, Plus, Search, Settings, SquarePen, Sun, Users,
 } from '@lucide/vue'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -9,14 +9,14 @@ import {
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import ProjectIcon from '@/components/ProjectIcon.vue'
+import SidebarProjects from '@/components/shell/SidebarProjects.vue'
 import ProjectDialog from '@/components/ProjectDialog.vue'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import { isClosed } from '@/lib/meta'
 import { unreadCount } from '@/stores/inbox'
 import { cn } from '@/lib/utils'
 import {
-  canEdit, commandOpen, connected, isEmployee, projectRestricted, createGroup, dark, data, groups, isAdmin, me, navigate, newTask, openProject, route, signOut, switchGroup,
+  commandOpen, connected, isEmployee, createGroup, dark, data, groups, isAdmin, me, navigate, newTask, route, signOut, switchGroup,
 } from '@/stores/workspace'
 
 const emit = defineEmits<{ collapse: [] }>()
@@ -25,9 +25,7 @@ const groupDialog = ref(false)
 const groupName = ref('')
 const myOpen = computed(() => data.value.tasks.filter(t => t.assignee_id === me.value?.id && !isClosed(t.status)).length)
 const inboxBadge = computed(() => unreadCount.value || 0)
-const openCount = (projectId: number) => data.value.tasks.filter(t => t.project_id === projectId && t.parent_id === null && !isClosed(t.status)).length
 const isActive = (name: string) => route.value.name === name
-const isProject = (id: number) => 'projectId' in route.value && route.value.projectId === id
 
 async function submitGroup() {
   if (!groupName.value.trim()) return
@@ -95,25 +93,7 @@ const navActive = 'bg-sidebar-accent text-foreground font-medium'
         <button :class="cn(navItem, isActive('settings') && navActive)" @click="navigate({ name: 'settings' })"><Settings class="size-4" /> Settings</button>
       </div>
 
-      <div>
-        <div class="group/h flex h-7 items-center justify-between px-2">
-          <span class="section-label">Projects</span>
-          <button v-if="isEmployee" class="grid size-5 place-items-center rounded text-faint hover:bg-sidebar-accent hover:text-foreground" title="New project" @click="projectDialog = true"><Plus class="size-3.5" /></button>
-        </div>
-        <div class="space-y-px">
-          <div v-for="p in data.projects" :key="p.id" class="group/p relative">
-            <button :class="cn(navItem, 'pr-8', isProject(p.id) && navActive)" @click="openProject(p.id)">
-              <ProjectIcon :project="p" :size="18" />
-              <span class="truncate">{{ p.name }}</span>
-              <Lock v-if="projectRestricted(p.id)" class="size-3 shrink-0 text-faint" title="Only people with access can see this project" />
-              <span class="ml-auto text-[11px] tabular-nums text-faint group-hover/p:opacity-0">{{ openCount(p.id) || '' }}</span>
-            </button>
-            <button v-if="canEdit" class="absolute top-1 right-1 grid size-6 place-items-center rounded text-faint opacity-0 group-hover/p:opacity-100 hover:bg-background hover:text-foreground"
-              title="Project settings" @click="navigate({ name: 'project-settings', projectId: p.id })"><Settings2 class="size-3.5" /></button>
-          </div>
-          <button v-if="!data.projects.length && isEmployee" :class="navItem" @click="projectDialog = true"><Plus class="size-4" /> Create your first project</button>
-        </div>
-      </div>
+      <SidebarProjects @new-project="projectDialog = true" />
     </nav>
 
     <!-- Me -->

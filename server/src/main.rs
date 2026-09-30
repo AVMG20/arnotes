@@ -36,6 +36,7 @@ mod ops;
 mod pool;
 mod property_order;
 mod profile;
+mod project_prefs;
 mod realtime;
 mod s3;
 mod search;
@@ -173,7 +174,7 @@ struct FieldOption { id: String, label: String, color: String }
 struct Field { id: i64, project_id: i64, name: String, kind: String, options: Vec<FieldOption>, position: i64 }
 
 #[derive(Serialize)]
-struct Workspace { group: Group, projects: Vec<Project>, members: Vec<Member>, tasks: Vec<Task>, labels: Vec<Label>, fields: Vec<Field>, project_members: Vec<access::ProjectMember>, saved_views: Vec<views::SavedView>, states: Vec<states::ProjectState>, relations: Vec<states::Relation>, cycles: Vec<cycles::Cycle>, estimate_scales: std::collections::HashMap<i64, String> }
+struct Workspace { group: Group, projects: Vec<Project>, members: Vec<Member>, tasks: Vec<Task>, labels: Vec<Label>, fields: Vec<Field>, project_members: Vec<access::ProjectMember>, project_prefs: Vec<project_prefs::ProjectPref>, saved_views: Vec<views::SavedView>, states: Vec<states::ProjectState>, relations: Vec<states::Relation>, cycles: Vec<cycles::Cycle>, estimate_scales: std::collections::HashMap<i64, String> }
 
 #[derive(Deserialize)]
 pub(crate) struct ProjectInput {
@@ -526,11 +527,12 @@ async fn workspace(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
             property_order::prune(&mut p.property_order, &fields.iter().filter(|f| f.project_id == p.id).map(|f| f.id).collect());
         }
         let project_members = access::list_project_members(&db, group_id, &visible)?;
+        let project_prefs = project_prefs::list(&db, member.id, &visible)?;
         let saved_views = views::visible(&db, member.id, &visible)?;
         let states = states::list_for_group(&db, group_id, &visible)?;
         let relations = states::relations_for_group(&db, group_id, &visible)?;
         let (cycles, estimate_scales) = (cycles::list_for_group(&db, group_id, &visible)?, cycles::scales_for_group(&db, group_id, &visible)?);
-        Ok(Workspace { group: Group { id: group_id, name: group_name, role, cycles_enabled }, projects, members, tasks, labels, fields, project_members, saved_views, states, relations, cycles, estimate_scales })
+        Ok(Workspace { group: Group { id: group_id, name: group_name, role, cycles_enabled }, projects, members, tasks, labels, fields, project_members, saved_views, states, relations, cycles, estimate_scales, project_prefs })
     }).await.map(Json)
 }
 
@@ -706,6 +708,7 @@ fn open_state_with(db_path: &str, demo: bool) -> Result<AppState, Box<dyn std::e
     notes::init_schema(&conn)?; // before the attachment sweep: it knows note attachment files too
     note_comments::init_schema(&conn)?; // inline note comments (cascade with the note)
     property_order::init_schema(&conn)?; // projects.property_order (before anything reads projects)
+    project_prefs::init_schema(&conn)?; // per-user favourite projects + sidebar order
     cycles::init_schema(&conn)?; // cycles + estimates (tasks.cycle_id/estimate, projects.estimate_scale)
     templates::init_schema(&conn)?; // task templates (transfer.rs)
     ai_settings::init_schema(&conn)?; // per-workspace AI key/model/prompt
@@ -787,6 +790,7 @@ fn build_app(state: AppState) -> Router {
         .route("/tasks/{id}/relations", post(states::create_relation))
         .route("/relations/{id}", axum::routing::delete(states::delete_relation))
         .route("/projects/{id}/cycles", post(cycles::create))
+        .route("/projects/prefs", axum::routing::put(project_prefs::set_layout))
         .route("/projects/{id}/property-order", axum::routing::put(property_order::set_order))
         .route("/projects/{id}/estimates", axum::routing::put(cycles::set_scale))
         .route("/cycles/{id}", axum::routing::put(cycles::update).delete(cycles::delete))
