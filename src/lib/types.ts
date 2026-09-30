@@ -83,7 +83,7 @@ export type Route =
   | { name: 'home' }
   | { name: 'my-tasks' }
   | { name: 'project'; projectId: number; view: ViewKind }
-  | { name: 'project-settings'; projectId: number }
+  | { name: 'project-settings'; projectId: number; tab?: string }
   | { name: 'cycles'; projectId: number; cycleId?: number }
   | { name: 'members' }
   | { name: 'inbox' }

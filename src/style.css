@@ -231,7 +231,7 @@
   animation: ai-breathe 1.8s ease-in-out infinite;
 }
 .rich-editor .ai-writing i { width: 3px; height: 3px; border-radius: 999px; background: currentColor; animation: ai-dot 1s ease-in-out infinite; animation-delay: calc(var(--ai-dot, 0) * 140ms); }
-.rich-editor .ai-writing span { margin-right: 2px; }
+.rich-editor .ai-writing svg { margin-right: 2px; flex-shrink: 0; }
 @keyframes ai-breathe { 50% { opacity: .65; } }
 @keyframes ai-dot { 0%, 60%, 100% { opacity: .35; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-2px); } }
 @media (prefers-reduced-motion: reduce) {

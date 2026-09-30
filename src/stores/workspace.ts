@@ -40,7 +40,7 @@ function parseHash(): Route {
   const parts = location.hash.replace(/^#\/?/, '').split('?')[0].split('/').filter(Boolean)
   if (parts[0] === 'p' && parts[1]) {
     const projectId = Number(parts[1])
-    if (parts[2] === 'settings') return { name: 'project-settings', projectId }
+    if (parts[2] === 'settings') return { name: 'project-settings', projectId, ...(parts[3] ? { tab: parts[3] } : {}) }
     if (parts[2] === 'cycles') return { name: 'cycles', projectId, ...(Number(parts[3]) > 0 ? { cycleId: Number(parts[3]) } : {}) }
     const view = (['list', 'board', 'table', 'calendar', 'timeline'].includes(parts[2]) ? parts[2] : readPref('folio-view', 'list')) as ViewKind
     return { name: 'project', projectId, view }
@@ -60,7 +60,7 @@ function parseHash(): Route {
 function routeHash(r: Route) {
   switch (r.name) {
     case 'project': return `#/p/${r.projectId}/${r.view}`
-    case 'project-settings': return `#/p/${r.projectId}/settings`
+    case 'project-settings': return `#/p/${r.projectId}/settings${r.tab ? `/${r.tab}` : ''}`
     case 'cycles': return `#/p/${r.projectId}/cycles${r.cycleId ? `/${r.cycleId}` : ''}`
     case 'home': return '#/'
     case 'notes': return r.trash ? '#/notes/trash' : r.noteId ? `#/notes/${r.noteId}` : '#/notes'

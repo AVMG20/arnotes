@@ -4,7 +4,7 @@
 //   rewriteDoc         the original document with the selection replaced by (partial) Markdown
 //   diffTransaction    the smallest replace step turning the current document into a target one
 //   aiPendingPlugin    decorations while streaming (shimmering region, freshly arrived text fading
-//                      in, "Improving" marker), the document lock and Esc
+//                      in, AI-icon "writing" marker), the document lock and Esc
 import { Fragment, Slice, type Node as PMNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey, type EditorState, type Transaction } from '@tiptap/pm/state'
 import { Transform } from '@tiptap/pm/transform'
@@ -167,9 +167,16 @@ function writingMarker() {
   el.className = 'ai-writing'
   el.contentEditable = 'false'
   el.setAttribute('aria-hidden', 'true')
-  const label = document.createElement('span')
-  label.textContent = 'Improving'
-  el.append(label)
+  // The AI icon (lucide "sparkles") instead of a label; the dots say it's still writing.
+  const svg = 'http://www.w3.org/2000/svg'
+  const icon = document.createElementNS(svg, 'svg')
+  for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', width: '11', height: '11', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })) icon.setAttribute(k, v)
+  for (const d of ['M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z', 'M20 2v4', 'M22 4h-4']) {
+    const path = document.createElementNS(svg, 'path')
+    path.setAttribute('d', d)
+    icon.append(path)
+  }
+  el.append(icon)
   for (let i = 0; i < 3; i++) {
     const dot = document.createElement('i')
     dot.style.setProperty('--ai-dot', String(i))

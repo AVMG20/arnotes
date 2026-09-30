@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { confirmDialog } from '@/lib/confirm'
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import {
   Archive, Check, ShieldCheck, Trash2, UserPlus, X,
 } from '@lucide/vue'
@@ -23,7 +23,7 @@ import ProjectImportExport from '@/components/pages/ProjectImportExport.vue'
 import ProjectStates from '@/components/states/ProjectStates.vue'
 import ProjectProperties from '@/components/pages/ProjectProperties.vue'
 import EstimateScaleSetting from '@/components/cycles/EstimateScaleSetting.vue'
-import { canEditProject } from '@/stores/workspace'
+import { canEditProject, route } from '@/stores/workspace'
 import type { Member, ProjectRole } from '@/lib/types'
 import { PALETTE, PROJECT_ICONS } from '@/lib/meta'
 import {
@@ -32,7 +32,10 @@ import {
 } from '@/stores/workspace'
 
 const proj = computed(() => activeProject.value!)
+const TABS = ['general', 'states', 'properties', 'access', 'templates', 'transfer', 'trash']
 const tab = ref('general')
+// `#/p/{id}/settings/{tab}` opens that tab (e.g. the top bar's people → Access).
+watch(route, r => { if (r.name === 'project-settings' && r.tab && TABS.includes(r.tab)) tab.value = r.tab }, { immediate: true })
 /** Project ACL: only project admins (or workspace Admins) change settings, properties and access. */
 const canAdmin = computed(() => canAdminProject(proj.value.id))
 

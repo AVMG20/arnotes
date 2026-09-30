@@ -222,9 +222,9 @@ function onLinkCancel() { backToText() }
         <button type="button" class="tb-btn" :class="{ 'is-active': editor.isActive('link') }" title="Link (Mod+Shift+K)" aria-label="Link" @click="editLink()"><Link2 class="size-3.5" /></button>
         <template v-if="ai">
           <span class="mx-0.5 h-4 w-px bg-border" />
-          <button type="button" class="tb-btn w-auto! gap-1 px-1.5 text-xs font-medium text-primary!" title="Improve the selected text with AI (Esc cancels, undo restores)"
+          <button type="button" class="tb-btn text-primary!" title="Improve the selected text with AI (Esc cancels, undo restores)"
             aria-label="Improve with AI" @click="improve">
-            <Sparkles class="size-3.5" /> Improve
+            <Sparkles class="size-3.5" />
           </button>
         </template>
         <template v-if="comment">

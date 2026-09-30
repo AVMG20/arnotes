@@ -93,7 +93,10 @@ async fn workspace_key_wins_over_env_and_improve_uses_the_workspace_prompt() {
             let log = log.clone();
             async move {
                 let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+                // A model that always reasons rejects `reasoning.enabled=false` (like OpenAI's o-series).
+                let rejected = body["model"] == "strict/model" && body["reasoning"]["enabled"] == false;
                 log.lock().unwrap().push((auth, body));
+                if rejected { return (StatusCode::BAD_REQUEST, Json(json!({"error": {"message": "reasoning cannot be disabled"}}))).into_response(); }
                 let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\" world\"}}]}\n\ndata: [DONE]\n\n";
                 ([(header::CONTENT_TYPE, "text/event-stream")], sse.to_string()).into_response()
             }
@@ -132,6 +135,7 @@ async fn workspace_key_wins_over_env_and_improve_uses_the_workspace_prompt() {
         let seen = seen.lock().unwrap();
         let (auth, body) = seen.last().unwrap();
         assert_eq!((auth.as_str(), body["model"].as_str()), ("Bearer sk-env", Some("env/model")));
+        assert_eq!(body["reasoning"], json!({"enabled": false}), "reasoning off for rewrites");
         assert_eq!(body["messages"], json!([{"role":"system","content": ai::DEFAULT_IMPROVE_PROMPT}, {"role":"user","content":"hello wrld"}]));
     }
 
@@ -151,6 +155,19 @@ async fn workspace_key_wins_over_env_and_improve_uses_the_workspace_prompt() {
     }
     let res = t.send(&app, send("POST", "/api/ai/stream", &member, Some(json!({"action":"improve","text":"  "})))).await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST);
+
+    // A model that can't turn reasoning off is retried with low effort.
+    let res = t.send(&app, send("PUT", "/api/workspace/ai", &admin, Some(json!({"model": "strict/model"})))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    let res = t.send(&app, send("POST", "/api/ai/stream", &member, Some(improve.clone()))).await;
+    assert_eq!((res.status, res.body.clone()), (StatusCode::OK, Value::String("Hello world".into())));
+    {
+        let seen = seen.lock().unwrap();
+        let tries: Vec<&Value> = seen.iter().rev().take(2).map(|(_, b)| &b["reasoning"]).collect();
+        assert_eq!(tries, [&json!({"effort": "low"}), &json!({"enabled": false})]);
+    }
+    let res = t.send(&app, send("PUT", "/api/workspace/ai", &admin, Some(json!({"model": null})))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
 
     // The other workspace still uses the env key and the default prompt.
     let res = t.send(&app, send("POST", "/api/ai/stream", &admin_b, Some(improve))).await;

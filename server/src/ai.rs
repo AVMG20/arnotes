@@ -287,8 +287,28 @@ pub(crate) fn upstream_unreachable(e: impl std::fmt::Display) -> ApiError {
     ApiError(StatusCode::BAD_GATEWAY, "Could not reach the AI provider. Try again.".into())
 }
 
-/// POSTs a chat completion (any upstream status).
+/// OpenRouter reasoning settings, tried in order while the upstream answers 400/422: off (a rewrite
+/// needs no thinking, and a reasoning model such as `tencent/hy4-preview` otherwise thinks for
+/// minutes before its first word — long enough for a proxy like Cloudflare to drop the silent
+/// response with a 520/524), low for models that always reason (OpenAI o-series reject "off"),
+/// then no setting for providers that don't know the parameter.
+fn reasoning_variants() -> [Option<Value>; 3] { [Some(json!({"enabled": false})), Some(json!({"effort": "low"})), None] }
+
+/// POSTs a chat completion with the first reasoning setting the model accepts (any upstream status).
 async fn send(client: &reqwest::Client, s: &Resolved, body: &Value) -> Result<reqwest::Response, ApiError> {
+    let variants = reasoning_variants();
+    let last = variants.len() - 1;
+    for (i, reasoning) in variants.into_iter().enumerate() {
+        let mut body = body.clone();
+        if let (Some(r), Some(o)) = (reasoning, body.as_object_mut()) { o.insert("reasoning".into(), r); }
+        let resp = send_once(client, s, &body).await?;
+        if i == last || !matches!(resp.status().as_u16(), 400 | 422) { return Ok(resp); }
+    }
+    unreachable!("the last variant always returns")
+}
+
+/// POSTs one chat completion (any upstream status).
+async fn send_once(client: &reqwest::Client, s: &Resolved, body: &Value) -> Result<reqwest::Response, ApiError> {
     let request = client.post(format!("{}/chat/completions", s.base_url))
         .bearer_auth(&s.api_key)
         .header(header::CONTENT_TYPE, "application/json")

@@ -14,6 +14,7 @@ import NewTaskButton from '@/components/shell/NewTaskButton.vue'
 import type { ViewKind } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { activeProject, canEdit, cyclesEnabled, data, filters, navigate, newTask, openProject, route } from '@/stores/workspace'
+import { onlineIds } from '@/stores/realtime'
 
 defineProps<{ collapsed: boolean }>()
 const emit = defineEmits<{ expand: [] }>()
@@ -34,11 +35,12 @@ const pageMeta = computed(() => ({
   profile: { icon: UserRound, label: 'Profile' },
   notes: { icon: NotebookPen, label: 'Notes' },
 }[route.value.name as 'home']))
-// People actually working in this project, busiest first.
+// People actually working in this project: online first, then busiest first.
 const projectPeople = computed(() => {
   const counts = new Map<number, number>()
   for (const t of data.value.tasks) if (t.project_id === activeProject.value?.id && t.assignee_id) counts.set(t.assignee_id, (counts.get(t.assignee_id) ?? 0) + 1)
-  return data.value.members.filter(m => counts.has(m.id)).sort((a, b) => counts.get(b.id)! - counts.get(a.id)!)
+  const online = (id: number) => (onlineIds.value.has(id) ? 1 : 0)
+  return data.value.members.filter(m => counts.has(m.id)).sort((a, b) => online(b.id) - online(a.id) || counts.get(b.id)! - counts.get(a.id)!)
 })
 </script>
 
@@ -75,9 +77,11 @@ const projectPeople = computed(() => {
         <Search class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-faint" />
         <input v-model="filters.search" placeholder="Filter tasks…" class="h-7 w-40 rounded-md border bg-transparent pr-2 pl-7 text-xs outline-none transition-[width] placeholder:text-faint focus:w-56 focus:border-ring" />
       </label>
-      <div class="hidden items-center -space-x-1.5 xl:flex">
-        <MemberAvatar v-for="m in projectPeople.slice(0, 4)" :key="m.id" :member="m" :size="22" presence class="ring-2 ring-background" />
-      </div>
+      <button v-if="projectPeople.length" type="button" class="hidden items-center -space-x-1.5 rounded-full p-0.5 hover:bg-accent xl:flex"
+        title="People on this project (faded = offline) · Manage access" aria-label="Manage project access"
+        @click="navigate({ name: 'project-settings', projectId: activeProject.id, tab: 'access' })">
+        <MemberAvatar v-for="m in projectPeople.slice(0, 4)" :key="m.id" :member="m" :size="22" presence="dim" class="ring-2 ring-background" />
+      </button>
       <NewTaskButton v-if="canEdit" :project-id="activeProject.id" />
     </template>
 

@@ -15,6 +15,14 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-09-30 — Top bar people → Access, theme per user
+- [ux] Project top bar avatar stack: no green presence dots (they piled up in the overlap); offline people are greyed out (`MemberAvatar presence="dim"`: grayscale + darker, still opaque), online people come first. Clicking the stack opens Project settings → Access (`#/p/{id}/settings/{tab}` now selects a settings tab). — `TopBar.vue`, `MemberAvatar.vue`, `ProjectSettings.vue`, `stores/workspace.ts`, `lib/types.ts`
+- [ux] Removed "Appearance → Dark theme" from Workspace settings: the theme is a personal choice (Profile → Theme: Light / Dark / System) and now defaults to **System** instead of Dark. — `WorkspaceSettings.vue`, `lib/theme.ts`
+
+### 2026-09-30 — AI: reasoning off for rewrites, icon-only Improve
+- [bug] Improve with a reasoning model (`tencent/hy4-preview` via OpenRouter) failed in production with "AI request failed (520)": the model reasoned for ~2 minutes before its first content token, so the response body stayed silent and Cloudflare dropped it. Chat completions now send OpenRouter's `reasoning: {enabled: false}` (2 min → ~4 s); on 400/422 they retry with `{effort: "low"}` (models that always reason, e.g. OpenAI o-series, reject "off") and then without the parameter (providers that don't know it). Test: mock "strict/model" in `ai_settings_tests.rs`. — `ai.rs`
+- [ux] The selection bubble's Improve button is just the AI (sparkles) icon, and the streaming marker shows the icon + dots instead of "Improving". — `EditorBubbleMenu.vue`, `lib/editor/aiRewrite.ts`, `style.css`
+
 ### 2026-09-30 — Due reminders per day (tomorrow → today → overdue), none the day I set the date
 - [inbox] `due_soon` reminders now follow the day: `source` = `tomorrow` (due tomorrow), `today` (due today), `overdue` (past due, open; only for dates up to 7 days back so old backlogs don't flood the inbox). One per task + due date + stage; a new stage replaces the task's earlier reminder (at most one per task, unread again). No reminder on the day the assignee set the due date themselves (setter = latest "set due date to …" event, else the creator of a task created with the date) — the next day's stage still arrives, so setting "tomorrow" gives "Due today" tomorrow and "Overdue" the day after if still open. Labels come from `source` (older rows: from the date). Test: `due_reminders_skip_the_day_i_set_the_date_and_follow_the_stages`. — `inbox.rs`, `stores/inbox.ts`
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { confirmDialog } from '@/lib/confirm'
 import { onMounted, ref } from 'vue'
-import { Archive, Moon, Plus, RotateCcw, Sun, Trash2 } from '@lucide/vue'
+import { Archive, Plus, RotateCcw, Trash2 } from '@lucide/vue'
 import ProjectIcon from '@/components/ProjectIcon.vue'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Switch } from '@/components/ui/switch'
@@ -10,7 +10,7 @@ import type { ArchivedProject, Label } from '@/lib/types'
 import { PALETTE, timeAgo } from '@/lib/meta'
 import HexColorInput from '@/components/HexColorInput.vue'
 import WorkspaceAiSettings from '@/components/pages/WorkspaceAiSettings.vue'
-import { archivedProjects, cyclesEnabled, dark, data, deleteLabel, deleteProject, createLabel, isAdmin, loadArchivedProjects, renameGroup, restoreProject, setCyclesEnabled, updateLabel } from '@/stores/workspace'
+import { archivedProjects, cyclesEnabled, data, deleteLabel, deleteProject, createLabel, isAdmin, loadArchivedProjects, renameGroup, restoreProject, setCyclesEnabled, updateLabel } from '@/stores/workspace'
 
 const nameDraft = ref(data.value.group.name)
 function saveName() {
@@ -136,15 +136,6 @@ async function addLabel() {
 
       <!-- AI: OpenRouter key, model, improve prompt (admins) -->
       <WorkspaceAiSettings v-if="isAdmin" />
-
-      <!-- Appearance -->
-      <section>
-        <h2 class="mb-3 text-[13px] font-semibold">Appearance</h2>
-        <div class="flex h-12 items-center justify-between rounded-lg border px-3">
-          <span class="flex items-center gap-2 text-[13px]"><Sun v-if="!dark" class="size-4 text-muted-foreground" /><Moon v-else class="size-4 text-muted-foreground" /> Dark theme</span>
-          <Switch :model-value="dark" @update:model-value="dark = $event" />
-        </div>
-      </section>
     </div>
   </div>
 </template>
