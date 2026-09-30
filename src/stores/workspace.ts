@@ -4,7 +4,7 @@ import { ApiError, del, get, patch, post, put } from '@/lib/api'
 import { isClosed, statusOfCategory } from '@/lib/meta'
 import { connectRealtime, disconnectRealtime } from '@/stores/realtime'
 import type {
-  Field, FieldKind, FieldOption, Filters, GroupBy, Group, Label, Member, Project, ProjectMember, ProjectRole, Route,
+  ArchivedProject, Field, FieldKind, FieldOption, Filters, GroupBy, Group, Label, Member, Project, ProjectMember, ProjectRole, Route,
   Task, TaskCreate, TaskPatch, ViewKind, Workspace,
 } from '@/lib/types'
 
@@ -40,6 +40,7 @@ function parseHash(): Route {
   if (parts[0] === 'p' && parts[1]) {
     const projectId = Number(parts[1])
     if (parts[2] === 'settings') return { name: 'project-settings', projectId }
+    if (parts[2] === 'cycles') return { name: 'cycles', projectId, ...(Number(parts[3]) > 0 ? { cycleId: Number(parts[3]) } : {}) }
     const view = (['list', 'board', 'table', 'calendar', 'timeline'].includes(parts[2]) ? parts[2] : readPref('folio-view', 'list')) as ViewKind
     return { name: 'project', projectId, view }
   }
@@ -59,6 +60,7 @@ function routeHash(r: Route) {
   switch (r.name) {
     case 'project': return `#/p/${r.projectId}/${r.view}`
     case 'project-settings': return `#/p/${r.projectId}/settings`
+    case 'cycles': return `#/p/${r.projectId}/cycles${r.cycleId ? `/${r.cycleId}` : ''}`
     case 'home': return '#/'
     case 'notes': return r.trash ? '#/notes/trash' : r.noteId ? `#/notes/${r.noteId}` : '#/notes'
     default: return `#/${r.name}`
@@ -138,12 +140,12 @@ export const subtasksOf = (taskId: number) =>
   data.value.tasks.filter(t => t.parent_id === taskId).sort((a, b) => a.position - b.position || a.id - b.id)
 
 // ---------- filters & display (per session, shared by all views) ----------
-export const filters = reactive<Filters>({ search: '', statuses: [], states: [], priorities: [], assignees: [], labels: [], showCompleted: true, showSubtasks: false })
+export const filters = reactive<Filters>({ search: '', statuses: [], states: [], cycles: [], priorities: [], assignees: [], labels: [], showCompleted: true, showSubtasks: false })
 export const groupBy = ref<GroupBy>((readPref('folio-group', 'status') as GroupBy))
 watch(groupBy, v => writePref('folio-group', v))
-export const filtersActive = computed(() => !!(filters.search || filters.statuses.length || filters.states?.length || filters.priorities.length || filters.assignees.length || filters.labels.length || !filters.showCompleted))
+export const filtersActive = computed(() => !!(filters.search || filters.statuses.length || filters.states?.length || filters.cycles?.length || filters.priorities.length || filters.assignees.length || filters.labels.length || !filters.showCompleted))
 export function clearFilters() {
-  Object.assign(filters, { search: '', statuses: [], states: [], priorities: [], assignees: [], labels: [], showCompleted: true })
+  Object.assign(filters, { search: '', statuses: [], states: [], cycles: [], priorities: [], assignees: [], labels: [], showCompleted: true })
 }
 export function applyFilters(tasks: Task[]) {
   const q = filters.search.trim().toLowerCase()
@@ -152,6 +154,7 @@ export function applyFilters(tasks: Task[]) {
     (filters.showCompleted || !isClosed(t.status)) &&
     (!filters.statuses.length || filters.statuses.includes(t.status)) &&
     (!filters.states?.length || (t.state_id != null && filters.states.includes(t.state_id))) &&
+    (!filters.cycles?.length || filters.cycles.includes(t.cycle_id ?? null)) &&
     (!filters.priorities.length || filters.priorities.includes(t.priority)) &&
     (!filters.assignees.length || filters.assignees.includes(t.assignee_id)) &&
     (!filters.labels.length || t.label_ids.some(id => filters.labels.includes(id))) &&
@@ -385,7 +388,37 @@ export async function updateProject(id: number, input: ProjectInput) {
   try { const p = await put<Project>(`/projects/${id}`, input); await refresh(); return p } catch (e) { fail(e) }
 }
 export async function deleteProject(id: number) {
-  try { await del(`/projects/${id}`); navigate({ name: 'home' }); await refresh(); toast('Project deleted') } catch (e) { fail(e) }
+  try { await del(`/projects/${id}`); if (activeProjectId.value === id) navigate({ name: 'home' }); await Promise.all([refresh(), refreshArchivedIfLoaded()]); toast('Project deleted') } catch (e) { fail(e) }
+}
+
+// ---------- archived projects (server archive.rs; admins only) ----------
+/** Archived projects the signed-in admin may restore / delete (Workspace settings → Archived projects). */
+export const archivedProjects = ref<ArchivedProject[]>([])
+let archivedLoaded = false
+export async function loadArchivedProjects() {
+  try { archivedProjects.value = await get<ArchivedProject[]>('/projects/archived'); archivedLoaded = true } catch (e) { fail(e) }
+}
+/** Realtime hook: keeps the archived list current once it has been opened. */
+export function refreshArchivedIfLoaded() { return archivedLoaded ? loadArchivedProjects() : Promise.resolve() }
+/** Soft-archives a project (project admin): it disappears from the sidebar and snapshot, and can be restored. */
+export async function archiveProject(id: number) {
+  const name = projectById.value.get(id)?.name
+  try {
+    await post<ArchivedProject>(`/projects/${id}/archive`)
+    if (activeProjectId.value === id) navigate({ name: 'home' })
+    await Promise.all([refresh(), refreshArchivedIfLoaded()])
+    offerUndo(name ? `Archived "${name}"` : 'Project archived', () => restoreProject(id))
+    return true
+  } catch (e) { fail(e); return false }
+}
+export async function restoreProject(id: number) {
+  try {
+    await post<Project>(`/projects/${id}/restore`)
+    archivedProjects.value = archivedProjects.value.filter(p => p.id !== id)
+    await Promise.all([refresh(), refreshArchivedIfLoaded()])
+    toast.success('Project restored')
+    return true
+  } catch (e) { fail(e); return false }
 }
 
 // ---------- project access ----------

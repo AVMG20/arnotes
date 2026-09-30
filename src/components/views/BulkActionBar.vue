@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
-import { ArrowRightLeft, CalendarDays, CircleDot, Flag, Tag, Trash2, UserRound, X } from '@lucide/vue'
+import { ArrowRightLeft, CalendarDays, CircleDot, Flag, IterationCw, Tag, Trash2, Triangle, UserRound, X } from '@lucide/vue'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import StatusIcon from '@/components/props/StatusIcon.vue'
 import PriorityIcon from '@/components/props/PriorityIcon.vue'
@@ -9,8 +9,11 @@ import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import DatePicker from '@/components/props/DatePicker.vue'
 import { PRIORITIES, STATE_CATEGORIES } from '@/lib/meta'
 import { statesFor } from '@/stores/states'
+import { estimateScale, openCyclesFor } from '@/stores/cycles'
+import { estimateLabel, estimateValues } from '@/lib/cycles'
 import type { TaskPatch } from '@/lib/types'
 import { activeProjectId, canEdit, data, deleteTasks, editableProjects, memberHasAccess, taskById, updateTask } from '@/stores/workspace'
+import { requestMove } from '@/stores/transfer'
 import { clearSelection, selectedIds } from './selection'
 
 const count = computed(() => selectedIds.value.size)
@@ -18,8 +21,11 @@ const count = computed(() => selectedIds.value.size)
 const sharedProject = computed(() => { const ps = new Set([...selectedIds.value].map(id => taskById.value.get(id)?.project_id)); return ps.size === 1 ? [...ps][0] ?? null : null })
 const bulkStates = computed(() => statesFor(sharedProject.value))
 const ids = computed(() => [...selectedIds.value])
+// Cycle / estimate need one shared project (cycles and scales are per project).
+const bulkCycles = computed(() => openCyclesFor(sharedProject.value))
+const bulkScale = computed(() => estimateScale(sharedProject.value))
 const assignees = computed(() => data.value.members.filter(m => m.role !== 'Client' && memberHasAccess(m.id, activeProjectId.value)))
-const moveTargets = computed(() => editableProjects.value.filter(p => p.id !== activeProjectId.value))
+const canMove = computed(() => editableProjects.value.some(p => p.id !== activeProjectId.value))
 
 function summary(verb: string) {
   return `${verb} ${ids.value.length} task${ids.value.length === 1 ? '' : 's'}`
@@ -113,20 +119,33 @@ async function handleDelete() {
         </DropdownMenuContent>
       </DropdownMenu>
 
+      <DropdownMenu v-if="sharedProject != null && bulkCycles.length">
+        <DropdownMenuTrigger as-child>
+          <button type="button" class="chip chip-ghost shrink-0"><IterationCw class="size-3.5" /> Cycle</button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="center" class="w-48">
+          <DropdownMenuItem @select="applyBulk({ cycle_id: null }, 'Updated')"><IterationCw class="size-3.5 text-faint" /> No cycle</DropdownMenuItem>
+          <DropdownMenuItem v-for="c in bulkCycles" :key="c.id" @select="applyBulk({ cycle_id: c.id }, 'Updated')">
+            <IterationCw class="size-3.5 text-faint" /> {{ c.name }}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      <DropdownMenu v-if="sharedProject != null && bulkScale !== 'off'">
+        <DropdownMenuTrigger as-child>
+          <button type="button" class="chip chip-ghost shrink-0"><Triangle class="size-3.5" /> Estimate</button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="center" class="w-40">
+          <DropdownMenuItem @select="applyBulk({ estimate: null }, 'Updated')">No estimate</DropdownMenuItem>
+          <DropdownMenuItem v-for="n in estimateValues(bulkScale)" :key="n" @select="applyBulk({ estimate: n }, 'Updated')">{{ estimateLabel(n, bulkScale) }}</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
       <DatePicker :model-value="null" @update:model-value="v => applyBulk({ due_date: v }, 'Updated')">
         <button type="button" class="chip chip-ghost shrink-0"><CalendarDays class="size-3.5" /> Due date</button>
       </DatePicker>
 
-      <DropdownMenu v-if="moveTargets.length">
-        <DropdownMenuTrigger as-child>
-          <button type="button" class="chip chip-ghost shrink-0"><ArrowRightLeft class="size-3.5" /> Move to</button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="center" class="w-48">
-          <DropdownMenuItem v-for="p in moveTargets" :key="p.id" @select="applyBulk({ project_id: p.id }, 'Moved')">
-            {{ p.name }}
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <button v-if="canMove" type="button" class="chip chip-ghost shrink-0" @click="requestMove(ids)"><ArrowRightLeft class="size-3.5" /> Move to project…</button>
 
       <div class="mx-0.5 h-5 w-px shrink-0 bg-border" />
       <button type="button" class="chip chip-ghost shrink-0" :class="confirmDelete ? 'border-destructive/50 text-destructive' : ''" @click="handleDelete">

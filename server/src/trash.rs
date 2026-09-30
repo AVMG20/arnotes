@@ -9,7 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::time::Duration;
 
-use crate::{access::{self, ProjectRole}, active_group, bad_request, lock, not_found, tasks, ApiError, ApiResult, AppState, Db};
+use crate::{access::{self, ProjectRole}, active_group, bad_request, not_found, tasks, ApiError, ApiResult, AppState, Db};
 
 pub fn init_schema(db: &Connection) -> rusqlite::Result<()> {
     if !crate::db::has_column(db, "tasks", "deleted_at")? {
@@ -49,19 +49,21 @@ fn emit_trash(state: &AppState, group_id: i64, project_id: i64, actor_id: i64) {
 /// `DELETE /tasks/{id}` (project editor+): moves the task and its live sub-tasks to the trash.
 pub async fn soft_delete(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
     let (actor, group_id, role) = active_group(&state, &headers)?;
-    let db = lock(&state.db)?;
-    let (task, _) = access::require_task(&db, actor.id, group_id, &role, id, ProjectRole::Editor)?;
-    let now: String = db.query_row("SELECT datetime('now')", [], |r| r.get(0))?;
-    let ids: Vec<i64> = db.prepare(
-        "WITH RECURSIVE sub(id) AS (SELECT ?1 UNION SELECT t.id FROM tasks t JOIN sub ON t.parent_id=sub.id WHERE t.deleted_at IS NULL)
-         SELECT id FROM sub")?.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-    for tid in &ids {
-        db.execute("UPDATE tasks SET deleted_at=?,deleted_by=? WHERE id=? AND deleted_at IS NULL", params![now, actor.id, tid])?;
-    }
+    let (project_id, ids) = state.write_tx(move |db| {
+        let (task, _) = access::require_task(db, actor.id, group_id, &role, id, ProjectRole::Editor)?;
+        let now: String = db.query_row("SELECT datetime('now')", [], |r| r.get(0))?;
+        let ids: Vec<i64> = db.prepare(
+            "WITH RECURSIVE sub(id) AS (SELECT ?1 UNION SELECT t.id FROM tasks t JOIN sub ON t.parent_id=sub.id WHERE t.deleted_at IS NULL)
+             SELECT id FROM sub")?.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        for tid in &ids {
+            db.execute("UPDATE tasks SET deleted_at=?,deleted_by=? WHERE id=? AND deleted_at IS NULL", params![now, actor.id, tid])?;
+        }
+        Ok((task.project_id, ids))
+    }).await?;
     for tid in ids.iter().rev() {
-        state.emit(serde_json::json!({"type":"task_deleted","group_id":group_id,"task_id":tid,"project_id":task.project_id,"actor_id":actor.id}));
+        state.emit(serde_json::json!({"type":"task_deleted","group_id":group_id,"task_id":tid,"project_id":project_id,"actor_id":actor.id}));
     }
-    emit_trash(&state, group_id, task.project_id, actor.id);
+    emit_trash(&state, group_id, project_id, actor.id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -69,37 +71,39 @@ pub async fn soft_delete(State(state): State<AppState>, headers: HeaderMap, Path
 /// were deleted together with it. A sub-task whose parent is still in the trash is detached.
 pub async fn restore(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> ApiResult<tasks::Task> {
     let (actor, group_id, role) = active_group(&state, &headers)?;
-    let db = lock(&state.db)?;
-    let (task, stamp) = trashed_task(&db, actor.id, group_id, &role, id, ProjectRole::Editor)?;
-    let ids: Vec<i64> = db.prepare(
-        "WITH RECURSIVE sub(id) AS (SELECT ?1 UNION SELECT t.id FROM tasks t JOIN sub ON t.parent_id=sub.id WHERE t.deleted_at=?2)
-         SELECT id FROM sub")?.query_map(params![id, stamp], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-    for tid in &ids { db.execute("UPDATE tasks SET deleted_at=NULL,deleted_by=NULL,updated_at=datetime('now') WHERE id=?", [tid])?; }
-    if let Some(pid) = task.parent_id {
-        if is_deleted(&db, pid)? { db.execute("UPDATE tasks SET parent_id=NULL WHERE id=?", [id])?; }
-    }
-    db.execute("INSERT INTO task_updates(task_id,member_id,kind,content) VALUES(?,?,'event','restored the task')", params![id, actor.id])?;
-    // Parents first so clients can attach sub-tasks.
-    for tid in &ids {
-        let t = tasks::get_task(&db, *tid)?;
+    let (project_id, restored, result) = state.write_tx(move |db| {
+        let (task, stamp) = trashed_task(db, actor.id, group_id, &role, id, ProjectRole::Editor)?;
+        let ids: Vec<i64> = db.prepare(
+            "WITH RECURSIVE sub(id) AS (SELECT ?1 UNION SELECT t.id FROM tasks t JOIN sub ON t.parent_id=sub.id WHERE t.deleted_at=?2)
+             SELECT id FROM sub")?.query_map(params![id, stamp], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        for tid in &ids { db.execute("UPDATE tasks SET deleted_at=NULL,deleted_by=NULL,updated_at=datetime('now') WHERE id=?", [tid])?; }
+        if let Some(pid) = task.parent_id {
+            if is_deleted(db, pid)? { db.execute("UPDATE tasks SET parent_id=NULL WHERE id=?", [id])?; }
+        }
+        db.execute("INSERT INTO task_updates(task_id,member_id,kind,content) VALUES(?,?,'event','restored the task')", params![id, actor.id])?;
+        // Parents first so clients can attach sub-tasks.
+        let mut restored = Vec::with_capacity(ids.len());
+        for tid in &ids { restored.push(tasks::get_task(db, *tid)?); }
+        Ok((task.project_id, restored, tasks::get_task(db, id)?))
+    }).await?;
+    for t in restored {
         state.emit(serde_json::json!({"type":"task_changed","group_id":group_id,"task_id":t.id,"project_id":t.project_id,"task":t,"actor_id":actor.id}));
     }
-    emit_trash(&state, group_id, task.project_id, actor.id);
-    Ok(Json(tasks::get_task(&db, id)?))
+    emit_trash(&state, group_id, project_id, actor.id);
+    Ok(Json(result))
 }
 
 /// `DELETE /tasks/{id}/permanent` (project admin): deletes a trashed task for good (sub-tasks,
 /// comments, attachments cascade; files are swept by attachments.rs).
 pub async fn purge(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
     let (actor, group_id, role) = active_group(&state, &headers)?;
-    let project_id = {
-        let db = lock(&state.db)?;
-        let task = tasks::get_task(&db, id)?;
-        access::require_project(&db, actor.id, group_id, &role, task.project_id, ProjectRole::Admin)?;
-        if deleted_at(&db, id)?.is_none() { return Err(bad_request("Move the task to the trash first")); }
+    let project_id = state.write_tx(move |db| {
+        let task = tasks::get_task(db, id)?;
+        access::require_project(db, actor.id, group_id, &role, task.project_id, ProjectRole::Admin)?;
+        if deleted_at(db, id)?.is_none() { return Err(bad_request("Move the task to the trash first")); }
         db.execute("DELETE FROM tasks WHERE id=?", [id])?;
-        task.project_id
-    };
+        Ok(task.project_id)
+    }).await?;
     sweep_files(state.db.clone());
     emit_trash(&state, group_id, project_id, actor.id);
     Ok(StatusCode::NO_CONTENT)
@@ -112,23 +116,24 @@ pub struct TrashItem { pub task: tasks::Task, pub deleted_at: String, pub delete
 /// (tasks whose parent was not deleted in the same batch), newest first. Max 500.
 pub async fn list(State(state): State<AppState>, headers: HeaderMap, Path(project_id): Path<i64>) -> ApiResult<Vec<TrashItem>> {
     let (actor, group_id, role) = active_group(&state, &headers)?;
-    let db = lock(&state.db)?;
-    access::require_project(&db, actor.id, group_id, &role, project_id, ProjectRole::Editor)?;
-    let rows: Vec<(i64, String, Option<i64>)> = db.prepare(
-        "SELECT t.id,t.deleted_at,t.deleted_by FROM tasks t LEFT JOIN tasks p ON p.id=t.parent_id
-         WHERE t.project_id=? AND t.deleted_at IS NOT NULL AND (p.id IS NULL OR p.deleted_at IS NULL OR p.deleted_at<>t.deleted_at)
-         ORDER BY t.deleted_at DESC, t.id DESC LIMIT 500")?
-        .query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
-    let mut out = Vec::with_capacity(rows.len());
-    for (id, deleted_at, deleted_by) in rows {
-        let subtasks: i64 = db.query_row("SELECT COUNT(*) FROM tasks WHERE parent_id=? AND deleted_at=?", params![id, deleted_at], |r| r.get(0))?;
-        out.push(TrashItem { task: tasks::get_task(&db, id)?, deleted_at, deleted_by, subtasks });
-    }
-    Ok(Json(out))
+    state.read(move |db| {
+        access::require_project(db, actor.id, group_id, &role, project_id, ProjectRole::Editor)?;
+        let rows: Vec<(i64, String, Option<i64>)> = db.prepare(
+            "SELECT t.id,t.deleted_at,t.deleted_by FROM tasks t LEFT JOIN tasks p ON p.id=t.parent_id
+             WHERE t.project_id=? AND t.deleted_at IS NOT NULL AND (p.id IS NULL OR p.deleted_at IS NULL OR p.deleted_at<>t.deleted_at)
+             ORDER BY t.deleted_at DESC, t.id DESC LIMIT 500")?
+            .query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (id, deleted_at, deleted_by) in rows {
+            let subtasks: i64 = db.query_row("SELECT COUNT(*) FROM tasks WHERE parent_id=? AND deleted_at=?", params![id, deleted_at], |r| r.get(0))?;
+            out.push(TrashItem { task: tasks::get_task(db, id)?, deleted_at, deleted_by, subtasks });
+        }
+        Ok(Json(out))
+    }).await
 }
 
 fn sweep_files(db: Db) {
-    tokio::task::spawn_blocking(move || { if let Ok(conn) = lock(&db) { crate::attachments::drain_trash(&conn); } });
+    tokio::task::spawn_blocking(move || crate::attachments::drain_trash(&db.writer()));
 }
 
 /// Hourly: permanently deletes tasks (and notes) that have been in the trash longer than the retention.
@@ -139,7 +144,7 @@ pub fn spawn_purge(db: Db) {
             tick.tick().await;
             let db2 = db.clone();
             let _ = tokio::task::spawn_blocking(move || {
-                let Ok(conn) = lock(&db2) else { return };
+                let conn = db2.writer();
                 let cutoff = format!("-{} days", retention_days());
                 match conn.execute("DELETE FROM tasks WHERE deleted_at IS NOT NULL AND deleted_at < datetime('now', ?)", [cutoff]) {
                     Ok(n) if n > 0 => { tracing::info!(tasks = n, "trash purged"); crate::attachments::drain_trash(&conn); }

@@ -7,7 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use std::time::Duration;
 
-use crate::{bad_request, lock, security, session_member, ApiError, ApiResult, AppState, Member};
+use crate::{bad_request, security, session_member, ApiError, ApiResult, AppState, Member};
 
 pub const STATUSES: [&str; 3] = ["active", "away", "busy"];
 const MAX_STATUS_TEXT: usize = 80;
@@ -31,14 +31,17 @@ pub fn spawn_status_expiry(state: AppState) {
         let mut tick = tokio::time::interval(Duration::from_secs(60));
         loop {
             tick.tick().await;
-            let Ok(db) = lock(&state.db) else { continue };
-            let expired: Vec<i64> = db.prepare("SELECT id FROM members WHERE status_until IS NOT NULL AND status_until<=datetime('now')")
-                .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).unwrap_or_default();
-            for id in expired {
-                if db.execute("UPDATE members SET status='active',status_text='',status_until=NULL WHERE id=?", [id]).is_ok() {
-                    emit_member_changed(&state, &db, id);
+            let st = state.clone();
+            let _ = state.write(move |db| {
+                let expired: Vec<i64> = db.prepare("SELECT id FROM members WHERE status_until IS NOT NULL AND status_until<=datetime('now')")
+                    .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).unwrap_or_default();
+                for id in expired {
+                    if db.execute("UPDATE members SET status='active',status_text='',status_until=NULL WHERE id=?", [id]).is_ok() {
+                        emit_member_changed(&st, db, id);
+                    }
                 }
-            }
+                Ok(())
+            }).await;
         }
     });
 }
@@ -80,36 +83,37 @@ fn double_option<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option
 /// Setting `status:'active'` without text clears text and expiry.
 pub async fn update_me(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<ProfileInput>) -> ApiResult<Member> {
     let member = session_member(&state, &headers)?;
-    {
-        let db = lock(&state.db)?;
-        if let Some(name) = &input.name {
-            let name = security::clean_line(name, "Name", 1, 100)?;
-            db.execute("UPDATE members SET name=? WHERE id=?", params![name, member.id])?;
-        }
-        if let Some(color) = &input.color {
-            db.execute("UPDATE members SET color=? WHERE id=?", params![security::clean_color(color)?, member.id])?;
-        }
-        if let Some(status) = &input.status {
-            if !STATUSES.contains(&status.as_str()) { return Err(bad_request("Status must be active, away or busy")); }
-            db.execute("UPDATE members SET status=? WHERE id=?", params![status, member.id])?;
-        }
-        if let Some(text) = &input.status_text {
-            let text = security::clean_line(text, "Status text", 0, MAX_STATUS_TEXT)?;
-            db.execute("UPDATE members SET status_text=? WHERE id=?", params![text, member.id])?;
-        }
-        if let Some(until) = &input.status_until {
-            let normalized: Option<String> = match until {
-                None => None,
-                Some(s) if s.len() <= 40 => {
-                    let v: Option<String> = db.query_row("SELECT datetime(?)", [s], |r| r.get(0))?;
-                    Some(v.ok_or_else(|| bad_request("Invalid status_until"))?)
-                }
-                Some(_) => return Err(bad_request("Invalid status_until")),
-            };
-            db.execute("UPDATE members SET status_until=? WHERE id=?", params![normalized, member.id])?;
-        }
-        emit_member_changed(&state, &db, member.id);
-    }
+    let st = state.clone();
+    state.write_tx(move |db| {
+            if let Some(name) = &input.name {
+                let name = security::clean_line(name, "Name", 1, 100)?;
+                db.execute("UPDATE members SET name=? WHERE id=?", params![name, member.id])?;
+            }
+            if let Some(color) = &input.color {
+                db.execute("UPDATE members SET color=? WHERE id=?", params![security::clean_color(color)?, member.id])?;
+            }
+            if let Some(status) = &input.status {
+                if !STATUSES.contains(&status.as_str()) { return Err(bad_request("Status must be active, away or busy")); }
+                db.execute("UPDATE members SET status=? WHERE id=?", params![status, member.id])?;
+            }
+            if let Some(text) = &input.status_text {
+                let text = security::clean_line(text, "Status text", 0, MAX_STATUS_TEXT)?;
+                db.execute("UPDATE members SET status_text=? WHERE id=?", params![text, member.id])?;
+            }
+            if let Some(until) = &input.status_until {
+                let normalized: Option<String> = match until {
+                    None => None,
+                    Some(s) if s.len() <= 40 => {
+                        let v: Option<String> = db.query_row("SELECT datetime(?)", [s], |r| r.get(0))?;
+                        Some(v.ok_or_else(|| bad_request("Invalid status_until"))?)
+                    }
+                    Some(_) => return Err(bad_request("Invalid status_until")),
+                };
+                db.execute("UPDATE members SET status_until=? WHERE id=?", params![normalized, member.id])?;
+            }
+            emit_member_changed(&st, db, member.id);
+        Ok(())
+    }).await?;
     Ok(Json(me_with_role(&state, &headers)?))
 }
 
@@ -120,17 +124,26 @@ pub struct PasswordInput { current: String, new: String }
 /// the member out of every *other* session.
 pub async fn change_password(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<PasswordInput>) -> Result<StatusCode, ApiError> {
     let member = session_member(&state, &headers)?;
+    security::check_password_change_rate(&state.db, member.id)?;
     security::check_password(&input.new)?;
     if input.current.len() > security::MAX_PASSWORD { return Err(bad_request("Current password is incorrect")); }
-    let db = lock(&state.db)?;
-    let hash: String = db.query_row("SELECT password_hash FROM members WHERE id=?", [member.id], |r| r.get(0)).optional()?.ok_or_else(crate::not_found)?;
-    let parsed = PasswordHash::new(&hash).map_err(|_| bad_request("Current password is incorrect"))?;
-    if Argon2::default().verify_password(input.current.as_bytes(), &parsed).is_err() {
-        return Err(bad_request("Current password is incorrect"));
-    }
-    let new_hash = crate::password_hash(&input.new)?;
-    db.execute("UPDATE members SET password_hash=? WHERE id=?", params![new_hash, member.id])?;
-    // Sign out everywhere else; the current session stays valid.
-    security::revoke_member_sessions(&db, member.id, security::cookie_token(&headers))?;
+    let member_id = member.id;
+    let hash: String = state.read(move |db| Ok(db.query_row("SELECT password_hash FROM members WHERE id=?", [member_id], |r| r.get(0)).optional()?.ok_or_else(crate::not_found)?)).await?;
+    // Argon2 (verify + hash) runs on a blocking thread without holding the DB writer.
+    let (current, new) = (input.current, input.new);
+    let new_hash = tokio::task::spawn_blocking(move || {
+        let parsed = PasswordHash::new(&hash).map_err(|_| bad_request("Current password is incorrect"))?;
+        if Argon2::default().verify_password(current.as_bytes(), &parsed).is_err() {
+            return Err(bad_request("Current password is incorrect"));
+        }
+        crate::password_hash(&new)
+    }).await.map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Password hashing failed".into()))??;
+    let token = security::cookie_token(&headers).map(str::to_string);
+    state.write_tx(move |db| {
+        db.execute("UPDATE members SET password_hash=? WHERE id=?", params![new_hash, member_id])?;
+        // Sign out everywhere else; the current session stays valid.
+        security::revoke_member_sessions(db, member_id, token.as_deref())?;
+        Ok(())
+    }).await?;
     Ok(StatusCode::NO_CONTENT)
 }

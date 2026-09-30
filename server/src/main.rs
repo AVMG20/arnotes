@@ -20,9 +20,11 @@ use tower_http::{catch_panic::CatchPanicLayer, services::{ServeDir, ServeFile}};
 
 mod access;
 mod ai;
+mod archive;
 mod attachments;
 mod backup;
 mod comments;
+mod cycles;
 mod db;
 mod inbox;
 mod notes;
@@ -33,6 +35,8 @@ mod realtime;
 mod security;
 mod states;
 mod tasks;
+mod templates;
+mod transfer;
 mod trash;
 mod views;
 mod watchers;
@@ -121,11 +125,6 @@ fn bad_request(message: &str) -> ApiError { ApiError(StatusCode::BAD_REQUEST, me
 fn not_found() -> ApiError { ApiError(StatusCode::NOT_FOUND, "Not found".into()) }
 fn unauthorized() -> ApiError { ApiError(StatusCode::UNAUTHORIZED, "Sign in required".into()) }
 fn forbidden() -> ApiError { ApiError(StatusCode::FORBIDDEN, "Employees only".into()) }
-/// Legacy synchronous access to the writer connection (blocks the calling thread while another
-/// write runs). Prefer `state.read(..)` / `state.write(..)` in new code.
-fn lock(db: &Db) -> Result<std::sync::MutexGuard<'_, Connection>, ApiError> {
-    Ok(db.writer())
-}
 
 #[derive(Debug, Serialize)]
 struct Project {
@@ -162,7 +161,7 @@ struct FieldOption { id: String, label: String, color: String }
 struct Field { id: i64, project_id: i64, name: String, kind: String, options: Vec<FieldOption>, position: i64 }
 
 #[derive(Serialize)]
-struct Workspace { group: Group, projects: Vec<Project>, members: Vec<Member>, tasks: Vec<Task>, labels: Vec<Label>, fields: Vec<Field>, project_members: Vec<access::ProjectMember>, saved_views: Vec<views::SavedView>, states: Vec<states::ProjectState>, relations: Vec<states::Relation> }
+struct Workspace { group: Group, projects: Vec<Project>, members: Vec<Member>, tasks: Vec<Task>, labels: Vec<Label>, fields: Vec<Field>, project_members: Vec<access::ProjectMember>, saved_views: Vec<views::SavedView>, states: Vec<states::ProjectState>, relations: Vec<states::Relation>, cycles: Vec<cycles::Cycle>, estimate_scales: std::collections::HashMap<i64, String> }
 
 #[derive(Deserialize)]
 struct ProjectInput {
@@ -294,7 +293,8 @@ async fn me(State(state): State<AppState>, headers: HeaderMap) -> Json<AuthOutpu
 }
 async fn logout(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     if let Some(token) = cookie_token(&headers) {
-        if let Ok(db) = lock(&state.db) { let _ = security::delete_session(&db, token); }
+        let (db, token) = (state.db.clone(), token.to_string());
+        let _ = tokio::task::spawn_blocking(move || { let _ = security::delete_session(&db.writer(), &token); }).await;
     }
     ([(header::SET_COOKIE, security::clear_session_cookie(&headers))], StatusCode::NO_CONTENT)
 }
@@ -499,7 +499,8 @@ async fn workspace(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
         let saved_views = views::visible(&db, member.id, &visible)?;
         let states = states::list_for_group(&db, group_id, &visible)?;
         let relations = states::relations_for_group(&db, group_id, &visible)?;
-        Ok(Workspace { group: Group { id: group_id, name: group_name, role }, projects, members, tasks, labels, fields, project_members, saved_views, states, relations })
+        let (cycles, estimate_scales) = (cycles::list_for_group(&db, group_id, &visible)?, cycles::scales_for_group(&db, group_id, &visible)?);
+        Ok(Workspace { group: Group { id: group_id, name: group_name, role }, projects, members, tasks, labels, fields, project_members, saved_views, states, relations, cycles, estimate_scales })
     }).await.map(Json)
 }
 
@@ -565,7 +566,7 @@ async fn update_project(State(state): State<AppState>, headers: HeaderMap, Path(
 async fn delete_project(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
     let (actor, group_id, actor_role) = active_group(&state, &headers)?;
     state.clone().write(move |db| {
-        access::require_project(&db, actor.id, group_id, &actor_role, id, access::ProjectRole::Admin)?;
+        access::require_project_any(&db, actor.id, group_id, &actor_role, id, access::ProjectRole::Admin)?; // archived projects too
         if db.execute("DELETE FROM projects WHERE id=?", [id])? == 0 { return Err(not_found()); }
         state.emit(serde_json::json!({"type":"project_deleted","group_id":group_id,"project_id":id,"actor_id":actor.id}));
         Ok(StatusCode::NO_CONTENT)
@@ -662,7 +663,10 @@ fn open_state_with(db_path: &str, demo: bool) -> Result<AppState, Box<dyn std::e
     watchers::init_schema(&conn)?;
     trash::init_schema(&conn)?;
     views::init_schema(&conn)?;
+    archive::init_schema(&conn)?; // projects.archived_at (before anything reads projects)
     notes::init_schema(&conn)?; // before the attachment sweep: it knows note attachment files too
+    cycles::init_schema(&conn)?; // cycles + estimates (tasks.cycle_id/estimate, projects.estimate_scale)
+    templates::init_schema(&conn)?; // task templates (transfer.rs)
     attachments::startup_sweep(&conn);
     tracing::info!(dir = %upload_dir.display(), "attachments directory");
     let _ = dummy_password_hash();
@@ -725,6 +729,9 @@ fn build_app(state: AppState) -> Router {
         .route("/workspace", get(workspace))
         .route("/projects", post(create_project))
         .route("/projects/{id}", axum::routing::put(update_project).delete(delete_project))
+        .route("/projects/archived", get(archive::list))
+        .route("/projects/{id}/archive", post(archive::archive))
+        .route("/projects/{id}/restore", post(archive::restore))
         .route("/projects/{id}/members", post(access::add_project_member))
         .route("/projects/{id}/members/{member_id}", axum::routing::put(access::update_project_member).delete(access::remove_project_member))
         .route("/projects/{id}/fields", post(tasks::create_field))
@@ -733,6 +740,10 @@ fn build_app(state: AppState) -> Router {
         .route("/states/{id}", axum::routing::put(states::update_state).delete(states::delete_state))
         .route("/tasks/{id}/relations", post(states::create_relation))
         .route("/relations/{id}", axum::routing::delete(states::delete_relation))
+        .route("/projects/{id}/cycles", post(cycles::create))
+        .route("/projects/{id}/estimates", axum::routing::put(cycles::set_scale))
+        .route("/cycles/{id}", axum::routing::put(cycles::update).delete(cycles::delete))
+        .route("/cycles/{id}/complete", post(cycles::complete))
         .route("/labels", post(tasks::create_label))
         .route("/labels/{id}", axum::routing::put(tasks::update_label).delete(tasks::delete_label))
         .route("/members", post(create_member))
@@ -779,9 +790,11 @@ fn build_app(state: AppState) -> Router {
         .route("/health", get(|| async { "ok" }))
         .route("/ready", get(ops::ready))
         .route("/admin/backup", post(backup::trigger))
-        .with_state(state)
+        .merge(transfer::routes()) // duplicate, templates, export/import
+        .with_state(state.clone())
         // 1 MB JSON bodies; routes that need more (uploads) set their own DefaultBodyLimit.
         .layer(DefaultBodyLimit::max(1024 * 1024))
+        .layer(axum::middleware::from_fn_with_state(state, security::write_rate_limit)) // per-member write limit (after api_guard)
         .layer(axum::middleware::from_fn(security::api_guard));
     let static_dir = env::var("STATIC_DIR").unwrap_or_else(|_| "../dist".into());
     let app = Router::new()

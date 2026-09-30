@@ -1,5 +1,5 @@
 import { categoryOfStatus, PRIORITIES, STATUSES, statusOfCategory } from '@/lib/meta'
-import type { GroupBy, Label, Member, Priority, ProjectState, Status, Task, TaskCreate, TaskPatch } from '@/lib/types'
+import type { Cycle, GroupBy, Label, Member, Priority, ProjectState, Status, Task, TaskCreate, TaskPatch } from '@/lib/types'
 
 /** One column/section produced by `groupTasks` — shared by ListView and BoardView. */
 export interface TaskGroup {
@@ -15,9 +15,11 @@ export interface TaskGroup {
   priorityId?: Priority
   memberId?: number | null
   labelId?: number
+  /** Cycle of a cycle group; null = "No cycle". */
+  cycleId?: number | null
 }
 
-export function groupTasks(tasks: Task[], groupBy: GroupBy, ctx: { members: Member[]; labels: Label[]; states?: ProjectState[] }): TaskGroup[] {
+export function groupTasks(tasks: Task[], groupBy: GroupBy, ctx: { members: Member[]; labels: Label[]; states?: ProjectState[]; cycles?: Cycle[] }): TaskGroup[] {
   if (groupBy === 'status' && ctx.states?.length) {
     // Columns = the project's workflow states in order. Tasks with an unknown state fall into the
     // first state of their status' category.
@@ -64,6 +66,17 @@ export function groupTasks(tasks: Task[], groupBy: GroupBy, ctx: { members: Memb
     groups.push({ id: 'none', kind: 'label', label: 'No label', color: '#71717a', tasks: tasks.filter(t => t.label_ids.length === 0), addDefaults: {} })
     return groups
   }
+  if (groupBy === 'cycle') {
+    // Open cycles by start date; completed ones only while they still hold tasks of the view.
+    const cycles = [...(ctx.cycles ?? [])].sort((a, b) => a.start_date.localeCompare(b.start_date) || a.id - b.id)
+    const known = new Set(cycles.map(c => c.id))
+    const groups: TaskGroup[] = cycles.map(c => ({
+      id: `cycle-${c.id}`, kind: 'cycle' as const, label: c.name, color: '#71717a', cycleId: c.id,
+      tasks: tasks.filter(t => t.cycle_id === c.id), addDefaults: c.completed_at ? {} : { cycle_id: c.id },
+    })).filter((g, i) => !cycles[i].completed_at || g.tasks.length)
+    groups.push({ id: 'cycle-none', kind: 'cycle', label: 'No cycle', color: '#71717a', cycleId: null, tasks: tasks.filter(t => t.cycle_id == null || !known.has(t.cycle_id)), addDefaults: {} })
+    return groups
+  }
   return [{ id: 'all', kind: 'none', label: 'All tasks', color: '#71717a', tasks, addDefaults: {} }]
 }
 
@@ -78,6 +91,7 @@ export function groupPatch(group: TaskGroup, task: Task): TaskPatch {
     case 'label':
       if (group.labelId == null) return task.label_ids.length ? { label_ids: [] } : {}
       return task.label_ids.includes(group.labelId) ? {} : { label_ids: [...task.label_ids, group.labelId] }
+    case 'cycle': return (task.cycle_id ?? null) === (group.cycleId ?? null) ? {} : { cycle_id: group.cycleId ?? null }
     default: return {}
   }
 }

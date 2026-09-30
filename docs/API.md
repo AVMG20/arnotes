@@ -13,6 +13,13 @@ resource is scoped to the session's **active group** (workspace). Errors: `{ "er
   rejected with `403 {"error":"Cross-origin request blocked"}`. Clients without Origin (curl) pass.
 - JSON bodies are capped at 1 MB (`413`); attachments have their own limit.
 - Rate limits answer `429 {"error":"Too many attempts. Try again in N seconds."}`.
+- **Write limit:** every non-GET `/api` request of a signed-in member (uploads included) draws from one
+  bucket per member: 180 burst, refilled at 3/s (180/min sustained; note autosave sends at most ~1.7 PATCH/s per open note). Beyond it: `429
+  {"error":"Too many requests. Try again in N seconds."}` with a `Retry-After: N` header. Reads,
+  websocket upgrades and unauthenticated requests (login/register/invites have their own limits) are
+  not counted. `PUT /me/password` additionally allows 5 attempts burst, then 1 per minute per member
+  (`429 "Too many password attempts. Try again in N seconds."`). Buckets live in memory
+  (`security::write_rate_limit`).
 - Validation (`400`): names 1–100 chars, task title ≤ 500, description ≤ 200k chars, comments/notes
   ≤ 64 KB, label names ≤ 50, colors must be `#rrggbb`, project icons are slugs `[a-z0-9-]{1,40}`,
   dates must be real `YYYY-MM-DD`, positions finite, ≤ 100 options per select field,
@@ -96,7 +103,12 @@ interface Task {
   created_at: string; updated_at: string; completed_at: string | null
   attachments: number         // attachment count
   state_id: number | null     // workflow state (see "Workflow states"); `status` = legacy status of its category
+  estimate: number | null     // on the project's estimate scale (see "Cycles & estimates")
+  cycle_id: number | null     // cycle of the same project
 }
+type EstimateScale = 'off' | 'points' | 'linear'   // points: 1,2,3,5,8,13 · linear: 0–10 (integers)
+interface Cycle { id: number; project_id: number; name: string; start_date: string; end_date: string   // YYYY-MM-DD, inclusive
+  created_by: number | null; created_at: string; completed_at: string | null }                      // set by "complete"
 type StateCategory = 'backlog' | 'unstarted' | 'started' | 'review' | 'completed' | 'cancelled'
 interface ProjectState { id: number; project_id: number; name: string; color: string; category: StateCategory; position: number }
 interface TaskRelation { id: number; task_id: number; related_id: number; kind: 'blocks' | 'relates_to' | 'duplicate_of'; created_by: number | null; created_at: string }
@@ -135,7 +147,8 @@ interface ProjectMember { project_id: number; member_id: number; role: ProjectRo
 
 ## Workspace snapshot
 
-`GET /workspace` → `{ group: Group, projects: Project[], members: Member[], tasks: Task[], labels: Label[], fields: Field[], project_members: ProjectMember[], saved_views: SavedView[], states: ProjectState[], relations: TaskRelation[] }`
+`GET /workspace` → `{ group: Group, projects: Project[], members: Member[], tasks: Task[], labels: Label[], fields: Field[], project_members: ProjectMember[], saved_views: SavedView[], states: ProjectState[], relations: TaskRelation[], cycles: Cycle[], estimate_scales: Record<projectId, EstimateScale> }`
+(`cycles` = cycles of accessible projects by project, start date; `estimate_scales` = each accessible project's scale.)
 (`states` = workflow states of accessible projects, ordered by project, position; `relations` = task relations whose two tasks are both visible.)
 (`saved_views` = my own views + shared ones, in accessible projects; see "Saved views".)
 Returns 409 `{error:"No workspace"}` when the user has no active group (frontend shows onboarding).
@@ -146,7 +159,22 @@ workspace Admins without a row still have access.
 ## Projects
 - `POST /projects {name, description, color, icon, identifier?, lead_id?}` (Admin/Member) → Project (identifier auto-derived from name if omitted; caller becomes project admin)
 - `PUT /projects/{id} {name, description, color, icon, identifier?, lead_id?}` (project admin) → Project
-- `DELETE /projects/{id}` (project admin) → 204
+- `DELETE /projects/{id}` (project admin) → 204. Also works on archived projects ("delete permanently").
+
+### Archive (`server/src/archive.rs`) — project admin (workspace Admins are admin everywhere)
+`projects.archived_at/archived_by` soft-archive a project with all its data. An archived project is
+invisible like a deleted one: not in `GET /workspace` (projects, tasks, fields, states, views,
+members, relations), not in the inbox, no due-soon notifications, no realtime events, and every
+project/task endpoint answers `404` (`access::project_role`). Its identifier stays reserved.
+Its `project` notes are hidden the same way (list, tags, search, trash; `GET/PATCH/…` → `404`), for
+their author too, until the project is restored.
+- `POST /projects/{id}/archive` → ArchivedProject. `403` below project admin, `404` for outsiders or when already archived.
+- `POST /projects/{id}/restore` → Project. `400 "Project is not archived"` for a live project; `403` below admin.
+- `GET /projects/archived` → `ArchivedProject[]` `{id, name, description, color, icon, identifier, archived_at, archived_by, task_count}`
+  — archived projects of the active workspace the caller administers, newest first (empty for everyone else).
+- `DELETE /projects/{id}` deletes an archived project permanently (cascades like a normal delete).
+- Events (group-wide, ids only, sockets re-authorize): `project_archived`, `project_restored`
+  `{type, group_id, project_id, actor_id}`; permanent deletion emits `project_deleted`. Clients refetch the snapshot.
 
 ## Project access (project admin or workspace Admin)
 - `POST /projects/{id}/members {member_id, role}` → ProjectMember (upsert; member must be in the workspace)
@@ -165,10 +193,11 @@ workspace Admins without a row still have access.
 - `POST /labels {name,color}` → Label; `PUT /labels/{id} {name,color}` → Label; `DELETE /labels/{id}` → 204
 
 ## Tasks
-- `POST /tasks` body: `{project_id, title, description?, status?, priority?, assignee_id?, start_date?, due_date?, parent_id?, label_ids?, fields?, position?}` → Task.
+- `POST /tasks` body: `{project_id, title, description?, status?, priority?, assignee_id?, start_date?, due_date?, parent_id?, label_ids?, fields?, position?, state_id?, estimate?, cycle_id?}` → Task.
   Defaults: status `todo`, priority `none`, position = max in column + 1024.
-- `PATCH /tasks/{id}` body: any subset of `title, description, status, priority, assignee_id, start_date, due_date, position, project_id, parent_id, label_ids` (replace set), `fields` (merge map; `null` value clears). Explicit `null` clears nullable fields. → Task.
+- `PATCH /tasks/{id}` body: any subset of `title, description, status, priority, assignee_id, start_date, due_date, position, project_id, parent_id, label_ids` (replace set), `estimate`, `cycle_id`, `fields` (merge map; `null` value clears). Explicit `null` clears nullable fields. → Task.
   Status change to `done`/`cancelled` sets completed_at; away from it clears. Every meaningful change writes a `kind:'event'` activity row like "changed status from To do to In progress".
+- `POST /tasks/{id}/duplicate`, moving with `project_id`, templates, export/import: see "Move, duplicate, templates, import / export" below.
 - `DELETE /tasks/{id}` → 204 — **soft delete**: the task and its live sub-tasks move to the project trash (see "Trash"); emits one `task_deleted` per task + `trash_changed`.
 - `GET /tasks/{id}/activity` → `{ updates: ActivityItem[] /* note + event, chronological */, comments: ActivityItem[] }`
 - `POST /tasks/{id}/comments {content, parent_id?}` (project viewer+) → Comment / `POST /tasks/{id}/updates {content}` (project editor+) → ActivityItem
@@ -207,7 +236,7 @@ Delete: the uploader, project editor/admin, or workspace Admin.
 - `PUT /me {name?, color?, status?, status_text?, status_until?}` → Member. Partial; `status_until: null`
   = never clears, otherwise any ISO-8601 datetime (e.g. `new Date().toISOString()`), stored as UTC.
   Emits `member_changed` to every workspace of the member.
-- `PUT /me/password {current, new}` → 204. `400 "Current password is incorrect"`; new ≥ 8 chars. Signs
+- `PUT /me/password {current, new}` → 204. `400 "Current password is incorrect"`; `429` after 5 attempts (then 1 per minute); new ≥ 8 chars. Signs
   the member out of every other session (current one stays).
 
 ## Inbox (notifications, `server/src/inbox.rs`)
@@ -237,7 +266,7 @@ Personal events carry `target_member_id` and are only delivered to that member's
 (`read_sync:true` = read/archive state changed in another tab; just refetch). Every mutation emits
 `{type, group_id, ...}` with type in: `task_changed, task_deleted, project_changed, project_deleted,
 member_changed, field_changed, label_changed, group_changed, comment, task_update, private_description_changed,
-attachments_changed, project_access_changed, watchers_changed, trash_changed, view_changed, state_changed, relation_changed, note` (`attachments_changed` carries `task_id`, `project_id`;
+attachments_changed, project_access_changed, project_archived, project_restored, watchers_changed, trash_changed, view_changed, state_changed, relation_changed, note, cycle_changed, template_changed, tasks_imported` (`attachments_changed` carries `task_id`, `project_id`;
 `project_access_changed` carries `project_id`, `member_id`).
 Each event carries `actor_id` (member id who caused it).
 Project ACL on the socket: events with a `project_id` are only delivered to members who can access that
@@ -315,6 +344,118 @@ One row per task pair (either direction): `blocks` (A blocks B = B is blocked by
 - Both tasks get an activity event ("added blocking WEB-3" / "added blocked by WEB-1"); emits
   `relation_changed {project_id, task_id, relation_id, related_ids:[a,b], deleted}` once per involved project.
 - Deleting a task cascades its relations. The UI warns (toast) when a task with open blockers is completed.
+
+## Cycles & estimates (`server/src/cycles.rs`)
+Cycles are date-boxed sprints per project; estimates are per-task numbers on a per-project scale.
+- **Estimate scale** (`projects.estimate_scale`, default `off`): `PUT /projects/{id}/estimates {scale}` (project
+  admin) → `{project_id, scale}`; emits `project_changed`. Existing estimates are kept when the scale changes
+  (only new writes are validated), so switching back restores them.
+- **Estimates**: `POST /tasks` / `PATCH /tasks/{id}` accept `estimate` (integer or `null`). Validated against
+  the task's (new) project: `off` → `400 "Estimates are turned off for this project"`; `points` → one of
+  1, 2, 3, 5, 8, 13; `linear` → 0–10; non-integers `400`. Moving a task to another project drops an estimate
+  that doesn't fit the destination scale. Activity: "set estimate to 5" / "cleared the estimate".
+- `POST /projects/{id}/cycles {name (1–80), start_date, end_date}` (project editor+) → Cycle
+  (`end_date ≥ start_date`, max 500 per project; overlapping cycles are allowed).
+- `PUT /cycles/{id} {name?, start_date?, end_date?}` (editor+) → Cycle.
+- `DELETE /cycles/{id}` (project admin) → 204; its tasks stay, with `cycle_id = null`.
+- `POST /cycles/{id}/complete {move_to?: cycleId | null}` (editor+) → `{cycle, moved}`. Sets `completed_at`
+  and moves the cycle's unfinished tasks (not done/cancelled, not trashed) to `move_to` (another
+  not-completed cycle of the same project) or out of any cycle; each moved task gets an activity event.
+  Completing twice → `400`.
+- **Assigning**: `POST /tasks` / `PATCH /tasks/{id}` accept `cycle_id` (or `null`). The cycle must belong to
+  the task's (new) project (`400 "Cycle does not belong to this project"`) and must not be completed
+  (`400 "This cycle is completed"`); moving a task to another project clears its cycle. Activity: "added to
+  cycle Sprint 4" / "removed from cycle Sprint 4".
+- Every cycle change emits `cycle_changed {project_id, cycle_id, deleted}` (clients refetch).
+- Current / upcoming / ended are derived client-side from the dates (`src/lib/cycles.ts → cycleStatus`);
+  the burndown is computed client-side from the cycle's tasks' `completed_at` (`burndownSeries`).
+
+## Move, duplicate, templates, import / export (`server/src/transfer.rs`, `templates.rs`)
+
+```ts
+interface TemplateSubtask { title: string; description: string; priority: Priority; status: Status }
+interface TemplatePayload {                      // what a task made from the template starts with
+  title: string; description: string             // description = TipTap JSON string or ''
+  priority: Priority; status: Status             // status → the project's first state of that category
+  assignee_id: number | null; label_ids: number[]
+  fields: Record<string, FieldValue>             // by field id, like Task.fields
+  due_in_days: number | null                     // due date = creation day + N (0–3650)
+  subtasks: TemplateSubtask[]                    // flat list, ≤ 50
+}
+interface TaskTemplate { id: number; project_id: number; name: string; payload: TemplatePayload; created_by: number | null; created_at: string }
+interface ImportMapping {                        // column indexes (0-based) of the CSV header row
+  title?: number; description?: number; status?: number; priority?: number; assignee?: number
+  start_date?: number; due_date?: number; labels?: number; fields?: Record<string, number>   // property id → column
+}
+interface ImportReport {
+  columns: string[]; sample: string[][]; suggested: ImportMapping   // parse result (first 5 rows, mapping guessed from headers)
+  total: number; created: number; skipped: number; labels_created: number; dry_run: boolean
+  errors: { row: number; message: string }[]     // first 200 rejected rows; row 1 = header, first data row = 2
+}
+```
+
+**Move** — `PATCH /tasks/{id} {project_id}` (already documented under Tasks) needs editor on the task's project **and** on
+the destination (`404` if you can't see it, `403` if you can only view it). What travels with the task:
+- workflow state → the destination's first state of the **same category** (`Testing`(started) → `In Progress`), `status`
+  re-derived, `completed_at` kept; a new `seq` (`WEB-4` → `API-9`); the task keeps `position`;
+- labels (workspace-wide) and attachments stay; a moved sub-task is detached from its parent (a parent shares its project);
+- custom-field values follow when the destination has a property with the **same name (case-insensitive) and kind**;
+  select / multi-select options are matched by label, person values need access to the destination; everything else is dropped;
+- the task's **sub-tasks (all levels, trashed ones too) move with it**: same rules, fresh `seq`, one `moved to X` event each,
+  `task_changed` per live sub-task. Assignees are kept.
+- cycle and estimate: the task and its sub-tasks leave their cycle (cycles are per project); estimates are kept only if they
+  fit the destination's estimate scale.
+- archived projects are never a destination (`404`), like for duplicate, templates, export and import.
+
+**Duplicate** — `POST /tasks/{id}/duplicate {project_id?, include_subtasks?}` (viewer+ on the source, editor+ on the target
+project) → `{task: Task, subtasks: Task[]}`. `project_id` defaults to the task's project (title becomes `"… (copy)"`, a
+sub-task stays under its parent); another project keeps the title and drops the parent. `include_subtasks` defaults to `true`
+(live sub-tasks, all levels, max 500 → `400`). Copied: description, priority, dates, labels, custom fields (mapped as for a
+move), state (same state in the same project, else by category), assignee (only if they can see the target project), estimate
+(in another project only if it fits its scale), cycle (same project only, and only while that cycle is not completed). **Not**
+copied: comments, attachments, relations, watchers, private notes, activity. The copy gets `duplicated from WEB-3`,
+`created_by` = caller, is placed at the end of its column, and is announced like a normal create (`task_changed` per task,
+inbox assigned/mention notifications).
+
+**Templates** (`task_templates(id, project_id, name, payload JSON, created_by, created_at, updated_at)`, ≤ 100 per project)
+- `GET /projects/{id}/templates` (editor+) → `TaskTemplate[]` by name. Viewers/Clients: `403`.
+- `POST /projects/{id}/templates {name (1–80), task_id?, include_subtasks?, payload?}` (editor+) → `TaskTemplate`. With `task_id`
+  (a task of this project) the payload is built from it ("Save as template"): closed statuses reset to `todo`, no dates,
+  direct live sub-tasks (≤ 50) if `include_subtasks` (default true). Otherwise `payload` (missing keys default; validated:
+  priority/status, label ids in the workspace, property values valid for the project, assignee with access → `400`).
+- `PUT /templates/{id} {name?, payload?}` and `DELETE /templates/{id}` → creator (still editor+) or project admin; others `403`.
+- `POST /templates/{id}/use {title?, state_id?}` (editor+) → `{task, subtasks}`. Title = `title` ‖ payload title ‖ template name.
+  References that went stale (deleted labels/properties/options, an assignee who lost access) are skipped, not errors.
+  Writes a `created from template "X"` event.
+- Events: `template_changed {project_id, template_id, deleted}` (only members with project access).
+
+**Export** — `GET /projects/{id}/export?format=csv|json` (default `csv`; project **viewer+**) → file download
+(`Content-Disposition: attachment; filename="web-tasks.csv"`). Trashed tasks and private notes are excluded; ordered by key.
+- CSV: UTF-8 with BOM, CRLF. Columns `Key, Title, Description (plain text, one line per block), Status (state name), Priority,
+  Assignee (email), Start date, Due date, Labels (", "-separated), Parent (key), Created, Completed`, then one column per
+  custom property (select → option label, multi-select → labels joined by ", ", person → email, checkbox → true/false).
+  **Injection-safe:** every cell starting with `=`, `+`, `-`, `@` (or tab / CR) is prefixed with a single quote
+  (`'=SUM(A1)`, `'-4`). The importer strips that quote again, so exports round-trip.
+- JSON: `{format:"folio-project", version:1, exported_at, project, states, properties, tasks:[{key, title, description
+  (plain), description_doc (TipTap object), status, state, priority, assignee (email), start_date, due_date, labels
+  (names), parent (key), created_at, completed_at, fields:{name: value}}]}` — raw values, no CSV escaping.
+- `400` for another `format`; `404` without project access.
+
+**Import CSV** — `POST /projects/{id}/import {csv, mapping?, dry_run?, create_labels?}` (project **editor+**) → `ImportReport`.
+The whole file is in the JSON body (≤ 1 MB, ≤ 5,000 data rows, ≤ 100 columns; else `400`). RFC 4180 parser (quotes, embedded
+newlines, BOM, delimiter `,` `;` or tab detected from the header).
+- Without `mapping`: parse only → `columns`, first 5 rows in `sample`, `suggested` mapping (by header names), `total`.
+- With `mapping` (`title` required; column indexes must exist; property ids must belong to the project → `400`) every row is
+  validated server-side and either **created** or **skipped** (never partially): title 1–500 chars; description plain
+  text → paragraphs; status = state name (case-insensitive) or `todo/in progress/done/…` → that category's first state
+  (blank → first `unstarted` state); priority `urgent|high|medium|low|none` (blank = none); assignee = email of a workspace
+  member **with access to the project**; dates real `YYYY-MM-DD`; labels split on `, ; |`, unknown labels are an error
+  unless `create_labels` (then created, max 500 labels, 20 per task); mapped properties parsed per kind (select by label,
+  checkbox yes/no/true/false, numbers, dates, urls `http(s)/mailto`, person by email). A leading `'` before `= + - @` is removed.
+  Sub-tasks/parents are not imported.
+- `dry_run: true` validates and returns the same report without writing (`created` = rows that would be created).
+- One transaction; created tasks get the event `created from a CSV import`, no inbox notifications. Emits a single
+  `tasks_imported {project_id, count}` (clients refetch) instead of one `task_changed` per row.
 
 ## Comments, watchers, trash, saved views
 

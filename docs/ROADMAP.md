@@ -21,29 +21,29 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 - [x] Profile settings: change name, avatar colour, password, away/busy status (U)
 - [x] Project permissions: access must be granted per project (viewer/editor/admin); clients and employees only see granted projects (U)
 - [x] Attachments: upload, drag & drop, paste, previews (U)
-- [x] Security audit & hardening (U) — see CHANGELOG security section; backlog: rate-limit PUT /me/password
+- [x] Security audit & hardening (U) — see CHANGELOG security section; backlog (rate-limit PUT /me/password) done
 - [ ] Keep auditing in the browser and improving continuously (U) — ongoing, lead
 
 ## 2. Core product gaps (L)
 - [x] Multi-select + bulk actions in List/Table; table sort, resize, hide columns; expandable subtasks in List
 - [x] Custom workflow states per project (rename/add/reorder statuses, colours, category backlog/unstarted/started/completed/cancelled) — like Plane "States" — editable on Board/List headers + Settings → States; drag-to-reorder states still todo
-- [ ] Cycles / sprints (date-boxed, progress burndown) and Modules / milestones
+- [x] Cycles / sprints (date-boxed, progress + burndown, complete → roll over unfinished tasks) — Modules / milestones still todo
 - [x] Task relations: blocks / blocked by / relates to / duplicate of; show on panel, warn when closing blocked
 - [x] Task checklist inside description (TipTap task list) + progress on cards/rows and in the task panel
 - [ ] Recurring tasks (daily/weekly/monthly) and due-date reminders
-- [ ] Estimates (points) as first-class with totals per group/column
+- [x] Estimates (points) as first-class with totals per group/column (per-project scale off / points / linear)
 - [x] Saved views / custom filters per user (name, filters, grouping, layout), shareable — follow-ups: sidebar list of shared views, reorder
 - [ ] Global search endpoint (server-side full text over titles, descriptions, comments — SQLite FTS5)
-- [~] Archive projects & tasks (instead of delete), trash with restore — tasks done (soft delete, Project settings → Trash, 30-day purge); projects todo
-- [ ] Task templates and project templates
-- [ ] Drag task between projects; move/duplicate task actions
+- [x] Archive projects & tasks (instead of delete), trash with restore — tasks: soft delete, Project settings → Trash, 30-day purge; projects: Project settings → Archive project, Workspace settings → Archived projects (Restore / Delete permanently)
+- [~] Task templates and project templates — task templates done (per project: save from a task or Project settings → Templates, "New task from template" from the + Task arrow, sub-tasks, due-in-N-days); project templates todo
+- [~] Drag task between projects; move/duplicate task actions — move/duplicate done (context menu, task panel, bulk "Move to project…", API `POST /tasks/{id}/duplicate`); drag & drop between projects todo
 - [ ] Workload view (per member, per week) and a Portfolio/overview across projects
 - [ ] Project updates/status posts (on track / at risk / off track) — Asana "Status updates"
 - [ ] Time tracking (optional)
 - [x] Emoji reactions on comments; edit own comments; threaded replies
 - [x] Task watchers/subscribers (explicit follow/unfollow, feeds the inbox)
 - [~] Undo toast for destructive/bulk actions (Ctrl+Z) — task delete + bulk delete done (toast + Ctrl/Cmd+Z); undo for bulk field edits todo
-- [ ] Import (CSV, Asana/Trello JSON) and export (CSV/JSON)
+- [~] Import (CSV, Asana/Trello JSON) and export (CSV/JSON) — project export CSV/JSON and CSV import (preview + column mapping + dry run) done in Project settings → Import / Export; Asana/Trello JSON import and sub-task/parent import todo
 
 ## 3. Collaboration & notifications (L)
 - [ ] Email notifications (SMTP env config) with digest & per-user preferences
@@ -84,9 +84,9 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 - [ ] DB migrations as versioned steps with tests
 - [~] Backend integration tests (auth, permissions, PATCH semantics) + frontend e2e smoke (Playwright) — Rust integration tests + Vitest unit tests done; Playwright e2e todo
 - [x] CI (GitHub Actions): cargo fmt/clippy/test, vue-tsc, vitest, build image (fmt non-blocking until one `cargo fmt` pass)
-- [ ] Rate limiting on all write endpoints, not only auth
+- [x] Rate limiting on all write endpoints, not only auth — per-member write bucket (180 burst, 3/s) + stricter PUT /me/password (security::write_rate_limit)
 - [x] Metrics/health: `/api/health` + `/api/ready` (DB check); metrics endpoint still todo
-- [~] Performance: writer + read-only pool with `state.read/write/write_tx` on the blocking pool (hot paths converted; trash/views/watchers/profile/attachment upload still on legacy `lock`); snapshot pagination/incremental sync todo
+- [~] Performance: writer + read-only pool with `state.read/write/write_tx` on the blocking pool (all handlers and background jobs converted, legacy `lock` unused); snapshot pagination/incremental sync todo
 
 ## 7. Notes & editor
 Contract: `docs/NOTES_SPEC.md`.

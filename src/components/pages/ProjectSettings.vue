@@ -2,7 +2,7 @@
 import { confirmDialog } from '@/lib/confirm'
 import { computed, reactive, ref } from 'vue'
 import {
-  CalendarDays, Check, ChevronDown, ChevronUp, CircleDot, Hash, Link2 as LinkIcon, ListChecks, Plus, ShieldCheck, SquareCheck, Trash2, Type, UserPlus, UserRound, X,
+  Archive, CalendarDays, Check, ChevronDown, ChevronUp, CircleDot, Hash, Link2 as LinkIcon, ListChecks, Plus, ShieldCheck, SquareCheck, Trash2, Type, UserPlus, UserRound, X,
 } from '@lucide/vue'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -19,12 +19,15 @@ import AssigneePicker from '@/components/props/AssigneePicker.vue'
 import OptionPicker from '@/components/props/OptionPicker.vue'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import ProjectTrash from '@/components/pages/ProjectTrash.vue'
+import ProjectTemplates from '@/components/pages/ProjectTemplates.vue'
+import ProjectImportExport from '@/components/pages/ProjectImportExport.vue'
 import ProjectStates from '@/components/states/ProjectStates.vue'
+import EstimateScaleSetting from '@/components/cycles/EstimateScaleSetting.vue'
 import { canEditProject } from '@/stores/workspace'
 import type { Field, FieldKind, Member, ProjectRole } from '@/lib/types'
 import { FIELD_KINDS, PALETTE, PROJECT_ICONS } from '@/lib/meta'
 import {
-  activeProject, addProjectMember, canAdminProject, createField, data, deleteField, deleteProject, fieldsFor, me, member,
+  activeProject, addProjectMember, archiveProject, canAdminProject, createField, data, deleteField, deleteProject, fieldsFor, me, member,
   projectMembers, removeProjectMember, setProjectMemberRole, updateField, updateProject,
 } from '@/stores/workspace'
 
@@ -87,6 +90,10 @@ async function save() {
 
 const deleteConfirm = ref(false)
 async function confirmDelete() { await deleteProject(proj.value.id) }
+async function confirmArchive() {
+  const ok = await confirmDialog({ title: 'Archive project?', description: `"${proj.value.name}" and its tasks are hidden from everyone. You can restore it any time from Workspace settings → Archived projects.`, confirmLabel: 'Archive project', destructive: false })
+  if (ok) await archiveProject(proj.value.id)
+}
 
 // ---------- Properties ----------
 const draft = reactive({ name: '', kind: 'text' as FieldKind })
@@ -141,6 +148,8 @@ function removeOption(field: Field, id: string) {
           <TabsTrigger value="states" class="text-xs">States</TabsTrigger>
           <TabsTrigger value="properties" class="text-xs">Properties</TabsTrigger>
           <TabsTrigger value="access" class="text-xs">Access</TabsTrigger>
+          <TabsTrigger v-if="canEditProject(proj.id)" value="templates" class="text-xs">Templates</TabsTrigger>
+          <TabsTrigger value="transfer" class="text-xs">Import / Export</TabsTrigger>
           <TabsTrigger v-if="canEditProject(proj.id)" value="trash" class="text-xs">Trash</TabsTrigger>
         </TabsList>
         <p v-if="!canAdmin" class="-mt-2 mb-4 text-xs text-faint">Only project admins can change these settings.</p>
@@ -185,11 +194,18 @@ function removeOption(field: Field, id: string) {
             <AssigneePicker v-model="form.lead_id" placeholder="No lead" />
           </div>
 
+          <EstimateScaleSetting :project-id="proj.id" :disabled="!canAdmin" />
+
           <div v-if="canAdmin" class="flex items-center justify-between border-t pt-4">
             <Button size="sm" :disabled="!valid || saving" @click="save">Save changes</Button>
-            <Button size="sm" variant="outline" class="gap-1.5 border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive" @click="deleteConfirm = true">
-              <Trash2 class="size-3.5" /> Delete project
-            </Button>
+            <div class="flex items-center gap-2">
+              <Button size="sm" variant="outline" class="gap-1.5" @click="confirmArchive">
+                <Archive class="size-3.5" /> Archive project
+              </Button>
+              <Button size="sm" variant="outline" class="gap-1.5 border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive" @click="deleteConfirm = true">
+                <Trash2 class="size-3.5" /> Delete project
+              </Button>
+            </div>
           </div>
           </fieldset>
         </TabsContent>
@@ -300,6 +316,12 @@ function removeOption(field: Field, id: string) {
             </div>
             <Button size="sm" :disabled="addDraft.memberId == null" @click="grantAccess">Add</Button>
           </div>
+        </TabsContent>
+        <TabsContent v-if="canEditProject(proj.id)" value="templates">
+          <ProjectTemplates :project-id="proj.id" />
+        </TabsContent>
+        <TabsContent value="transfer">
+          <ProjectImportExport :project-id="proj.id" />
         </TabsContent>
         <TabsContent v-if="canEditProject(proj.id)" value="trash">
           <ProjectTrash :project-id="proj.id" />

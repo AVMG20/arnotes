@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, Link2, Lock, MoreHorizontal, Sparkles, Trash2, X } from '@lucide/vue'
+import { ArrowRightLeft, ChevronLeft, ChevronRight, Copy, LayoutTemplate, Link2, Lock, MoreHorizontal, Sparkles, Trash2, X } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
@@ -25,8 +25,10 @@ import { taskUploader } from '@/lib/attachments'
 import { taskKey } from '@/lib/meta'
 import type { Member } from '@/lib/types'
 import {
-  canEditTask, data, deleteTask, isEmployee, label, member, memberHasAccess, peekTaskId, project, subtasksOf, taskById, taskUrl, updateTask, viewTasks,
+  canEditTask, data, deleteTask, editableProjects, isEmployee, label, member, memberHasAccess, peekTaskId, project, subtasksOf, taskById, taskUrl, updateTask,
+  viewTasks,
 } from '@/stores/workspace'
+import { duplicateTask, requestMove, requestSaveTemplate } from '@/stores/transfer'
 import { draftFor, sendDraft, viewersOf } from '@/stores/realtime'
 
 const task = computed(() => (peekTaskId.value != null ? taskById.value.get(peekTaskId.value) : undefined))
@@ -239,6 +241,9 @@ onUnmounted(() => { if (task.value) saveDescription(task.value.id); clearTimeout
                 <button type="button" class="grid size-7 place-items-center rounded-md text-faint hover:bg-accent hover:text-foreground" title="More"><MoreHorizontal class="size-4" /></button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
+                <DropdownMenuItem v-if="canEdit" @select="duplicateTask(task.id)"><Copy class="size-3.5" /> Duplicate</DropdownMenuItem>
+                <DropdownMenuItem v-if="canEdit && editableProjects.length > 1" @select="requestMove([task.id])"><ArrowRightLeft class="size-3.5" /> Move to project…</DropdownMenuItem>
+                <DropdownMenuItem v-if="canEdit" @select="requestSaveTemplate(task.id)"><LayoutTemplate class="size-3.5" /> Save as template…</DropdownMenuItem>
                 <DropdownMenuItem v-if="canEdit" class="text-destructive focus:text-destructive" @select="deleteConfirm = true"><Trash2 class="size-3.5" /> Delete task</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
