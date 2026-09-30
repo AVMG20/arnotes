@@ -62,7 +62,8 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
         CREATE TABLE IF NOT EXISTS groups (
           id INTEGER PRIMARY KEY, name TEXT NOT NULL,
           created_by INTEGER REFERENCES members(id) ON DELETE SET NULL,
-          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          cycles_enabled INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS group_members (
           group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
@@ -165,6 +166,9 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
     }
     if !has_column(db, "task_updates", "kind")? {
         db.execute("ALTER TABLE task_updates ADD COLUMN kind TEXT NOT NULL DEFAULT 'note'", [])?;
+    }
+    if !has_column(db, "groups", "cycles_enabled")? {
+        db.execute("ALTER TABLE groups ADD COLUMN cycles_enabled INTEGER NOT NULL DEFAULT 0", [])?;
     }
     if !has_column(db, "projects", "group_id")? {
         db.execute("ALTER TABLE projects ADD COLUMN group_id INTEGER REFERENCES groups(id)", [])?;

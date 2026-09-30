@@ -139,7 +139,9 @@ interface ProjectMember { project_id: number; member_id: number; role: ProjectRo
 - `GET /groups` → `{groups: Group[], active_group_id: number|null}`
 - `POST /groups {name}` → `Group` (caller becomes Admin, becomes active)
 - `POST /groups/{id}/activate` → `{active_group_id}`
-- `PUT /groups/{id} {name}` (Admin) → `Group`
+- `PUT /groups/{id} {name?, cycles_enabled?}` (Admin; at least one field, else 400) → `Group`. `cycles_enabled` is the workspace
+  feature switch for cycles (default `false`); emits `group_changed`. The cycle endpoints keep working while it is off (data is preserved) —
+  the client just hides every cycle affordance.
 - `POST /groups/{id}/invites {email?}` (Admin) → `{token, email, expires_at, invite_url}`
 - `GET /invites/{token}` → `{group_name, email, expires_at}` (public, rate limited per IP); `POST /invites/{token}/accept` → `{group, active_group_id}`.
   Accepting a group you already belong to just activates it and does **not** consume the invite
@@ -147,7 +149,7 @@ interface ProjectMember { project_id: number; member_id: number; role: ProjectRo
 
 ## Workspace snapshot
 
-`GET /workspace` → `{ group: Group, projects: Project[], members: Member[], tasks: Task[], labels: Label[], fields: Field[], project_members: ProjectMember[], saved_views: SavedView[], states: ProjectState[], relations: TaskRelation[], cycles: Cycle[], estimate_scales: Record<projectId, EstimateScale> }`
+`GET /workspace` → `{ group: Group (incl. `cycles_enabled`), projects: Project[], members: Member[], tasks: Task[], labels: Label[], fields: Field[], project_members: ProjectMember[], saved_views: SavedView[], states: ProjectState[], relations: TaskRelation[], cycles: Cycle[], estimate_scales: Record<projectId, EstimateScale> }`
 (`cycles` = cycles of accessible projects by project, start date; `estimate_scales` = each accessible project's scale.)
 (`states` = workflow states of accessible projects, ordered by project, position; `relations` = task relations whose two tasks are both visible.)
 (`saved_views` = my own views + shared ones, in accessible projects; see "Saved views".)

@@ -47,7 +47,7 @@ const key = (r: RelatedTask) => taskKey(r.task, project(r.task.project_id))
 
 <template>
   <section v-if="groups.length || canEdit">
-    <div class="mb-2 flex items-center justify-between">
+    <div class="flex items-center justify-between" :class="(groups.length > 0 || adding) && 'mb-2'">
       <p class="section-label">Relations</p>
       <button v-if="canEdit && !adding" type="button" class="flex items-center gap-1 text-[11px] text-faint hover:text-foreground" @click="start"><Plus class="size-3" /> Add</button>
     </div>
@@ -73,6 +73,5 @@ const key = (r: RelatedTask) => taskKey(r.task, project(r.task.project_id))
         </div>
       </div>
     </div>
-    <p v-else-if="!adding" class="rounded-md border px-2 py-2.5 text-xs text-faint">No relations</p>
   </section>
 </template>
