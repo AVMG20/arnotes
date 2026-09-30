@@ -59,7 +59,7 @@ onBeforeUnmount(() => { void flush(); clearTimeout(savedTimer) })
 <template>
   <section>
     <header class="mb-1.5 flex h-7 items-center gap-2">
-      <h2 class="text-sm font-semibold">Notes <span class="font-normal text-faint">· only you</span></h2>
+      <h2 class="text-sm font-semibold">Notes <span class="ml-1.5 font-normal text-faint">· only you</span></h2>
       <span class="ml-auto flex items-center gap-1 text-[11px]" :class="state === 'error' ? 'text-destructive' : 'text-faint'" aria-live="polite">
         <template v-if="state === 'saving'">Saving…</template>
         <template v-else-if="state === 'saved'"><Check class="size-3" /> Saved</template>

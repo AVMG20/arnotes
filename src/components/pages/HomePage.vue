@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { ArrowRight, Plus, Sparkles } from '@lucide/vue'
 import OptionPicker from '@/components/props/OptionPicker.vue'
+import ProjectIcon from '@/components/ProjectIcon.vue'
 import NotificationRow from '@/components/inbox/NotificationRow.vue'
 import HomeTaskRow from '@/components/home/HomeTaskRow.vue'
 import HomeFilterMenu from '@/components/home/HomeFilterMenu.vue'
@@ -76,7 +77,7 @@ const inReview = computed(() => data.value.tasks
       <!-- ============ My work ============ -->
       <section>
         <header class="mb-1.5 flex min-h-7 flex-wrap items-center gap-1.5">
-          <h2 class="mr-1 text-sm font-semibold">My work <span class="font-normal text-faint">· {{ filtered.length }} open</span></h2>
+          <h2 class="mr-1 text-sm font-semibold">My work <span class="ml-1.5 font-normal text-faint">· {{ filtered.length }} open</span></h2>
           <HomeFilterMenu :model-value="homeFilters" :tasks="mine" @update:model-value="setFilters" />
         </header>
 
@@ -108,7 +109,7 @@ const inReview = computed(() => data.value.tasks
         <!-- Needs you: the one boxed element -->
         <section>
           <header class="mb-1.5 flex h-7 items-center">
-            <h2 class="text-sm font-semibold">Needs you <span v-if="needsGroups.length" class="font-normal text-faint">{{ needsGroups.length }}</span></h2>
+            <h2 class="text-sm font-semibold">Needs you <span v-if="needsGroups.length" class="ml-1.5 font-normal text-faint">{{ needsGroups.length }}</span></h2>
           </header>
           <div v-if="needsGroups.length || needs.others" class="divide-y overflow-hidden rounded-lg border bg-card">
             <NotificationRow v-for="g in needsGroups" :key="g.taskId" :group="g" compact :selected="peekTaskId === g.taskId" @open="openNeed(g)" />
@@ -122,7 +123,7 @@ const inReview = computed(() => data.value.tasks
         <!-- In review -->
         <section v-if="inReview.length">
           <header class="mb-1.5 flex h-7 items-center">
-            <h2 class="text-sm font-semibold">In review <span class="font-normal text-faint">{{ inReview.length }}</span></h2>
+            <h2 class="text-sm font-semibold">In review <span class="ml-1.5 font-normal text-faint">{{ inReview.length }}</span></h2>
           </header>
           <HomeTaskRow v-for="t in inReview" :key="t.id" :task="t" />
         </section>
@@ -137,6 +138,7 @@ const inReview = computed(() => data.value.tasks
           <div class="flex flex-wrap gap-1.5">
             <button v-for="t in recentTasks" :key="t.id" type="button" class="inline-flex h-7 max-w-[16rem] items-center gap-1.5 rounded-md border px-2 text-xs hover:bg-hover"
               :title="t.title" @click="peekTaskId = t.id">
+              <ProjectIcon v-if="project(t.project_id)" :project="project(t.project_id)!" :size="13" class="shrink-0" />
               <span class="task-key shrink-0">{{ taskKey(t, project(t.project_id)) }}</span>
               <span class="truncate">{{ t.title }}</span>
             </button>

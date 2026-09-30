@@ -12,7 +12,7 @@ import { label, project } from '@/stores/workspace'
 
 /**
  * Home "My work" filter chip + popover (same look as the project FilterMenu): hide overdue / undated,
- * labels (only / hide), projects, priorities. Active filters show as removable pills after the chip.
+ * labels (only / hide), projects, priorities. Active filters show as removable pills; the chip sits at the right end of the header.
  */
 const props = defineProps<{ modelValue: HomeFilters; tasks: Task[] }>()
 const emit = defineEmits<{ 'update:modelValue': [value: HomeFilters] }>()
@@ -57,14 +57,21 @@ const togglePriority = (p: Priority) => set({ priorities: toggle(f.value.priorit
 </script>
 
 <template>
+  <template v-for="p in pills" :key="p.key">
+    <span class="inline-flex h-6 max-w-[14rem] shrink-0 items-center gap-1 rounded-md border bg-muted/50 pl-2 pr-0.5 text-[11px] text-muted-foreground">
+      <span class="truncate">{{ p.text }}</span>
+      <button type="button" class="grid size-4 shrink-0 place-items-center rounded hover:bg-accent hover:text-foreground" :aria-label="`Remove ${p.text}`" @click="p.clear()"><X class="size-3" /></button>
+    </span>
+  </template>
+  <button v-if="count" type="button" class="shrink-0 text-[11px] text-muted-foreground hover:text-foreground" @click="emit('update:modelValue', emptyHomeFilters())">Clear</button>
   <Popover v-model:open="open" @update:open="query = ''">
     <PopoverTrigger as-child>
-      <button type="button" :class="cn('chip h-6 px-1.5', count > 0 && 'border-primary/40 text-foreground')" title="Filter my work">
+      <button type="button" :class="cn('chip ml-auto h-6 px-1.5', count > 0 && 'border-primary/40 text-foreground')" title="Filter my work">
         <SlidersHorizontal class="size-3.5" />
         <span v-if="count" class="grid size-4 place-items-center rounded-full bg-primary text-[10px] font-semibold text-primary-foreground">{{ count }}</span>
       </button>
     </PopoverTrigger>
-    <PopoverContent align="start" class="w-72 p-0 shadow-pop">
+    <PopoverContent align="end" class="w-72 p-0 shadow-pop">
       <div class="flex items-center gap-1.5 border-b px-2.5">
         <Search class="size-3.5 shrink-0 text-faint" />
         <input v-model="query" placeholder="Filter by…" class="h-9 w-full bg-transparent text-[13px] outline-none placeholder:text-faint" />
@@ -110,11 +117,4 @@ const togglePriority = (p: Priority) => set({ priorities: toggle(f.value.priorit
       </div>
     </PopoverContent>
   </Popover>
-  <template v-for="p in pills" :key="p.key">
-    <span class="inline-flex h-6 max-w-[14rem] shrink-0 items-center gap-1 rounded-md border bg-muted/50 pl-2 pr-0.5 text-[11px] text-muted-foreground">
-      <span class="truncate">{{ p.text }}</span>
-      <button type="button" class="grid size-4 shrink-0 place-items-center rounded hover:bg-accent hover:text-foreground" :aria-label="`Remove ${p.text}`" @click="p.clear()"><X class="size-3" /></button>
-    </span>
-  </template>
-  <button v-if="count" type="button" class="shrink-0 text-[11px] text-muted-foreground hover:text-foreground" @click="emit('update:modelValue', emptyHomeFilters())">Clear</button>
 </template>
