@@ -741,6 +741,14 @@ fn field_admin(db: &Connection, field_id: i64, member_id: i64, group_id: i64, ro
     Ok(field)
 }
 
+/// Property names are unique per project (case-insensitive): tasks are filled by name over MCP,
+/// and inside the write so two concurrent creates can't both pass.
+fn require_unique_field_name(db: &Connection, project_id: i64, name: &str, except: Option<i64>) -> Result<(), ApiError> {
+    let taken: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM fields WHERE project_id=? AND lower(trim(name))=lower(?) AND id<>?)",
+        params![project_id, name.trim(), except.unwrap_or(0)], |r| r.get(0))?;
+    if taken { Err(ApiError(StatusCode::CONFLICT, format!("A property named \"{}\" already exists in this project", name.trim()))) } else { Ok(()) }
+}
+
 /// Project admins manage custom properties; an agent allowed to (agents.rs `manage_properties`)
 /// may too in projects it can edit.
 fn require_property_admin(db: &Connection, actor_id: i64, group_id: i64, role: &str, project_id: i64) -> Result<(), ApiError> {
@@ -763,9 +771,11 @@ pub async fn create_field_as(state: &AppState, actor_id: i64, group_id: i64, rol
     if input.name.trim().is_empty() { return Err(bad_request("Field name is required")); }
     crate::security::clean_line(&input.name, "Field name", 1, 100)?;
     if !FIELD_KINDS.contains(&input.kind.as_str()) { return Err(bad_request("Invalid field kind")); }
-    let options = resolve_options(input.options.unwrap_or_default())?;
+    // Only select kinds have options.
+    let options = if matches!(input.kind.as_str(), "select" | "multi_select") { resolve_options(input.options.unwrap_or_default())? } else { Vec::new() };
     state.clone().write(move |db| {
         require_property_admin(&db, actor_id, group_id, &role, project_id)?;
+        require_unique_field_name(&db, project_id, input.name.trim(), None)?;
         let count: i64 = db.query_row("SELECT COUNT(*) FROM fields WHERE project_id=?", [project_id], |r| r.get(0))?;
         if count >= 100 { return Err(bad_request("Too many properties in this project")); }
         let position: i64 = db.query_row("SELECT COALESCE(MAX(position),0)+1 FROM fields WHERE project_id=?", [project_id], |r| r.get(0))?;
@@ -782,6 +792,7 @@ pub async fn update_field(State(state): State<AppState>, headers: HeaderMap, Pat
         let field = field_admin(&db, id, actor.id, group_id, &role)?;
         let name = input.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or(field.name);
         crate::security::clean_line(&name, "Field name", 1, 100)?;
+        require_unique_field_name(&db, field.project_id, &name, Some(id))?;
         let options = match input.options { Some(opts) => serde_json::to_string(&resolve_options(opts)?).unwrap_or_else(|_| "[]".into()), None => serde_json::to_string(&field.options).unwrap_or_else(|_| "[]".into()) };
         let position = input.position.unwrap_or(field.position);
         if !(-1_000_000..=1_000_000).contains(&position) { return Err(bad_request("Invalid position")); }

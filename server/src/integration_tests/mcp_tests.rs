@@ -387,6 +387,12 @@ async fn mcp_sets_custom_properties_by_name() {
     assert_eq!((after["properties"]["Branch"].as_str(), after["properties"].get("Hours"), after["properties"]["Team"].as_str()),
         (Some("ASANA-456"), None, Some("Engineering")), "{after}");
 
+    // A whole number given as text is stored like the app stores it (3, not 3.0).
+    let (err, out) = tool(t, &token, "update_task", json!({"task": task, "properties": {"Hours": "3"}})).await;
+    assert!(!err, "{out}");
+    let stored: String = t.exec(|db| db.query_row("SELECT v.value FROM task_field_values v JOIN fields f ON f.id=v.field_id WHERE f.name='Hours'", [], |r| r.get(0)).unwrap());
+    assert_eq!(stored, "3");
+
     // Helpful errors.
     let (err, msg) = tool(t, &token, "update_task", json!({"task": task, "properties": {"Sprint": "1"}})).await;
     assert!(err && msg.to_string().contains("Available"), "{msg}");
@@ -398,7 +404,7 @@ async fn mcp_sets_custom_properties_by_name() {
 
 #[tokio::test]
 async fn mcp_create_property_needs_the_permission() {
-    let t = &TestApp::new(99);
+    let t = &TestApp::new(101);
     let (_, _, admin, project) = t.workspace("mcpnewprop").await;
     let key: String = t.exec(|db| db.query_row("SELECT identifier FROM projects WHERE id=?", [project], |r| r.get(0)).unwrap());
     let (_, plain) = make_token(t, &admin, full()).await;
@@ -418,4 +424,127 @@ async fn mcp_create_property_needs_the_permission() {
     // The new property can be set right away.
     let (err, created) = tool(t, &token, "create_task", json!({"project": key, "title": "x", "properties": {"Team": "Design"}})).await;
     assert!(!err, "{created}");
+}
+
+#[tokio::test]
+async fn mcp_properties_refuse_bad_values_and_change_nothing() {
+    let t = &TestApp::new(99);
+    let (group, _, admin, project) = t.workspace("mcpprops-bad").await;
+    let admin = &admin;
+    let field = |p: i64, body: Value| async move {
+        let res = t.call("POST", &format!("/api/projects/{p}/fields"), Some(admin), Some(body)).await;
+        assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+        res.body["id"].as_i64().unwrap()
+    };
+    field(project, json!({"name": "Branch", "kind": "text"})).await;
+    field(project, json!({"name": "Link", "kind": "url"})).await;
+    field(project, json!({"name": "Hours", "kind": "number"})).await;
+    field(project, json!({"name": "Launch", "kind": "date"})).await;
+    field(project, json!({"name": "Channels", "kind": "multi_select", "options": [{"label": "Mail", "color": "#ff0000"}, {"label": "Social", "color": "#00ff00"}]})).await;
+    field(project, json!({"name": "Reviewer", "kind": "person"})).await;
+    let other_project = t.call("POST", "/api/projects", Some(admin), Some(json!({"name":"Other","description":"","color":"#ff6600","icon":"globe"}))).await.body["id"].as_i64().unwrap();
+    let foreign_field = field(other_project, json!({"name": "Secret", "kind": "text"})).await;
+    let (_, token) = make_token(t, admin, full()).await;
+    let task = t.task(admin, project, "Target").await["id"].as_i64().unwrap();
+    let set = |props: Value| { let token = token.clone(); async move { tool(t, &token, "update_task", json!({"task": task, "properties": props})).await } };
+    let props = || async { tool(t, &token, "get_task", json!({"task": task})).await.1["properties"].clone() };
+
+    assert!(!set(json!({"  branch ": "main", "Hours": " 7 ", "channels": "social"})).await.0, "names are trimmed / case-insensitive, one label is a list of one");
+    let before = props().await;
+    assert_eq!((before["Branch"].as_str(), before["Hours"].as_i64(), before["Channels"].clone()), (Some("main"), Some(7), json!(["Social"])), "{before}");
+
+    let member = t.member("Mia", "mia@mcpprops.test", None);
+    t.join(group, member, "Member"); // in the workspace, but not in the project
+    for bad in [
+        json!("Branch=main"), json!([{"Branch": "x"}]),
+        json!({"Hours": "seven"}), json!({"Hours": "1e400"}), json!({"Hours": true}), json!({"Hours": [1]}),
+        json!({"Launch": "2026-13-45"}), json!({"Launch": 20260101}), json!({"Launch": "next week"}),
+        json!({"Link": "javascript:alert(1)"}), json!({"Link": 42}),
+        json!({"Branch": "x".repeat(10_001)}), json!({"Branch": {"nested": true}}),
+        json!({"Channels": ["Mail", "Print"]}), json!({"Channels": [1]}),
+        json!({"Reviewer": "nobody at all"}), json!({"Reviewer": "mia@mcpprops.test"}), json!({"Reviewer": member}),
+        json!({(foreign_field.to_string()): "leak"}), json!({"Secret": "leak"}),
+        // A valid change next to a bad one: all or nothing.
+        json!({"Branch": "changed", "Hours": "NaN"}),
+    ] {
+        let (err, msg) = set(bad.clone()).await;
+        assert!(err, "{bad} was accepted: {msg}");
+    }
+    assert_eq!(props().await, before, "failed updates change nothing");
+    let foreign_value: i64 = t.exec(|db| db.query_row("SELECT COUNT(*) FROM task_field_values WHERE field_id=?", [foreign_field], |r| r.get(0)).unwrap());
+    assert_eq!(foreign_value, 0);
+
+    // A read-only key can't set properties, even on create.
+    let (_, ro) = make_token(t, admin, scopes(json!("all"), "read", json!("none"), "read")).await;
+    let (err, _) = tool(t, &ro, "update_task", json!({"task": task, "properties": {"Branch": "ro"}})).await;
+    assert!(err);
+    assert_eq!(props().await, before);
+}
+
+#[tokio::test]
+async fn mcp_delete_and_restore_edge_cases() {
+    let t = &TestApp::new(96);
+    let (group, _, admin, project) = t.workspace("mcpdel-edge").await;
+    let parent = t.task(&admin, project, "Parent").await["id"].as_i64().unwrap();
+    let child = t.call("POST", "/api/tasks", Some(&admin), Some(json!({"project_id": project, "title": "Child", "parent_id": parent}))).await.body["id"].as_i64().unwrap();
+    let (_, token) = make_token(t, &admin, full()).await;
+    let parent_of = |id: i64| t.exec(|db| db.query_row("SELECT parent_id FROM tasks WHERE id=?", [id], |r| r.get::<_, Option<i64>>(0)).unwrap());
+    let deleted = |id: i64| t.exec(|db| db.query_row("SELECT deleted_at IS NOT NULL FROM tasks WHERE id=?", [id], |r| r.get::<_, bool>(0)).unwrap());
+
+    // Odd references: whitespace, '#', lower-case keys work; junk and seq 0 are "not found".
+    let key: String = t.exec(|db| db.query_row("SELECT lower(p.identifier) || '-' || t.seq FROM tasks t JOIN projects p ON p.id=t.project_id WHERE t.id=?", [child], |r| r.get(0)).unwrap());
+    for junk in ["", "   ", "WEB-", "-1", "0", "WEB-0", "x-y-z", "99999999999999999999"] {
+        let (err, msg) = tool(t, &token, "delete_task", json!({"task": junk})).await;
+        assert!(err, "{junk:?}: {msg}");
+    }
+    assert!(!deleted(child) && !deleted(parent));
+
+    // Trash the parent (child goes along), then restore only the child: it comes back detached.
+    let (err, out) = tool(t, &token, "delete_task", json!({"task": format!("  #{parent} ")})).await;
+    assert!(!err, "{out}");
+    let (err, out) = tool(t, &token, "restore_task", json!({"task": key})).await;
+    assert!(!err, "{out}");
+    assert!(!deleted(child) && deleted(parent));
+    assert_eq!(parent_of(child), None, "a sub-task restored without its parent is detached");
+    // Restoring the parent later doesn't drag the (already live) child back under it or duplicate it.
+    let (err, out) = tool(t, &token, "restore_task", json!({"task": parent})).await;
+    assert!(!err && !deleted(parent), "{out}");
+    assert_eq!(parent_of(child), None);
+
+    // Project viewers can't trash, even with a full-scope key; archived projects are read-only.
+    let viewer = t.member("Vic", "vic@mcpdel.test", None);
+    t.join(group, viewer, "Member");
+    t.grant(project, viewer, "viewer");
+    let vic = t.session(viewer, Some(group));
+    let (_, vic_token) = make_token(t, &vic, full()).await;
+    let (err, _) = tool(t, &vic_token, "delete_task", json!({"task": parent})).await;
+    assert!(err && !deleted(parent));
+    assert_eq!(t.call("POST", &format!("/api/projects/{project}/archive"), Some(&admin), None).await.status, StatusCode::OK);
+    let (err, _) = tool(t, &token, "delete_task", json!({"task": parent})).await;
+    assert!(err && !deleted(parent), "archived project");
+}
+
+#[tokio::test]
+async fn property_names_are_unique_per_project_everywhere() {
+    let t = &TestApp::new(100);
+    let (_, _, admin, project) = t.workspace("uniqprops").await;
+    let url = format!("/api/projects/{project}/fields");
+    let res = t.call("POST", &url, Some(&admin), Some(json!({"name": "Branch", "kind": "text", "options": [{"label": "ignored"}]}))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    assert_eq!(res.body["options"], json!([]), "options only for select kinds");
+    // Same name (any case / spacing) is refused over REST, also on rename; another project may reuse it.
+    assert_eq!(t.call("POST", &url, Some(&admin), Some(json!({"name": "  branch ", "kind": "url"}))).await.status, StatusCode::CONFLICT);
+    let other = t.call("POST", &url, Some(&admin), Some(json!({"name": "Asana", "kind": "url"}))).await.body["id"].as_i64().unwrap();
+    assert_eq!(t.call("PUT", &format!("/api/fields/{other}"), Some(&admin), Some(json!({"name": "BRANCH"}))).await.status, StatusCode::CONFLICT);
+    assert_eq!(t.call("PUT", &format!("/api/fields/{other}"), Some(&admin), Some(json!({"name": "Asana link"}))).await.status, StatusCode::OK);
+    let p2 = t.call("POST", "/api/projects", Some(&admin), Some(json!({"name":"Other","description":"","color":"#ff6600","icon":"globe"}))).await.body["id"].as_i64().unwrap();
+    assert_eq!(t.call("POST", &format!("/api/projects/{p2}/fields"), Some(&admin), Some(json!({"name": "Branch", "kind": "text"}))).await.status, StatusCode::OK);
+    // Concurrent creates of the same name: exactly one wins.
+    let (a, b) = tokio::join!(
+        t.call("POST", &url, Some(&admin), Some(json!({"name": "Race", "kind": "text"}))),
+        t.call("POST", &url, Some(&admin), Some(json!({"name": "race", "kind": "text"}))),
+    );
+    let mut statuses = vec![a.status, b.status];
+    statuses.sort();
+    assert_eq!(statuses, vec![StatusCode::OK, StatusCode::CONFLICT]);
 }

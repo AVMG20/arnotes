@@ -273,7 +273,7 @@ async fn api_keys_work_cross_origin_but_cookies_do_not() {
 
 #[tokio::test]
 async fn creating_custom_properties_needs_the_key_permission() {
-    let t = &TestApp::new(145);
+    let t = &TestApp::new(148);
     let (_, _, admin, project) = t.workspace("props").await;
     let field = json!({"name": "Branch", "kind": "text"});
     let fields_url = format!("/api/projects/{project}/fields");
@@ -309,4 +309,141 @@ async fn creating_custom_properties_needs_the_key_permission() {
     let res = t.call("PUT", &format!("/api/agents/{agent}"), Some(&admin), Some(agent_body("Codex", json!("all"), "read", true))).await;
     assert_eq!(res.body["manage_properties"], false);
     assert_eq!(with_key(t, "POST", &fields_url, &with, None, Some(json!({"name": "B", "kind": "text"}))).await.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn agent_settings_reject_bad_input() {
+    let t = &TestApp::new(145);
+    let (group, _, admin, project) = t.workspace("agentbad").await;
+    let admin = &admin;
+    let create = |body: Value| async move { t.call("POST", "/api/agents", Some(admin), Some(body)).await };
+    let bad = |mut body: Value, key: &str, value: Value| { body[key] = value; body };
+    let base = agent_body("Bot", json!("all"), "write", true);
+
+    for (key, value) in [
+        ("name", json!("   ")), ("name", json!("x".repeat(61))), ("name", json!("tab\tname")),
+        ("color", json!("red")), ("color", json!("#12345")), ("kind", json!("bot")), ("client", json!("gemini")),
+        ("projects", json!([])), ("projects", json!([999_999])), ("projects", json!("some")), ("access", json!("admin")),
+    ] {
+        let res = create(bad(base.clone(), key, value.clone())).await;
+        assert!(res.status.is_client_error(), "{key} = {value}: {:?}", res.body);
+    }
+    // Projects of another workspace or archived ones can't be picked.
+    let (_, _, other_admin, foreign) = t.workspace("agentbad-other").await;
+    assert_eq!(create(agent_body("Bot", json!([foreign]), "write", true)).await.status, StatusCode::BAD_REQUEST);
+    let archived = t.call("POST", "/api/projects", Some(admin), Some(json!({"name":"Old","description":"","color":"#ff6600","icon":"globe"}))).await.body["id"].as_i64().unwrap();
+    assert_eq!(t.call("POST", &format!("/api/projects/{archived}/archive"), Some(admin), None).await.status, StatusCode::OK);
+    assert_eq!(create(agent_body("Bot", json!([archived]), "write", true)).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(t.exec(|db| db.query_row("SELECT COUNT(*) FROM agents", [], |r| r.get::<_, i64>(0)).unwrap()), 0, "failed creates leave nothing behind");
+
+    // Duplicate ids collapse; an API key is never listed; "no notes" can't carry note write access.
+    let res = create(json!({"name": "Script", "color": "#64748b", "kind": "api", "listed": true, "projects": [project, project], "access": "write", "notes": "none", "notes_access": "write"})).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    assert_eq!((res.body["project_ids"].clone(), res.body["listed"].as_bool(), res.body["notes_access"].as_str(), res.body["client"].as_str()),
+        (json!([project]), Some(false), Some("read"), Some("")));
+
+    // Only workspace Admins manage agents; ids of people (not agents) are 404s.
+    let member = t.member("Mia", "mia@agentbad.test", None);
+    t.join(group, member, "Member");
+    let mia = t.session(member, Some(group));
+    assert_eq!(t.call("GET", "/api/agents", Some(&mia), None).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(t.call("POST", "/api/agents", Some(&mia), Some(base.clone())).await.status, StatusCode::FORBIDDEN);
+    for (method, uri) in [("PUT", format!("/api/agents/{member}")), ("DELETE", format!("/api/agents/{member}")), ("POST", format!("/api/agents/{member}/key"))] {
+        let res = t.call(method, &uri, Some(admin), if method == "PUT" { Some(base.clone()) } else { None }).await;
+        assert_eq!(res.status, StatusCode::NOT_FOUND, "{method} {uri}: {:?}", res.body);
+    }
+    // ... and an agent of another workspace is a 404 too.
+    let other = t.call("POST", "/api/agents", Some(&other_admin), Some(base.clone())).await.body["id"].as_i64().unwrap();
+    assert_eq!(t.call("PUT", &format!("/api/agents/{other}"), Some(admin), Some(base.clone())).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(t.call("DELETE", &format!("/api/agents/{other}"), Some(admin), None).await.status, StatusCode::NOT_FOUND);
+
+    // Up to 20 per workspace; removing one frees a slot.
+    let mut last = 0;
+    for i in 1..20 { last = make_agent(t, admin, agent_body(&format!("Bot {i}"), json!("all"), "read", false)).await.0; }
+    let res = create(base.clone()).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST, "{:?}", res.body);
+    assert_eq!(t.call("DELETE", &format!("/api/agents/{last}"), Some(admin), None).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(create(base).await.status, StatusCode::OK);
+    // A removed agent's id is gone for good (no update, no key).
+    assert_eq!(t.call("POST", &format!("/api/agents/{last}/key"), Some(admin), None).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn agent_settings_changes_reach_the_live_key() {
+    let t = &TestApp::new(146);
+    let (_, _, admin, project) = t.workspace("agentlive").await;
+    let (id, key) = make_agent(t, &admin, agent_body("Claude", json!("all"), "write", true)).await;
+    let write = || async { with_key(t, "POST", "/api/tasks", &key, None, Some(json!({"project_id": project, "title": "By key"}))).await.status };
+    assert_eq!(write().await, StatusCode::OK);
+
+    // Read-only: the same key stops writing at once; back to edit: it writes again.
+    t.call("PUT", &format!("/api/agents/{id}"), Some(&admin), Some(agent_body("Claude", json!("all"), "read", true))).await;
+    assert_eq!(write().await, StatusCode::FORBIDDEN);
+    let role = |p: i64| -> String { t.exec(|db| db.query_row("SELECT role FROM project_members WHERE project_id=? AND member_id=?", params![p, id], |r| r.get(0)).unwrap()) };
+    assert_eq!(role(project), "viewer");
+    t.call("PUT", &format!("/api/agents/{id}"), Some(&admin), Some(agent_body("Claude", json!("all"), "write", true))).await;
+    assert_eq!(write().await, StatusCode::OK);
+
+    // A project the agent created stays admin while it may edit (sync never demotes it to editor).
+    let own = with_key(t, "POST", "/api/projects", &key, None, Some(json!({"name":"Agent's","description":"","color":"#ff6600","icon":"globe"}))).await;
+    assert_eq!(own.status, StatusCode::OK, "{:?}", own.body);
+    let own = own.body["id"].as_i64().unwrap();
+    t.call("PUT", &format!("/api/agents/{id}"), Some(&admin), Some(agent_body("Claude 2", json!("all"), "write", true))).await;
+    assert_eq!(role(own), "admin");
+    // Renaming reaches the snapshot (authorship).
+    let ws = t.call("GET", "/api/workspace", Some(&admin), None).await;
+    assert!(ws.body["members"].as_array().unwrap().iter().any(|m| m["id"] == id && m["name"] == "Claude 2"));
+
+    // Hidden while it still holds tasks: they stay assigned, it stays in the snapshot as hidden.
+    let task = with_key(t, "POST", "/api/tasks", &key, None, Some(json!({"project_id": project, "title": "Mine", "assignee_id": id}))).await.body["id"].as_i64().unwrap();
+    t.call("PUT", &format!("/api/agents/{id}"), Some(&admin), Some(agent_body("Claude 2", json!("all"), "write", false))).await;
+    let ws = t.call("GET", "/api/workspace", Some(&admin), None).await;
+    let me = ws.body["members"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap().clone();
+    assert_eq!((me["agent"].as_bool(), me["hidden"].as_bool()), (Some(true), Some(true)));
+    assert!(ws.body["tasks"].as_array().unwrap().iter().any(|x| x["id"] == task && x["assignee_id"] == id));
+    // Others may still edit the task, resending the existing assignee (not a new assignment).
+    let res = t.call("PATCH", &format!("/api/tasks/{task}"), Some(&admin), Some(json!({"title": "Renamed", "assignee_id": id}))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+
+    // A copy is a new assignment: duplicating its task drops the hidden agent as assignee and person
+    // value (the agent's own copy keeps both).
+    let field = t.call("POST", &format!("/api/projects/{project}/fields"), Some(&admin), Some(json!({"name": "Owner", "kind": "person"}))).await.body["id"].as_i64().unwrap();
+    let res = with_key(t, "PATCH", &format!("/api/tasks/{task}"), &key, None, Some(json!({"fields": {field.to_string(): id}}))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    let copy = t.call("POST", &format!("/api/tasks/{task}/duplicate"), Some(&admin), Some(json!({}))).await;
+    assert_eq!(copy.status, StatusCode::OK, "{:?}", copy.body);
+    assert_eq!((copy.body["task"]["assignee_id"].clone(), copy.body["task"]["fields"].get(field.to_string())), (Value::Null, None), "{:?}", copy.body);
+    let own_copy = with_key(t, "POST", &format!("/api/tasks/{task}/duplicate"), &key, None, Some(json!({}))).await;
+    assert_eq!((own_copy.body["task"]["assignee_id"].clone(), own_copy.body["task"]["fields"][field.to_string()].clone()), (json!(id), json!(id)), "{:?}", own_copy.body);
+}
+
+#[tokio::test]
+async fn description_markdown_edge_cases() {
+    let t = &TestApp::new(147);
+    let (_, _, admin, project) = t.workspace("descmd").await;
+    let create = |body: Value| { let admin = admin.clone(); async move { t.call("POST", "/api/tasks", Some(&admin), Some(body)).await } };
+
+    // Works for cookie sessions too; an explicit description wins; empty / whitespace Markdown is fine.
+    let res = create(json!({"project_id": project, "title": "Md", "description_markdown": "# Heading\n\n| a | b |\n|---|---|\n| 1 | 2 |"})).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    let desc = res.body["description"].as_str().unwrap();
+    assert!(desc.contains("heading") && !desc.contains("\"table\""), "task descriptions have no tables: {desc}");
+    let doc = json!({"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Rich"}]}]}).to_string();
+    let res = create(json!({"project_id": project, "title": "Both", "description": doc, "description_markdown": "**ignored**"})).await;
+    assert_eq!(res.body["description"].as_str(), Some(doc.as_str()));
+    for md in ["", "   \n\n  "] {
+        let res = create(json!({"project_id": project, "title": "Blank", "description_markdown": md})).await;
+        assert_eq!(res.status, StatusCode::OK, "{md:?}: {:?}", res.body);
+    }
+    // Raw HTML / script stays text; oversize input is refused before anything is written.
+    let res = create(json!({"project_id": project, "title": "Html", "description_markdown": "<script>alert(1)</script> [x](javascript:alert(1))"})).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    let desc = res.body["description"].as_str().unwrap();
+    assert!(!desc.contains("\"href\"") && desc.contains("<script>"), "plain text, never a link or markup: {desc}");
+    let res = create(json!({"project_id": project, "title": "Huge", "description_markdown": "a".repeat(100_001)})).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+    let res = create(json!({"project_id": project, "title": "Wrong type", "description_markdown": 42})).await;
+    assert!(res.status.is_client_error());
+    let huge: i64 = t.exec(|db| db.query_row("SELECT COUNT(*) FROM tasks WHERE title IN ('Huge', 'Wrong type')", [], |r| r.get(0)).unwrap());
+    assert_eq!(huge, 0);
 }

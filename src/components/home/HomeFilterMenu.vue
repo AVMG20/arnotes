@@ -7,7 +7,7 @@ import PriorityIcon from '@/components/props/PriorityIcon.vue'
 import StatusIcon from '@/components/props/StatusIcon.vue'
 import ProjectIcon from '@/components/ProjectIcon.vue'
 import type { Priority, ProjectState, Task } from '@/lib/types'
-import { activeFilterCount, columnKey, emptyHomeFilters, shownByDefault, type HomeFilters } from '@/lib/homeFilters'
+import { activeFilterCount, columnKey, columnOverride, emptyHomeFilters, shownByDefault, type HomeFilters } from '@/lib/homeFilters'
 import { PRIORITIES, STATE_CATEGORIES, priorityMeta } from '@/lib/meta'
 import { cn } from '@/lib/utils'
 import { label, project } from '@/stores/workspace'
@@ -50,7 +50,7 @@ const dateRows = computed(() => DATE_ROWS.filter(r => has(`${r.label} ${r.hint} 
 
 // ---------- columns (by name across the projects my tasks are in) ----------
 interface ColumnRow { key: string; name: string; state: ProjectState; count: number; shown: boolean; custom: boolean }
-const columnRows = computed<ColumnRow[]>(() => {
+const allColumnRows = computed<ColumnRow[]>(() => {
   const counts = new Map<number, number>()
   for (const t of props.assigned) if (t.state_id != null) counts.set(t.state_id, (counts.get(t.state_id) ?? 0) + 1)
   const rows = new Map<string, ColumnRow>()
@@ -59,13 +59,14 @@ const columnRows = computed<ColumnRow[]>(() => {
       const key = columnKey(s.name)
       const row = rows.get(key)
       if (row) { row.count += counts.get(s.id) ?? 0; continue }
-      const custom = key in f.value.columns
-      rows.set(key, { key, name: s.name, state: s, count: counts.get(s.id) ?? 0, custom, shown: f.value.columns[key] ?? shownByDefault(s.category) })
+      const override = columnOverride(f.value, key)
+      rows.set(key, { key, name: s.name, state: s, count: counts.get(s.id) ?? 0, custom: override != null, shown: override ?? shownByDefault(s.category) })
     }
   }
   const order = (r: ColumnRow) => STATE_CATEGORIES.findIndex(c => c.id === r.state.category)
-  return [...rows.values()].filter(r => has(r.name)).sort((a, b) => order(a) - order(b) || a.state.position - b.state.position || a.name.localeCompare(b.name))
+  return [...rows.values()].sort((a, b) => order(a) - order(b) || a.state.position - b.state.position || a.name.localeCompare(b.name))
 })
+const columnRows = computed(() => allColumnRows.value.filter(r => has(r.name)))
 const customColumns = computed(() => Object.keys(f.value.columns).length)
 function setColumn(r: ColumnRow, shown: boolean) {
   const columns = { ...f.value.columns }
@@ -99,7 +100,7 @@ const pills = computed(() => {
   if (x.hideNotStarted) arr.push({ key: 'later', text: 'Starting later hidden', clear: () => set({ hideNotStarted: false }) })
   const cols = Object.entries(x.columns)
   if (cols.length) {
-    const name = (k: string) => columnRows.value.find(r => r.key === k)?.name ?? k
+    const name = (k: string) => allColumnRows.value.find(r => r.key === k)?.name ?? k // not narrowed by the panel's search
     const text = cols.map(([k, on]) => `${on ? '+' : '−'}${name(k)}`).join(', ')
     arr.push({ key: 'cols', text: `Columns: ${text}`, clear: () => set({ columns: {} }) })
   }
