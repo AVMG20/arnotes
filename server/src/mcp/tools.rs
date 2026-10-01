@@ -116,6 +116,12 @@ const TOOLS: &[ToolDef] = &[
     ToolDef { name: "add_comment", title: "Add comment", needs: Needs::TaskWrite,
         description: "Comment on a task (Markdown). Watchers are notified like for comments made in the app.",
         schema: || obj(json!({"task": s_ref("Task key like WEB-12, or id"), "markdown": s_str("Comment text in Markdown")}), &["task", "markdown"]) },
+    ToolDef { name: "delete_task", title: "Delete task", needs: Needs::TaskWrite,
+        description: "Move a task (or sub-task) to the project's trash, together with its sub-tasks. Nothing is erased: it can be restored with restore_task (or from the trash in the app) until the trash is emptied, after 30 days by default.",
+        schema: || obj(json!({"task": s_ref("Task key like WEB-12, or id")}), &["task"]) },
+    ToolDef { name: "restore_task", title: "Restore task", needs: Needs::TaskWrite,
+        description: "Bring a task back from the trash, with the sub-tasks that were deleted together with it.",
+        schema: || obj(json!({"task": s_ref("Key or id of the trashed task")}), &["task"]) },
     ToolDef { name: "create_project", title: "Create project", needs: Needs::ProjectCreate,
         description: "Create a project (you become its admin). It gets the default workflow states; the key (task prefix) is derived from the name unless given.",
         schema: || obj(json!({
@@ -225,6 +231,8 @@ impl Ctx {
             "update_task" => self.update_task(args).await,
             "move_task" => self.move_task(args).await,
             "add_comment" => self.add_comment(args).await,
+            "delete_task" => self.delete_task(args).await,
+            "restore_task" => self.restore_task(args).await,
             "create_project" => self.create_project(args).await,
             "list_notes" => self.state.read(move |db| list_notes(db, &a, &args)).await,
             "get_note" => self.state.read(move |db| get_note(db, &a, &args)).await,
@@ -331,6 +339,11 @@ fn project_ref(db: &Connection, a: &TokenAuth, reference: &str) -> Result<Projec
 
 /// Task by key (`WEB-12`) or id; live, in a project visible to the token.
 fn task_ref(db: &Connection, a: &TokenAuth, reference: &str) -> Result<Task, ApiError> {
+    task_ref_in(db, a, reference, false)
+}
+
+/// Like [`task_ref`], but only tasks in the trash (`trashed`) or only live ones.
+fn task_ref_in(db: &Connection, a: &TokenAuth, reference: &str, trashed: bool) -> Result<Task, ApiError> {
     let r = reference.trim().trim_start_matches('#');
     let id: Option<i64> = if let Ok(id) = r.parse::<i64>() { Some(id) } else if let Some((key, seq)) = r.rsplit_once('-') {
         match seq.trim().parse::<i64>() {
@@ -341,8 +354,10 @@ fn task_ref(db: &Connection, a: &TokenAuth, reference: &str) -> Result<Task, Api
     } else { None };
     let not_found = || fail(format!("Task \"{reference}\" not found (use a key like WEB-12)"));
     let id = id.ok_or_else(not_found)?;
-    let task = tasks::get_live_task(db, id).map_err(|_| not_found())?;
+    // Visibility first, so the trash state of tasks the token can't see never leaks.
+    let task = if trashed { tasks::get_task(db, id) } else { tasks::get_live_task(db, id) }.map_err(|_| not_found())?;
     if !visible_projects(db, a)?.contains(&task.project_id) { return Err(not_found()); }
+    if trashed && !crate::trash::is_deleted(db, id)? { return Err(fail(format!("Task \"{reference}\" is not in the trash"))); }
     Ok(task)
 }
 
@@ -749,6 +764,12 @@ fn require_writable(db: &Connection, a: &TokenAuth, project_id: i64) -> Result<(
     Ok(())
 }
 
+/// `WEB-12` for a task.
+fn task_key(db: &Connection, task: &Task) -> Result<String, ApiError> {
+    let prefix: String = db.query_row("SELECT identifier FROM projects WHERE id = ?", [task.project_id], |r| r.get(0))?;
+    Ok(format!("{prefix}-{}", task.seq))
+}
+
 /// Summary returned by task writes.
 fn task_out(db: &Connection, a: &TokenAuth, task_id: i64) -> Result<Value, ApiError> {
     let names = Names::load(db, a.group_id)?;
@@ -884,6 +905,31 @@ impl Ctx {
         }).await?;
         let comment = crate::comments::create_as(&self.state, a.member_id, a.group_id, a.role.clone(), task.id, crate::comments::CreateInput { content, parent_id: None }).await?;
         Ok(json!({"id": comment.id, "task_id": task.id, "created_at": comment.created_at}))
+    }
+
+    async fn delete_task(&self, args: Args) -> Result<Value, ApiError> {
+        let a = self.auth.clone();
+        let a2 = a.clone();
+        let (task, key) = self.state.read(move |db| {
+            let task = task_ref(db, &a2, &req_ref(&args, "task")?)?;
+            require_writable(db, &a2, task.project_id)?;
+            let key = task_key(db, &task)?;
+            Ok((task, key))
+        }).await?;
+        let ids = crate::trash::soft_delete_as(&self.state, a.member_id, a.group_id, a.role.clone(), task.id).await?;
+        Ok(json!({"trashed": key, "title": task.title, "subtasks_trashed": ids.len().saturating_sub(1), "restore": format!("restore_task {{\"task\": \"{key}\"}}")}))
+    }
+
+    async fn restore_task(&self, args: Args) -> Result<Value, ApiError> {
+        let a = self.auth.clone();
+        let a2 = a.clone();
+        let task = self.state.read(move |db| {
+            let task = task_ref_in(db, &a2, &req_ref(&args, "task")?, true)?;
+            require_writable(db, &a2, task.project_id)?;
+            Ok(task)
+        }).await?;
+        let restored = crate::trash::restore_as(&self.state, a.member_id, a.group_id, a.role.clone(), task.id).await?;
+        self.state.read(move |db| task_out(db, &a, restored.id)).await
     }
 
     async fn create_project(&self, args: Args) -> Result<Value, ApiError> {

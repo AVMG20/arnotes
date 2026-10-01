@@ -250,3 +250,7 @@
 /* Global search (CommandPalette.vue): highlighted matches + "jump to comment" flash. */
 .search-mark { border-radius: 2px; background: color-mix(in oklab, var(--primary) 26%, transparent); color: var(--foreground); }
 .search-flash { border-radius: 8px; box-shadow: 0 0 0 2px color-mix(in oklab, var(--primary) 55%, transparent); transition: box-shadow .3s; }
+
+/* Toasts stay clickable while a modal layer (task panel, dialog, menu) disables pointer events on
+   <body>: otherwise "Undo" / "Open" can't be clicked while a task is open. */
+[data-sonner-toaster] { pointer-events: auto; }

@@ -6,27 +6,34 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
 /*
- * A freshly created API key (shown once) plus ready-to-paste setup for Claude Code, Codex and the
- * REST API. Used by Profile → API keys and Workspace settings → Agents.
+ * A freshly created key (shown once) plus ready-to-paste setup. With `client` the setup for that one
+ * client is shown (Workspace settings → API & MCP); without it a switcher offers all of them
+ * (Profile → API keys & MCP, where a personal key serves any of them).
  */
-const props = defineProps<{ token: string; name?: string }>()
+export type KeyClient = 'claude' | 'codex' | 'other' | 'rest'
+const props = defineProps<{ token: string; client?: KeyClient }>()
 
 const origin = window.location.origin
 const endpoint = `${origin}/mcp`
-type Client = 'claude' | 'codex' | 'rest'
-const client = ref<Client>('claude')
-const CLIENTS: { value: Client; label: string }[] = [{ value: 'claude', label: 'Claude Code' }, { value: 'codex', label: 'Codex' }, { value: 'rest', label: 'REST API' }]
+const picked = ref<KeyClient>('claude')
+const client = computed(() => props.client ?? picked.value)
+const CLIENTS: { value: KeyClient; label: string }[] = [{ value: 'claude', label: 'Claude Code' }, { value: 'codex', label: 'Codex' }, { value: 'other', label: 'Other MCP' }, { value: 'rest', label: 'REST API' }]
 
-const snippet = computed(() => {
-  if (client.value === 'claude') return `claude mcp add --transport http arnotes ${endpoint} --header "Authorization: Bearer ${props.token}"`
-  if (client.value === 'codex') return `# ~/.codex/config.toml\n[mcp_servers.arnotes]\nurl = "${endpoint}"\nbearer_token_env_var = "ARNOTES_TOKEN"\n\n# then, in your shell profile:\nexport ARNOTES_TOKEN="${props.token}"`
-  return `curl ${origin}/api/workspace \\\n  -H "Authorization: Bearer ${props.token}"`
-})
-const hint = computed(() => ({
-  claude: 'Run it in a terminal, then check with claude mcp list (or /mcp inside Claude Code).',
-  codex: 'Add the server to your Codex config, set the variable (or load it from a secret manager rather than a plain dotfile), then restart Codex.',
-  rest: 'Projects, tasks, comments, labels, inbox (and notes, if allowed) accept this header; see docs/API.md → API keys.',
+const steps = computed(() => ({
+  claude: { title: 'Run in a terminal', hint: 'Then check it with claude mcp list, or /mcp inside Claude Code. Add --scope user to use it in every project.' },
+  codex: { title: 'Add to ~/.codex/config.toml', hint: 'Codex reads the key from the ARNOTES_TOKEN environment variable (below), then restart Codex.' },
+  other: { title: 'Add a remote MCP server (Streamable HTTP)', hint: 'Any MCP client that supports custom headers works; Claude Desktop can use mcp-remote (docs/MCP.md).' },
+  rest: { title: 'Call the API', hint: 'Send the header with every request to the endpoints in docs/API.md → API keys (projects, tasks, comments, labels, inbox, notes if allowed).' },
 }[client.value]))
+const snippet = computed(() => ({
+  claude: `claude mcp add --transport http arnotes ${endpoint} --header "Authorization: Bearer ${props.token}"`,
+  codex: `[mcp_servers.arnotes]\nurl = "${endpoint}"\nbearer_token_env_var = "ARNOTES_TOKEN"`,
+  other: `URL:    ${endpoint}\nHeader: Authorization: Bearer ${props.token}`,
+  rest: `curl ${origin}/api/workspace \\\n  -H "Authorization: Bearer ${props.token}"`,
+}[client.value]))
+
+// Codex keeps the key out of its config: a second step sets the environment variable.
+const envStep = computed(() => (client.value === 'codex' ? `export ARNOTES_TOKEN="${props.token}"` : null))
 
 const copied = ref<string | null>(null)
 async function copy(text: string, what: string) {
@@ -40,26 +47,39 @@ async function copy(text: string, what: string) {
 
 <template>
   <div class="space-y-3 text-xs">
-    <p class="text-muted-foreground">Copy the key now — it won't be shown again.</p>
-    <div class="flex items-center gap-2">
-      <code class="min-w-0 flex-1 truncate rounded-md bg-muted px-2 py-1.5 text-[11px]">{{ token }}</code>
-      <Button size="sm" variant="outline" class="h-7 text-xs" @click="copy(token, 'token')">
-        <component :is="copied === 'token' ? Check : Copy" class="size-3.5" /> Copy
-      </Button>
+    <div class="space-y-1.5">
+      <p class="font-medium">{{ client === 'rest' ? 'API key' : 'Key' }} <span class="font-normal text-faint">— copy it now, it won't be shown again</span></p>
+      <div class="flex items-center gap-2">
+        <code class="min-w-0 flex-1 truncate rounded-md bg-muted px-2 py-1.5 text-[11px]">{{ token }}</code>
+        <Button size="sm" variant="outline" class="h-7 text-xs" @click="copy(token, 'token')">
+          <component :is="copied === 'token' ? Check : Copy" class="size-3.5" /> Copy
+        </Button>
+      </div>
+      <p v-if="client === 'rest'" class="text-faint">Base URL <code class="text-muted-foreground">{{ origin }}/api</code> · header <code class="text-muted-foreground">Authorization: Bearer &lt;key&gt;</code></p>
     </div>
-    <div class="space-y-2">
-      <div class="inline-flex rounded-md border p-0.5" role="group" aria-label="Connect with">
+    <div class="space-y-1.5">
+      <div v-if="!props.client" class="inline-flex rounded-md border p-0.5" role="group" aria-label="Connect with">
         <button v-for="c in CLIENTS" :key="c.value" type="button" :aria-pressed="client === c.value"
           :class="cn('h-6 rounded px-2.5 text-[11px] font-medium text-muted-foreground hover:text-foreground', client === c.value && 'bg-accent text-foreground')"
-          @click="client = c.value">{{ c.label }}</button>
+          @click="picked = c.value">{{ c.label }}</button>
       </div>
+      <p class="font-medium">{{ steps.title }}</p>
       <div class="relative">
         <pre class="overflow-x-auto whitespace-pre-wrap break-all rounded-md bg-muted p-2 pr-16 text-[11px]">{{ snippet }}</pre>
         <Button size="sm" variant="outline" class="absolute top-1.5 right-1.5 h-6 px-2 text-[11px]" @click="copy(snippet, client)">
           <component :is="copied === client ? Check : Copy" class="size-3" /> Copy
         </Button>
       </div>
-      <p class="text-faint">{{ hint }}</p>
+      <p class="text-faint">{{ steps.hint }}</p>
+    </div>
+    <div v-if="envStep" class="space-y-1.5">
+      <p class="font-medium">Set the key in your shell profile <span class="font-normal text-faint">(or load it from a secret manager)</span></p>
+      <div class="relative">
+        <pre class="overflow-x-auto whitespace-pre-wrap break-all rounded-md bg-muted p-2 pr-16 text-[11px]">{{ envStep }}</pre>
+        <Button size="sm" variant="outline" class="absolute top-1.5 right-1.5 h-6 px-2 text-[11px]" @click="copy(envStep, 'env')">
+          <component :is="copied === 'env' ? Check : Copy" class="size-3" /> Copy
+        </Button>
+      </div>
     </div>
   </div>
 </template>

@@ -124,7 +124,7 @@ const box = 'size-3.5 rounded accent-[var(--primary)]'
       <p class="p-3 text-xs text-muted-foreground">
         Personal keys act as you: connect Claude Code, Codex or any MCP client, or call the REST API from your own scripts.
         A key can never do more than you can.
-        <template v-if="isAdmin">For an assistant with its own name in the workspace, create an <button type="button" class="font-medium text-foreground underline-offset-2 hover:underline" @click="navigate({ name: 'settings' })">agent</button> instead.</template>
+        <template v-if="isAdmin">For an assistant or script with its own name in the workspace, use <button type="button" class="font-medium text-foreground underline-offset-2 hover:underline" @click="navigate({ name: 'settings' })">Workspace settings → API &amp; MCP</button> instead.</template>
       </p>
       <div v-if="loading" class="p-3 text-xs text-faint">Loading…</div>
       <div v-else-if="!tokens.length" class="p-3 text-xs text-faint">No keys yet.</div>

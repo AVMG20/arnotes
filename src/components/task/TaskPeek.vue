@@ -73,6 +73,11 @@ function step(delta: number) {
   if (next) stepTask(next.id)
 }
 
+/** A click on a toast (Undo, Open) is not a click outside: the panel stays open. */
+function keepOpenForToasts(e: Event) {
+  if ((e.target as HTMLElement | null)?.closest?.('[data-sonner-toaster]')) e.preventDefault()
+}
+
 function copyLink() {
   if (!task.value) return
   const url = taskUrl(task.value)
@@ -95,7 +100,7 @@ const viewers = computed(() => (task.value ? viewersOf(task.value.id).map(id => 
 
 <template>
   <Sheet v-model:open="open">
-    <SheetContent :show-close-button="false" @open-auto-focus.prevent overlay-class="bg-black/25" class="w-full gap-0 p-0 sm:max-w-none" :class="resizing && 'select-none'" :style="panelStyle">
+    <SheetContent :show-close-button="false" @open-auto-focus.prevent @interact-outside="keepOpenForToasts" overlay-class="bg-black/25" class="w-full gap-0 p-0 sm:max-w-none" :class="resizing && 'select-none'" :style="panelStyle">
       <div v-if="!isNarrow" role="separator" aria-orientation="vertical" aria-label="Resize task panel" tabindex="0"
         :aria-valuenow="panelWidth" :aria-valuemin="MIN_WIDTH"
         class="group absolute inset-y-0 left-0 z-10 w-2 cursor-col-resize touch-none outline-none" title="Drag to resize · double-click to reset"

@@ -121,7 +121,7 @@ pub fn require_member_access(db: &Connection, member_id: i64, group_id: i64, pro
 pub fn require_assignable(db: &Connection, member_id: i64, group_id: i64, project_id: i64, actor_id: i64) -> Result<(), ApiError> {
     require_member_access(db, member_id, group_id, project_id)?;
     if member_id != actor_id && crate::agents::is_hidden(db, group_id, member_id)? {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "That agent is hidden and can't be assigned. Show it as a member (Workspace settings → Agents) first.".into()));
+        return Err(ApiError(StatusCode::BAD_REQUEST, "That assistant is hidden (or is an API key) and can't be assigned. Show it as a member (Workspace settings → API & MCP) first.".into()));
     }
     Ok(())
 }

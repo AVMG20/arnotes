@@ -248,6 +248,9 @@ pub struct TaskInput {
     pub project_id: i64,
     pub title: String,
     #[serde(default)] pub description: String,
+    /// Markdown alternative to `description` (API clients): converted like MCP input. Ignored
+    /// when `description` is set.
+    #[serde(default)] pub description_markdown: Option<String>,
     #[serde(default)] pub status: Option<String>,
     #[serde(default)] pub priority: Option<String>,
     #[serde(default)] pub assignee_id: Option<i64>,
@@ -270,8 +273,12 @@ pub async fn create_task(State(state): State<AppState>, headers: HeaderMap, Json
 }
 
 /// `create_task` for an already authenticated member (also used by the MCP tools, mcp/tools.rs).
-pub async fn create_task_as(state: &AppState, actor_id: i64, group_id: i64, role: String, input: TaskInput) -> Result<Task, ApiError> {
+pub async fn create_task_as(state: &AppState, actor_id: i64, group_id: i64, role: String, mut input: TaskInput) -> Result<Task, ApiError> {
     let state = state.clone();
+    if let Some(md) = input.description_markdown.take().filter(|_| input.description.is_empty()) {
+        if md.chars().count() > 100_000 { return Err(bad_request("description_markdown is too long")); }
+        input.description = crate::mcp::markdown::to_doc(&md, false); // task descriptions have no tables (like MCP)
+    }
     let title = input.title.trim().to_string();
     if title.is_empty() { return Err(bad_request("Task title is required")); }
     crate::security::clean_line(&title, "Task title", 1, MAX_TITLE)?;

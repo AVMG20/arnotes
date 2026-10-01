@@ -52,7 +52,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 - [x] Browser push / desktop notifications (opt-in) — Profile → Notifications; live inbox events while the tab is hidden, no service worker (so no push when the browser is closed)
 - [ ] Presence everywhere: online dots in sidebar members, cursors/avatars on board cards being viewed
 - [ ] Activity log per project (who changed what), filterable
-- [~] Webhooks + public REST API tokens (personal access tokens) for integrations/agents — personal API keys + MCP server done (`server/src/mcp/`, docs/MCP.md); keys also work on the REST API (`rest_gate`, docs/API.md); workspace agents (Claude / Codex / scripts with their own identity and key, Workspace settings → Agents, `server/src/agents.rs`) (U); webhooks todo
+- [~] Webhooks + public REST API tokens (personal access tokens) for integrations/agents — personal API keys + MCP server done (`server/src/mcp/`, docs/MCP.md); keys also work on the REST API (`rest_gate`, docs/API.md); workspace agents (Claude / Codex / scripts with their own identity and key, Workspace settings → API & MCP, `server/src/agents.rs`) (U); webhooks todo
 - [ ] GitHub integration (link PRs/commits by task key `WR-12`)
 
 ## 4. Accounts, workspaces & admin (L)

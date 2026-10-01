@@ -680,7 +680,7 @@ async fn update_member_role(State(state): State<AppState>, headers: HeaderMap, P
     if role != "Admin" { return Err(forbidden()); }
     if !["Admin", "Member", "Client"].contains(&input.role.as_str()) { return Err(bad_request("Invalid role")); }
     state.clone().write_tx(move |db| {
-        if agents::is_agent(&db, group_id, id)? { return Err(bad_request("Agents are managed in Workspace settings → Agents")); }
+        if agents::is_agent(&db, group_id, id)? { return Err(bad_request("MCP connections and API keys are managed in Workspace settings → API & MCP")); }
         // Never leave a workspace without an Admin (covers self-demotion of the last Admin).
         if input.role != "Admin" { workspace_admin::ensure_admin_remains(&db, group_id, id)?; }
         if db.execute("UPDATE group_members SET role=? WHERE group_id=? AND member_id=?", params![input.role, group_id, id])? == 0 { return Err(not_found()); }
@@ -898,7 +898,8 @@ fn build_app(state: AppState) -> Router {
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(axum::middleware::from_fn_with_state(state.clone(), security::write_rate_limit)) // per-member write limit (after api_guard)
         .layer(axum::middleware::from_fn_with_state(state, security::require_session)) // 401 unless signed in (public routes excepted)
-        .layer(axum::middleware::from_fn(security::api_guard));
+        .layer(axum::middleware::from_fn(security::api_guard))
+        .layer(axum::middleware::from_fn(security::api_cors)); // CORS for API-key clients (outermost)
     let static_dir = env::var("STATIC_DIR").unwrap_or_else(|_| "../dist".into());
     let app = Router::new()
         .nest("/api", api)

@@ -14,7 +14,8 @@ read your boards and notes and create, move and edit tasks **as you**. Code: `se
 
 Two kinds of keys, both `arnotes_mcp_…`, both usable on `/mcp` and on the REST API (docs/API.md):
 
-- **Agents** (Workspace settings → **Agents**, Admins): a named identity such as *Claude* or *Codex* with its
+- **MCP connections** (Workspace settings → **API & MCP** → *Connect assistant*, Admins; pick Claude Code, Codex
+  or another client and the dialog shows that client's setup): a named identity such as *Claude* or *Codex* with its
   own key. It acts as itself (comments, activity and "created by" show its name), reaches only the
   projects you pick (all, including new ones, or specific ones; can edit or read only; notes optional) and,
   with **Show as member**, appears in Members and can be assigned tasks and @mentioned. Hidden agents
@@ -95,6 +96,8 @@ are limited to http/https/mailto, `#tags` stay plain text, mentions come out as 
 | `update_task {task, title?, description_markdown?, state?, assignee?, priority?, due_date?, start_date?, labels?, estimate?}` | changes | Edit fields; `null` clears |
 | `move_task {task, state?, project?, position?: top\|bottom, before?, after?}` | changes | Change column / order, or move to another project |
 | `add_comment {task, markdown}` | changes | Comment (notifies watchers) |
+| `delete_task {task}` | changes | Move a task and its sub-tasks to the trash (restorable) |
+| `restore_task {task}` | changes | Bring a trashed task back, with the sub-tasks trashed together with it |
 | `create_project {name, description?, key?, color?, icon?}` | changes + all projects | New project with the default states; you become its admin (Admins/Members only) |
 | `list_notes {query?, tags?, limit?}` | notes | Notes, newest first (full-text `query`) |
 | `get_note {note}` | notes | Note as Markdown |

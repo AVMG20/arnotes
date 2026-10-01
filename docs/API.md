@@ -6,7 +6,7 @@ workspace resource is scoped to the session's **active group** (workspace). Erro
 ### API keys (scripts, integrations)
 Send `Authorization: Bearer arnotes_mcp_…` instead of the cookie (`server/src/mcp/tokens.rs` `rest_gate`).
 The same key also works on `POST /mcp` (docs/MCP.md). Keys come from Profile → API keys & MCP (acts as
-you) or Workspace settings → Agents (acts as the agent, e.g. "Claude"; see `server/src/agents.rs`).
+you) or Workspace settings → API & MCP (acts as the agent, e.g. "Claude"; see `server/src/agents.rs`).
 - The request runs as the key's owner in the key's workspace; cookies are ignored when a key is sent, and
   no Origin header is needed. Project roles apply exactly as for the owner.
 - Available: `GET /workspace`, `GET /me`, `/projects…`, `/tasks…`, `/fields…`, `/states…`, `/relations…`,
@@ -18,12 +18,19 @@ you) or Workspace settings → Agents (acts as the agent, e.g. "Claude"; see `se
   burst / 5 per second per key (`429`), on top of the per-member write limit below.
 
 Example: `curl https://arnotes.example.com/api/workspace -H "Authorization: Bearer $ARNOTES_TOKEN"`.
+- CORS: keyed requests may come from any origin (preflights are answered, responses carry
+  `Access-Control-Allow-Origin: *`, never `Allow-Credentials`), so a userscript on another site can call
+  the API with a key. Cookie sessions stay same-origin only.
+- `POST /tasks` also takes `description_markdown` (Markdown → rich text, like MCP) instead of `description`.
 
-### Agents (`/agents`, workspace Admins, cookie session only)
+### Workspace connections (`/agents`, workspace Admins, cookie session only)
+Workspace settings → API & MCP: MCP connections (`kind: "mcp"`, `client: "claude"|"codex"|"other"`, may be shown
+as a member) and API keys (`kind: "api"`, never listed as a member). `kind`/`client` only drive the UI; every key
+works on both `/mcp` and the REST API.
 An agent is a workspace identity with its own key: a member account that can't sign in (role Member,
 `agent: true` in `GET /workspace` members; `hidden: true` when not shown as a member).
 - `GET /agents` → `[{id, name, color, listed, all_projects, project_ids, access, notes, notes_access, key: {prefix, created_at, last_used_at} | null, created_at}]`
-- `POST /agents {name, color, listed, projects: "all" | number[], access: "read"|"write", notes: "none"|"all", notes_access}` → agent + `token` (shown once)
+- `POST /agents {kind, client, name, color, listed, projects: "all" | number[], access: "read"|"write", notes: "none"|"all", notes_access}` → agent + `token` (shown once)
 - `PUT /agents/{id}` (same body) → agent; `POST /agents/{id}/key` → agent + new `token` (old key revoked); `DELETE /agents/{id}` → 204
 - Project access is ordinary `project_members` rows (editor, viewer when read-only); "all projects" agents
   also join every new project. Hidden agents can't be assigned or added as watchers (`400`).

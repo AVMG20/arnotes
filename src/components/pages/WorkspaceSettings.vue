@@ -100,7 +100,7 @@ async function addLabel() {
         </label>
       </section>
 
-      <!-- Agents: Claude / Codex / scripts with their own API + MCP key (admins) -->
+      <!-- API & MCP: assistants (MCP) and scripts (API keys) with their own identity + key (admins) -->
       <WorkspaceAgents v-if="isAdmin" />
 
       <!-- Labels -->

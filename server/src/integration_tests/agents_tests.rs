@@ -217,3 +217,56 @@ async fn agent_audit_fixes() {
 fn res_id(ws: &Res, title: &str) -> i64 {
     ws.body["tasks"].as_array().unwrap().iter().find(|t| t["title"] == title).unwrap()["id"].as_i64().unwrap()
 }
+
+#[tokio::test]
+async fn api_keys_are_never_listed_and_mcp_keeps_its_client() {
+    let t = &TestApp::new(143);
+    let (_, _, admin, _) = t.workspace("agentkinds").await;
+    let mut body = agent_body("Asana import", json!("all"), "write", true);
+    body["kind"] = json!("api");
+    let res = t.call("POST", "/api/agents", Some(&admin), Some(body)).await;
+    assert_eq!((res.body["kind"].as_str(), res.body["client"].as_str(), res.body["listed"].as_bool()), (Some("api"), Some(""), Some(false)));
+    let mut body = agent_body("Codex", json!("all"), "write", true);
+    body["client"] = json!("codex");
+    let res = t.call("POST", "/api/agents", Some(&admin), Some(body)).await;
+    assert_eq!((res.body["kind"].as_str(), res.body["client"].as_str(), res.body["listed"].as_bool()), (Some("mcp"), Some("codex"), Some(true)));
+    // An update that leaves kind/client out keeps the stored ones (an older client).
+    let api_id: i64 = t.exec(|db| db.query_row("SELECT member_id FROM agents WHERE kind='api'", [], |r| r.get(0)).unwrap());
+    let res = t.call("PUT", &format!("/api/agents/{api_id}"), Some(&admin), Some(json!({"name": "Asana import", "color": "#64748b", "listed": true, "projects": "all", "access": "write"}))).await;
+    assert_eq!((res.body["kind"].as_str(), res.body["listed"].as_bool()), (Some("api"), Some(false)), "{:?}", res.body);
+    let mut body = agent_body("Bad", json!("all"), "write", true);
+    body["kind"] = json!("webhook");
+    assert_eq!(t.call("POST", "/api/agents", Some(&admin), Some(body)).await.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn api_keys_work_cross_origin_but_cookies_do_not() {
+    let t = &TestApp::new(144);
+    let (_, _, admin, project) = t.workspace("cors").await;
+    let key = personal_key(t, &admin, json!({"projects":"all","project_access":"write","notes":"none","notes_access":"read"})).await;
+    let asana = "https://app.asana.com";
+
+    // Preflight: allowed for the key header, never with credentials.
+    let pre = t.send(&t.app, Request::builder().method("OPTIONS").uri("/api/tasks").header("host", "localhost:3001").header("origin", asana)
+        .header("access-control-request-method", "POST").header("access-control-request-headers", "authorization, content-type").body(Body::empty()).unwrap()).await;
+    assert_eq!(pre.status, StatusCode::NO_CONTENT);
+    assert_eq!(pre.headers.get("access-control-allow-origin").unwrap(), "*");
+    assert!(pre.headers.get("access-control-allow-headers").unwrap().to_str().unwrap().contains("authorization"));
+    assert!(pre.headers.get("access-control-allow-credentials").is_none());
+
+    // A keyed write from another origin works (Markdown description converted) and is readable.
+    let res = t.send(&t.app, Request::builder().method("POST").uri("/api/tasks").header("host", "localhost:3001").header("origin", asana)
+        .header("authorization", format!("Bearer {key}")).header("content-type", "application/json")
+        .body(Body::from(json!({"project_id": project, "title": "From Asana", "description_markdown": "Hello **world**\n\n- one\n- two"}).to_string())).unwrap()).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    assert_eq!(res.headers.get("access-control-allow-origin").unwrap(), "*");
+    let desc = res.body["description"].as_str().unwrap();
+    assert!(desc.contains("\"bold\"") && desc.contains("bulletList"), "{desc}");
+
+    // The same write with the session cookie instead of a key is still refused cross-origin.
+    let res = t.send(&t.app, Request::builder().method("POST").uri("/api/tasks").header("host", "localhost:3001").header("origin", asana)
+        .header("cookie", &admin).header("content-type", "application/json")
+        .body(Body::from(json!({"project_id": project, "title": "Nope"}).to_string())).unwrap()).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    assert!(res.headers.get("access-control-allow-origin").is_none());
+}

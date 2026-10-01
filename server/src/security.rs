@@ -423,7 +423,10 @@ pub async fn api_guard(mut req: Request, next: Next) -> Response {
         .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
     let mutating = !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS);
 
-    if (mutating || is_upgrade) && !origin_allowed(req.headers()) {
+    // API-key requests carry no ambient credentials (cookies are ignored for them), so they may
+    // come from any origin, e.g. a userscript on another site (CORS: `api_cors`).
+    let keyed = crate::mcp::tokens::api_key(req.headers()).is_some();
+    if (mutating || is_upgrade) && !keyed && !origin_allowed(req.headers()) {
         return json_error(StatusCode::FORBIDDEN, "Cross-origin request blocked");
     }
     if mutating {
@@ -438,6 +441,31 @@ pub async fn api_guard(mut req: Request, next: Next) -> Response {
 
     let mut res = next.run(req).await;
     res.headers_mut().entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-store"));
+    res
+}
+
+/// `/api` middleware (outermost): CORS for API-key clients on other origins. Preflights are
+/// answered here; responses to keyed requests carry `Access-Control-Allow-Origin: *`. Credentials
+/// are never allowed, so a browser can't attach the session cookie cross-origin (a credentialed
+/// preflight fails) and cookie requests keep the Origin check of `api_guard`.
+pub async fn api_cors(req: Request, next: Next) -> Response {
+    let any = HeaderValue::from_static("*");
+    if req.method() == Method::OPTIONS && req.headers().contains_key(header::ACCESS_CONTROL_REQUEST_METHOD) {
+        let mut res = StatusCode::NO_CONTENT.into_response();
+        let h = res.headers_mut();
+        h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, any);
+        h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE"));
+        h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("authorization, content-type"));
+        h.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));
+        return res;
+    }
+    let keyed = crate::mcp::tokens::api_key(req.headers()).is_some();
+    let mut res = next.run(req).await;
+    if keyed {
+        let h = res.headers_mut();
+        h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, any);
+        h.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("Retry-After, Content-Disposition"));
+    }
     res
 }
 

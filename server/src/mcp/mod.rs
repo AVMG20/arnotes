@@ -75,7 +75,7 @@ async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Bytes) 
         return http_error(StatusCode::FORBIDDEN, "Cross-origin request blocked");
     }
     let Some(token) = tokens::bearer(&headers) else {
-        return unauthorized("Missing bearer token. Create an API key in Arnotes (Profile → API keys & MCP, or Workspace settings → Agents) and send it as `Authorization: Bearer arnotes_mcp_…`.");
+        return unauthorized("Missing bearer token. Create an API key in Arnotes (Profile → API keys & MCP, or Workspace settings → API & MCP) and send it as `Authorization: Bearer arnotes_mcp_…`.");
     };
     let token = token.to_string();
     let auth = match state.read(move |db| Ok(tokens::authenticate(db, &token)?)).await {

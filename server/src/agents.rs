@@ -1,5 +1,6 @@
-//! Workspace agents (`/api/agents`, workspace Admins): named identities such as "Claude", "Codex"
-//! or an import script, each with its own API / MCP key. Managed in Workspace settings → Agents.
+//! Workspace connections (`/api/agents`, workspace Admins), Workspace settings → API & MCP: MCP
+//! connections (an AI assistant such as Claude or Codex, `kind = mcp`) and API keys (a script,
+//! `kind = api`), each a named identity with its own key.
 //!
 //! * An agent is a member account that can't sign in (no password) and belongs to one workspace,
 //!   with workspace role Member. Everything it does is attributed to it by name.
@@ -35,7 +36,20 @@ pub fn init_schema(db: &Connection) -> rusqlite::Result<()> {
            created_at TEXT NOT NULL DEFAULT (datetime('now'))
          );
          CREATE INDEX IF NOT EXISTS idx_agents_group ON agents(group_id);",
-    )
+    )?;
+    // What the connection is for (presentation only; every key works on /mcp and the REST API):
+    // `mcp` + client (claude / codex / other), or `api` (a script: never listed as a member).
+    if !crate::db::has_column(db, "agents", "kind")? {
+        db.execute("ALTER TABLE agents ADD COLUMN kind TEXT NOT NULL DEFAULT 'mcp'", [])?;
+    }
+    if !crate::db::has_column(db, "agents", "client")? {
+        db.execute("ALTER TABLE agents ADD COLUMN client TEXT NOT NULL DEFAULT 'other'", [])?;
+        // Agents made before the column existed: guess the client from the name.
+        db.execute_batch(
+            "UPDATE agents SET client='claude' WHERE member_id IN (SELECT id FROM members WHERE lower(name) LIKE '%claude%');
+             UPDATE agents SET client='codex' WHERE member_id IN (SELECT id FROM members WHERE lower(name) LIKE '%codex%');")?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -87,6 +101,10 @@ pub struct Agent {
     id: i64,
     name: String,
     color: String,
+    /// `mcp` (an AI assistant) or `api` (a script).
+    kind: String,
+    /// MCP client the setup is shown for: claude | codex | other ("" for API keys).
+    client: String,
     listed: bool,
     all_projects: bool,
     /// Live projects the agent can access now (its `project_members` rows).
@@ -110,6 +128,9 @@ pub struct WithKey {
 pub struct AgentInput {
     name: String,
     color: String,
+    /// mcp | api; missing on update = keep the stored one (missing on create = mcp).
+    #[serde(default)] kind: Option<String>,
+    #[serde(default)] client: Option<String>,
     #[serde(default = "yes")] listed: bool,
     /// `"all"` or a list of project ids.
     projects: ProjectScope,
@@ -125,11 +146,21 @@ fn access_str(a: Access) -> &'static str { if a == Access::Write { "write" } els
 fn parse_access(s: &str) -> Access { if s == "write" { Access::Write } else { Access::Read } }
 
 /// The validated input: clean name/colour, deduped project ids.
-struct Settings { name: String, color: String, listed: bool, all_projects: bool, project_ids: Vec<i64>, access: Access, notes: NoteWord, notes_access: Access }
+struct Settings { name: String, color: String, kind: String, client: String, listed: bool, all_projects: bool, project_ids: Vec<i64>, access: Access, notes: NoteWord, notes_access: Access }
 
-fn validate(input: AgentInput) -> Result<Settings, ApiError> {
-    let name = security::clean_line(&input.name, "Agent name", 1, 60)?;
+/// `stored`: the agent's current kind / client, used when an update leaves them out.
+fn validate(input: AgentInput, stored: Option<(String, String)>) -> Result<Settings, ApiError> {
+    let name = security::clean_line(&input.name, "Name", 1, 60)?;
     let color = security::clean_color(&input.color)?;
+    let (stored_kind, stored_client) = stored.unwrap_or_else(|| ("mcp".into(), "other".into()));
+    let input_kind = input.kind.clone().unwrap_or(stored_kind);
+    let input_client = input.client.clone().unwrap_or(stored_client);
+    let (kind, client) = match (input_kind.as_str(), input_client.as_str()) {
+        ("api", _) => ("api", ""),
+        ("mcp", c @ ("claude" | "codex" | "other")) => ("mcp", c),
+        ("mcp", "") => ("mcp", "other"),
+        _ => return Err(bad_request("kind must be mcp (client claude | codex | other) or api")),
+    };
     let (all_projects, project_ids) = match input.projects {
         ProjectScope::Named(AllWord::All) => (true, Vec::new()),
         ProjectScope::Ids(ids) => {
@@ -141,7 +172,10 @@ fn validate(input: AgentInput) -> Result<Settings, ApiError> {
         }
     };
     let notes_access = if input.notes == NoteWord::None { Access::Read } else { input.notes_access };
-    Ok(Settings { name, color, listed: input.listed, all_projects, project_ids, access: input.access, notes: input.notes, notes_access })
+    // An API key belongs to a script: never a member in the people lists.
+    let listed = input.listed && kind == "mcp";
+    let (kind, client) = (kind.to_string(), client.to_string());
+    Ok(Settings { name, color, kind, client, listed, all_projects, project_ids, access: input.access, notes: input.notes, notes_access })
 }
 
 /// The key's scopes: project access is decided by the agent's project membership (so "all" here),
@@ -203,14 +237,14 @@ pub fn require_workspace_wide(db: &Connection, group_id: i64, member_id: i64) ->
 
 fn load(db: &Connection, group_id: i64, id: i64) -> Result<Agent, ApiError> {
     let row = db.query_row(
-        "SELECT m.id, m.name, m.color, a.listed, a.all_projects, a.access, a.notes, a.notes_access, a.created_at
+        "SELECT m.id, m.name, m.color, a.listed, a.all_projects, a.access, a.notes, a.notes_access, a.created_at, a.kind, a.client
          FROM agents a JOIN members m ON m.id=a.member_id JOIN group_members gm ON gm.group_id=a.group_id AND gm.member_id=a.member_id
          WHERE a.group_id=? AND a.member_id=?",
         params![group_id, id],
         |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?, r.get::<_, bool>(4)?,
-                r.get::<_, String>(5)?, r.get::<_, String>(6)?, r.get::<_, String>(7)?, r.get::<_, String>(8)?)),
+                r.get::<_, String>(5)?, r.get::<_, String>(6)?, r.get::<_, String>(7)?, r.get::<_, String>(8)?, r.get::<_, String>(9)?, r.get::<_, String>(10)?)),
     ).optional()?.ok_or_else(not_found)?;
-    let (id, name, color, listed, all_projects, access, notes, notes_access, created_at) = row;
+    let (id, name, color, listed, all_projects, access, notes, notes_access, created_at, kind, client) = row;
     let project_ids = db.prepare(
         "SELECT pm.project_id FROM project_members pm JOIN projects p ON p.id=pm.project_id
          WHERE pm.member_id=? AND p.group_id=? AND p.archived_at IS NULL ORDER BY pm.project_id")?
@@ -219,7 +253,7 @@ fn load(db: &Connection, group_id: i64, id: i64) -> Result<Agent, ApiError> {
         "SELECT prefix, created_at, last_used_at FROM mcp_tokens WHERE member_id=? AND group_id=? AND revoked_at IS NULL ORDER BY id DESC LIMIT 1",
         params![id, group_id], |r| Ok(AgentKey { prefix: r.get(0)?, created_at: r.get(1)?, last_used_at: r.get(2)? })).optional()?;
     Ok(Agent {
-        id, name, color, listed, all_projects, project_ids, access: parse_access(&access),
+        id, name, color, client: if kind == "api" { String::new() } else { client }, kind, listed, all_projects, project_ids, access: parse_access(&access),
         notes: if notes == "all" { NoteWord::All } else { NoteWord::None }, notes_access: parse_access(&notes_access), key, created_at,
     })
 }
@@ -233,7 +267,7 @@ fn rotate_key(db: &Connection, group_id: i64, id: i64, s: &Settings) -> Result<S
 
 fn settings_of(a: &Agent) -> Settings {
     Settings {
-        name: a.name.clone(), color: a.color.clone(), listed: a.listed, all_projects: a.all_projects, project_ids: a.project_ids.clone(),
+        name: a.name.clone(), color: a.color.clone(), kind: a.kind.clone(), client: a.client.clone(), listed: a.listed, all_projects: a.all_projects, project_ids: a.project_ids.clone(),
         access: a.access, notes: a.notes, notes_access: a.notes_access,
     }
 }
@@ -250,13 +284,13 @@ pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> ApiResul
     }).await
 }
 
-/// `POST /agents {name, color, listed, projects, access, notes, notes_access}` → the agent + its key (once).
+/// `POST /agents {name, color, kind: mcp|api, client: claude|codex|other, listed, projects, access, notes, notes_access}` → the agent + its key (once).
 pub async fn create(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<AgentInput>) -> ApiResult<WithKey> {
     let (actor, group_id) = require_admin(&state, &headers)?;
-    let s = validate(input)?;
+    let s = validate(input, None)?;
     state.clone().write_tx(move |db| {
         let count: i64 = db.query_row("SELECT COUNT(*) FROM agents WHERE group_id=?", [group_id], |r| r.get(0))?;
-        if count >= MAX_AGENTS { return Err(bad_request("A workspace can have up to 20 agents")); }
+        if count >= MAX_AGENTS { return Err(bad_request("A workspace can have up to 20 MCP connections and API keys")); }
         // Agents never sign in: an unguessable address on the reserved `.invalid` TLD and a password
         // hash that matches nothing ('!' is not a PHC string, so login always fails).
         let email = format!("agent-{}@agents.arnotes.invalid", &security::random_token()[..24]);
@@ -264,8 +298,8 @@ pub async fn create(State(state): State<AppState>, headers: HeaderMap, Json(inpu
         let id = db.last_insert_rowid();
         db.execute("INSERT INTO group_members(group_id, member_id, role) VALUES(?, ?, 'Member')", params![group_id, id])?;
         db.execute(
-            "INSERT INTO agents(member_id, group_id, listed, all_projects, access, notes, notes_access, created_by) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
-            params![id, group_id, s.listed, s.all_projects, access_str(s.access), if s.notes == NoteWord::All { "all" } else { "none" }, access_str(s.notes_access), actor])?;
+            "INSERT INTO agents(member_id, group_id, kind, client, listed, all_projects, access, notes, notes_access, created_by) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![id, group_id, s.kind, s.client, s.listed, s.all_projects, access_str(s.access), if s.notes == NoteWord::All { "all" } else { "none" }, access_str(s.notes_access), actor])?;
         sync_projects(db, group_id, id, &s)?;
         let token = rotate_key(db, group_id, id, &s)?;
         state.emit(serde_json::json!({"type":"member_changed","group_id":group_id,"actor_id":actor}));
@@ -276,13 +310,14 @@ pub async fn create(State(state): State<AppState>, headers: HeaderMap, Json(inpu
 /// `PUT /agents/{id}` (same body as create) → the agent. The key keeps working with the new scope.
 pub async fn update(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<AgentInput>) -> ApiResult<Agent> {
     let (actor, group_id) = require_admin(&state, &headers)?;
-    let s = validate(input)?;
     state.clone().write_tx(move |db| {
         require_agent(db, group_id, id)?;
+        let stored = db.query_row("SELECT kind, client FROM agents WHERE member_id=? AND group_id=?", params![id, group_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let s = validate(input, Some(stored))?;
         db.execute("UPDATE members SET name=?, color=? WHERE id=?", params![s.name, s.color, id])?;
         db.execute(
-            "UPDATE agents SET listed=?, all_projects=?, access=?, notes=?, notes_access=? WHERE member_id=? AND group_id=?",
-            params![s.listed, s.all_projects, access_str(s.access), if s.notes == NoteWord::All { "all" } else { "none" }, access_str(s.notes_access), id, group_id])?;
+            "UPDATE agents SET kind=?, client=?, listed=?, all_projects=?, access=?, notes=?, notes_access=? WHERE member_id=? AND group_id=?",
+            params![s.kind, s.client, s.listed, s.all_projects, access_str(s.access), if s.notes == NoteWord::All { "all" } else { "none" }, access_str(s.notes_access), id, group_id])?;
         sync_projects(db, group_id, id, &s)?;
         db.execute("UPDATE mcp_tokens SET name=?, scopes=? WHERE member_id=? AND revoked_at IS NULL",
             params![s.name, serde_json::to_string(&scopes_of(&s)).unwrap_or_default(), id])?;

@@ -91,7 +91,7 @@ async fn mcp_handshake_auth_and_transport_rules() {
     assert_eq!(note.status, StatusCode::ACCEPTED);
     assert_eq!(rpc(t, &token, "ping", json!({})).await.body["result"], json!({}));
     let names = tool_names(t, &token).await;
-    for n in ["list_projects", "get_board", "list_tasks", "get_task", "create_task", "update_task", "move_task", "add_comment", "create_project", "list_notes", "get_note", "create_note", "update_note", "search"] {
+    for n in ["list_projects", "get_board", "list_tasks", "get_task", "create_task", "update_task", "move_task", "add_comment", "delete_task", "restore_task", "create_project", "list_notes", "get_note", "create_note", "update_note", "search"] {
         assert!(names.contains(&n.to_string()), "{n} in {names:?}");
     }
     let listed = rpc(t, &token, "tools/list", json!({})).await;
@@ -149,7 +149,7 @@ async fn mcp_scopes_never_exceed_the_token_or_its_owner() {
     // Specific projects + read-only.
     let (_, ro) = make_token(t, &admin, scopes(json!([web]), "read", json!("none"), "read")).await;
     let names = tool_names(t, &ro).await;
-    assert!(!names.iter().any(|n| ["create_task", "update_task", "move_task", "add_comment", "create_project", "list_notes", "get_note", "create_note", "update_note"].contains(&n.as_str())), "{names:?}");
+    assert!(!names.iter().any(|n| ["create_task", "update_task", "move_task", "add_comment", "delete_task", "restore_task", "create_project", "list_notes", "get_note", "create_note", "update_note"].contains(&n.as_str())), "{names:?}");
     // Writing to specific projects only: no new projects (they'd be outside the token's scope).
     let (_, picked_projects) = make_token(t, &admin, scopes(json!([web]), "write", json!("none"), "read")).await;
     assert!(!tool_names(t, &picked_projects).await.contains(&"create_project".to_string()));
@@ -305,4 +305,43 @@ async fn mcp_task_and_note_writes_fire_the_usual_events() {
     assert!(!err, "{private}");
     assert_eq!((private["visibility"].as_str(), private["project_id"].clone()), (Some("private"), Value::Null));
     assert!(tool(t, &token, "update_note", json!({"note": nid, "visibility": "project"})).await.0, "project sharing needs a project");
+}
+
+#[tokio::test]
+async fn mcp_delete_task_moves_it_to_the_trash() {
+    let t = &TestApp::new(97);
+    let (_, _, admin, project) = t.workspace("mcpdel").await;
+    let parent = t.task(&admin, project, "Parent").await["id"].as_i64().unwrap();
+    let child = t.call("POST", "/api/tasks", Some(&admin), Some(json!({"project_id": project, "title": "Child", "parent_id": parent}))).await.body["id"].as_i64().unwrap();
+    let (_, token) = make_token(t, &admin, full()).await;
+    let deleted = |id: i64| t.exec(|db| db.query_row("SELECT deleted_at IS NOT NULL FROM tasks WHERE id=?", [id], |r| r.get::<_, bool>(0)).unwrap());
+
+    // Deleting a sub-task trashes only it; deleting the parent takes its sub-tasks along.
+    let (err, out) = tool(t, &token, "delete_task", json!({"task": child})).await;
+    assert!(!err, "{out}");
+    assert!(deleted(child) && !deleted(parent));
+    let (err, out) = tool(t, &token, "restore_task", json!({"task": child})).await;
+    assert!(!err && !deleted(child), "{out}");
+    let key: String = t.exec(|db| db.query_row("SELECT p.identifier || '-' || t.seq FROM tasks t JOIN projects p ON p.id=t.project_id WHERE t.id=?", [parent], |r| r.get(0)).unwrap());
+    let (err, out) = tool(t, &token, "delete_task", json!({"task": key})).await;
+    assert!(!err, "{out}");
+    assert_eq!(out["subtasks_trashed"], 1);
+    assert!(deleted(parent) && deleted(child), "soft delete keeps the rows");
+    let (err, _) = tool(t, &token, "get_task", json!({"task": parent})).await;
+    assert!(err, "trashed tasks are gone from reads");
+    let (err, msg) = tool(t, &token, "delete_task", json!({"task": parent})).await;
+    assert!(err, "{msg}");
+    let (err, out) = tool(t, &token, "restore_task", json!({"task": parent})).await;
+    assert!(!err && !deleted(parent) && !deleted(child), "{out}");
+    let (err, msg) = tool(t, &token, "restore_task", json!({"task": parent})).await;
+    assert!(err && msg.to_string().contains("not in the trash"), "{msg}");
+
+    // Unknown or invisible ids are "not found", never "not in the trash" (no probing).
+    let (err, msg) = tool(t, &token, "restore_task", json!({"task": 999_999})).await;
+    assert!(err && msg.to_string().contains("not found"), "{msg}");
+
+    // Read-only tokens can't delete.
+    let (_, ro) = make_token(t, &admin, scopes(json!("all"), "read", json!("none"), "read")).await;
+    let (err, _) = tool(t, &ro, "delete_task", json!({"task": parent})).await;
+    assert!(err && !deleted(parent));
 }

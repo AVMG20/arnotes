@@ -157,7 +157,7 @@ function confirmRemove(name: string, id: number) {
                 <MemberAvatar :member="m" :size="24" presence />
                 <div class="min-w-0">
                   <div class="truncate font-medium">{{ m.name }} <span v-if="m.id === me?.id" class="text-faint">(you)</span></div>
-                  <div v-if="m.agent" class="truncate text-[11px] text-faint">Agent · works through its API / MCP key</div>
+                  <div v-if="m.agent" class="truncate text-[11px] text-faint">Assistant · connected over MCP</div>
                   <div v-else class="truncate text-[11px] text-faint">{{ m.email }}<template v-if="m.id !== me?.id && presenceLabel(m.id)"> · <span class="text-emerald-600 dark:text-emerald-400">{{ presenceLabel(m.id) }}</span></template></div>
                 </div>
               </div>
@@ -197,7 +197,7 @@ function confirmRemove(name: string, id: number) {
                   <button type="button" class="grid size-7 place-items-center rounded-md text-faint hover:bg-accent hover:text-foreground"><MoreHorizontal class="size-4" /></button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  <DropdownMenuItem v-if="m.agent" @select="navigate({ name: 'settings' })">Manage agent…</DropdownMenuItem>
+                  <DropdownMenuItem v-if="m.agent" @select="navigate({ name: 'settings' })">Manage connection…</DropdownMenuItem>
                   <DropdownMenuItem v-else class="text-destructive focus:text-destructive" @select="confirmRemove(m.name, m.id)">Remove from workspace</DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -208,8 +208,8 @@ function confirmRemove(name: string, id: number) {
       <p v-if="!people.length" class="py-8 text-center text-xs text-faint">No members yet</p>
     </div>
     <p v-if="isAdmin && hiddenAgents" class="mt-1.5 flex items-center gap-1 text-[11px] text-faint">
-      <Bot class="size-3" /> {{ hiddenAgents }} hidden agent{{ hiddenAgents === 1 ? '' : 's' }} not listed here.
-      <button type="button" class="underline-offset-2 hover:text-foreground hover:underline" @click="navigate({ name: 'settings' })">Manage agents</button>
+      <Bot class="size-3" /> {{ hiddenAgents }} background connection{{ hiddenAgents === 1 ? '' : 's' }} (API keys, hidden assistants) not listed here.
+      <button type="button" class="underline-offset-2 hover:text-foreground hover:underline" @click="navigate({ name: 'settings' })">Manage in API &amp; MCP</button>
     </p>
 
     <!-- Pending invites (admins) -->
