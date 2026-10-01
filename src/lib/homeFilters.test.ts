@@ -52,6 +52,9 @@ describe('start dates and columns', () => {
     expect(matchesHomeFilters({ ...task(), status: 'done' }, custom, today, { name: 'Done', category: 'completed' })).toBe(true)
     expect(activeFilterCount(custom)).toBe(2)
     expect(parseHomeFilters({ columns: { 'In Review': false, x: 'yes', '': true } }).columns).toEqual({ 'in review': false })
+    // Column names are free text: one named like an Object.prototype member still follows its default.
+    expect(columnVisible(f, { name: 'Constructor', category: 'completed' }, 'done')).toBe(false)
+    expect(columnVisible(f, { name: 'toString', category: 'completed' }, 'done')).toBe(false)
   })
 })
 

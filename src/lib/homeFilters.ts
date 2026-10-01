@@ -37,10 +37,14 @@ export const shownByDefault = (category: StateCategory) => category !== 'complet
 /** A task's column for filtering: its workflow state, or none (legacy tasks fall back to the status). */
 export interface ColumnRef { name: string; category: StateCategory }
 
+/** The override for a column key, if any (own keys only: a column may be called "constructor"). */
+export const columnOverride = (f: HomeFilters, key: string): boolean | undefined =>
+  (Object.hasOwn(f.columns, key) ? f.columns[key] : undefined)
+
 /** Does a task in this column show up? `status` decides for tasks without a known state. */
 export function columnVisible(f: HomeFilters, column: ColumnRef | undefined, status: Status) {
   if (!column) return !CLOSED_STATUSES.includes(status)
-  return f.columns[columnKey(column.name)] ?? shownByDefault(column.category)
+  return columnOverride(f, columnKey(column.name)) ?? shownByDefault(column.category)
 }
 
 /** Number of active conditions (for the filter chip badge). */
