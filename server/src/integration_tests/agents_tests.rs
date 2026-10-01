@@ -376,3 +376,34 @@ async fn agent_settings_changes_reach_the_live_key() {
     let own_copy = with_key(t, "POST", &format!("/api/tasks/{task}/duplicate"), &key, None, Some(json!({}))).await;
     assert_eq!((own_copy.body["task"]["assignee_id"].clone(), own_copy.body["task"]["fields"][field.to_string()].clone()), (json!(id), json!(id)), "{:?}", own_copy.body);
 }
+
+#[tokio::test]
+async fn description_markdown_edge_cases() {
+    let t = &TestApp::new(147);
+    let (_, _, admin, project) = t.workspace("descmd").await;
+    let create = |body: Value| { let admin = admin.clone(); async move { t.call("POST", "/api/tasks", Some(&admin), Some(body)).await } };
+
+    // Works for cookie sessions too; an explicit description wins; empty / whitespace Markdown is fine.
+    let res = create(json!({"project_id": project, "title": "Md", "description_markdown": "# Heading\n\n| a | b |\n|---|---|\n| 1 | 2 |"})).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    let desc = res.body["description"].as_str().unwrap();
+    assert!(desc.contains("heading") && !desc.contains("\"table\""), "task descriptions have no tables: {desc}");
+    let doc = json!({"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Rich"}]}]}).to_string();
+    let res = create(json!({"project_id": project, "title": "Both", "description": doc, "description_markdown": "**ignored**"})).await;
+    assert_eq!(res.body["description"].as_str(), Some(doc.as_str()));
+    for md in ["", "   \n\n  "] {
+        let res = create(json!({"project_id": project, "title": "Blank", "description_markdown": md})).await;
+        assert_eq!(res.status, StatusCode::OK, "{md:?}: {:?}", res.body);
+    }
+    // Raw HTML / script stays text; oversize input is refused before anything is written.
+    let res = create(json!({"project_id": project, "title": "Html", "description_markdown": "<script>alert(1)</script> [x](javascript:alert(1))"})).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    let desc = res.body["description"].as_str().unwrap();
+    assert!(!desc.contains("\"href\"") && desc.contains("<script>"), "plain text, never a link or markup: {desc}");
+    let res = create(json!({"project_id": project, "title": "Huge", "description_markdown": "a".repeat(100_001)})).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+    let res = create(json!({"project_id": project, "title": "Wrong type", "description_markdown": 42})).await;
+    assert!(res.status.is_client_error());
+    let huge: i64 = t.exec(|db| db.query_row("SELECT COUNT(*) FROM tasks WHERE title IN ('Huge', 'Wrong type')", [], |r| r.get(0)).unwrap());
+    assert_eq!(huge, 0);
+}
