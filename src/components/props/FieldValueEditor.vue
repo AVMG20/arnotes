@@ -43,7 +43,11 @@ function commit() {
 const display = computed(() => {
   const v = value.value
   if (v == null || v === '') return ''
-  if (props.field.kind === 'url') return String(v).replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')
+  if (props.field.kind === 'url') {
+    // Middle-truncate long links (host + start of path … tail); the full URL is in the tooltip.
+    const s = String(v).replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')
+    return s.length > 26 ? `${s.slice(0, 16)}…${s.slice(-6)}` : s
+  }
   if (props.field.kind === 'number') return Number(v).toLocaleString()
   return String(v)
 })
@@ -102,11 +106,11 @@ const TextIcon = computed(() =>({ number: Hash, url: Link2 } as Record<string, t
   <!-- text / number / url -->
   <Popover v-else :open="editing" @update:open="startEdit">
     <PopoverTrigger as-child :disabled="disabled" @click.stop>
-      <button type="button" :class="trigger" :disabled="disabled" :title="field.name">
+      <button type="button" :class="trigger" :disabled="disabled" :title="field.kind === 'url' && value ? String(value) : field.name">
         <TextIcon v-if="variant === 'chip'" class="size-3.5" />
         <span v-if="display" :class="['truncate text-foreground', field.kind === 'number' && variant === 'cell' && 'ml-auto tabular-nums']">{{ display }}</span>
         <span v-else-if="variant === 'chip'">{{ field.name }}</span>
-        <a v-if="field.kind === 'url' && display && safeHref" :href="safeHref" target="_blank" rel="noopener noreferrer"class="text-faint hover:text-primary" @click.stop><ExternalLink class="size-3" /></a>
+        <a v-if="field.kind === 'url' && display && safeHref" :href="safeHref" target="_blank" rel="noopener noreferrer" class="text-faint hover:text-primary" @click.stop><ExternalLink class="size-3" /></a>
       </button>
     </PopoverTrigger>
     <PopoverContent align="start" class="w-64 p-1.5 shadow-pop" @click.stop>
