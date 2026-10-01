@@ -165,3 +165,40 @@ async fn search_follows_writes_and_tag_filters() {
     t.call("PATCH", &format!("/api/notes/{both}"), Some(&cookie), Some(json!({"content": doc.to_string()}))).await;
     assert!(has(&t.search(&cookie, "q=plumber").await, "note", both));
 }
+
+#[tokio::test]
+async fn search_finds_custom_property_values() {
+    let t = &TestApp::new(209);
+    let (_, _, admin, project) = t.workspace("search-props").await;
+    let admin = &admin;
+    let task = t.task(admin, project, "Bypass proof print").await["id"].as_i64().unwrap();
+    let field = |body: Value| async move {
+        let res = t.call("POST", &format!("/api/projects/{project}/fields"), Some(admin), Some(body)).await;
+        assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+        res.body
+    };
+    let asana = field(json!({"name": "Asana", "kind": "text"})).await["id"].as_i64().unwrap();
+    let team = field(json!({"name": "Team", "kind": "select", "options": [{"label": "Marketing", "color": "#ff0000"}]})).await;
+    let (team_id, option) = (team["id"].as_i64().unwrap(), team["options"][0]["id"].as_str().unwrap().to_string());
+    let patch = |fields: Value| async move {
+        let res = t.call("PATCH", &format!("/api/tasks/{task}"), Some(admin), Some(json!({"fields": fields}))).await;
+        assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    };
+    patch(json!({asana.to_string(): "ASANA-1214087720644885", team_id.to_string(): option})).await;
+
+    // Text values and select labels are found, and show up in the snippet.
+    let res = t.search(admin, "q=1214087720644885").await;
+    assert!(has(&res, "task", task), "{:?}", res.body);
+    assert!(res.body["hits"][0]["snippet_segments"].to_string().contains("1214087720644885"));
+    assert!(has(&t.search(admin, "q=marketing").await, "task", task));
+    // Renaming the option, changing and clearing the value are picked up.
+    let opts = json!({"options": [{"id": option, "label": "Growth", "color": "#ff0000"}]});
+    assert_eq!(t.call("PUT", &format!("/api/fields/{team_id}"), Some(admin), Some(opts)).await.status, StatusCode::OK);
+    assert!(has(&t.search(admin, "q=growth").await, "task", task));
+    assert!(!has(&t.search(admin, "q=marketing").await, "task", task));
+    patch(json!({asana.to_string(): "ASANA-99887766"})).await;
+    assert!(!has(&t.search(admin, "q=1214087720644885").await, "task", task));
+    assert!(has(&t.search(admin, "q=99887766").await, "task", task));
+    patch(json!({asana.to_string(): null})).await;
+    assert!(!has(&t.search(admin, "q=99887766").await, "task", task));
+}

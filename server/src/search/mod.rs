@@ -13,7 +13,8 @@
 //!   note visibility / author; each query recomputes `access::accessible_project_ids` (archived
 //!   projects excluded, Client clamp irrelevant for reading) and applies the notes.rs rules.
 //!   Comments inherit the visibility of their (live) parent task. Trashed tasks and notes are not
-//!   indexed. Private task descriptions are never read.
+//!   indexed. Private task descriptions are never read. Custom property values (text, url,
+//!   number, select labels) are indexed with the task's body.
 mod engine;
 mod text;
 
@@ -95,6 +96,14 @@ pub fn init_schema(db: &Connection) -> rusqlite::Result<()> {
           INSERT INTO search_changes(kind, ref_id) VALUES('member', new.id); END;
         CREATE TRIGGER IF NOT EXISTS search_v1_state_upd AFTER UPDATE OF name ON project_states BEGIN
           INSERT INTO search_changes(kind, ref_id) VALUES('state', new.id); END;
+        CREATE TRIGGER IF NOT EXISTS search_v1_field_value_ins AFTER INSERT ON task_field_values BEGIN
+          INSERT INTO search_changes(kind, ref_id) VALUES('task', new.task_id); END;
+        CREATE TRIGGER IF NOT EXISTS search_v1_field_value_upd AFTER UPDATE OF value ON task_field_values BEGIN
+          INSERT INTO search_changes(kind, ref_id) VALUES('task', new.task_id); END;
+        CREATE TRIGGER IF NOT EXISTS search_v1_field_value_del AFTER DELETE ON task_field_values BEGIN
+          INSERT INTO search_changes(kind, ref_id) VALUES('task', old.task_id); END;
+        CREATE TRIGGER IF NOT EXISTS search_v1_field_options AFTER UPDATE OF options ON fields BEGIN
+          INSERT INTO search_changes(kind, ref_id) SELECT 'task', task_id FROM task_field_values WHERE field_id = new.id; END;
         "#,
     )
 }
@@ -103,9 +112,21 @@ pub fn init_schema(db: &Connection) -> rusqlite::Result<()> {
 // Loading documents from SQLite
 // ---------------------------------------------------------------------------------------------
 
+/// Column 11: the task's searchable custom-property values, `char(31)`-separated: text, url and
+/// number values as stored, select / multi-select as their option labels. Person, date and
+/// checkbox values are left out (people and dates are not words worth matching).
 const TASK_SQL: &str = "SELECT t.id, t.project_id, p.group_id, p.identifier, t.seq, t.title, t.description, t.updated_at,
       COALESCE(s.name, ''), COALESCE(m.name, ''),
-      (SELECT group_concat(l.name, char(31)) FROM task_labels tl JOIN labels l ON l.id = tl.label_id WHERE tl.task_id = t.id)
+      (SELECT group_concat(l.name, char(31)) FROM task_labels tl JOIN labels l ON l.id = tl.label_id WHERE tl.task_id = t.id),
+      (SELECT group_concat(v, char(31)) FROM (
+         SELECT CASE f.kind
+           WHEN 'select' THEN (SELECT json_extract(o.value, '$.label') FROM json_each(f.options) o WHERE json_extract(o.value, '$.id') = json_extract(fv.value, '$'))
+           WHEN 'multi_select' THEN (SELECT group_concat(json_extract(o.value, '$.label'), ' ') FROM json_each(fv.value) sel JOIN json_each(f.options) o ON json_extract(o.value, '$.id') = sel.value)
+           ELSE json_extract(fv.value, '$') END AS v
+         FROM task_field_values fv JOIN fields f ON f.id = fv.field_id
+         WHERE fv.task_id = t.id AND f.kind IN ('text', 'url', 'number', 'select', 'multi_select')
+           AND json_valid(fv.value) AND json_valid(f.options)
+         ORDER BY f.position, f.id))
     FROM tasks t JOIN projects p ON p.id = t.project_id
     LEFT JOIN project_states s ON s.id = t.state_id LEFT JOIN members m ON m.id = t.assignee_id
     WHERE t.deleted_at IS NULL AND p.group_id IS NOT NULL";
@@ -123,11 +144,18 @@ fn task_row(r: &rusqlite::Row) -> rusqlite::Result<DocInput> {
     let labels: Option<String> = r.get(10)?;
     let description: String = r.get(6)?;
     let (state, assignee): (String, String) = (r.get(8)?, r.get(9)?);
+    // Custom properties are searched like the description, after it (so a snippet can show them).
+    let props: Option<String> = r.get(11)?;
+    let mut body = text::plain_text(&description);
+    if let Some(props) = props.filter(|p| !p.trim().is_empty()) {
+        if !body.is_empty() { body.push('\n'); }
+        body.push_str(&props.split('\u{1f}').filter(|v| !v.trim().is_empty()).collect::<Vec<_>>().join(" · "));
+    }
     Ok(DocInput {
         kind: Kind::Task, id: r.get(0)?, project_id: Some(r.get(1)?), group_id: r.get(2)?, task_id: None, author_id: None,
         visibility: String::new(), key: format!("{identifier}-{seq}"), title: r.get(5)?,
         tags: labels.map(|l| l.split('\u{1f}').map(str::to_lowercase).collect()).unwrap_or_default(),
-        meta: format!("{state} {assignee}"), body: text::plain_text(&description), updated_at: r.get(7)?,
+        meta: format!("{state} {assignee}"), body, updated_at: r.get(7)?,
     })
 }
 

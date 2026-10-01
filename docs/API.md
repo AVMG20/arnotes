@@ -602,7 +602,8 @@ per message), 1 MB body, JSON-RPC 2.0
 ## Search (`server/src/search/`)
 `GET /search?q=&types=task,comment,note,project&project_id=&tags=a,b&fuzzy=auto|off&limit=20&offset=0` (any signed-in member of
 the active workspace; 60 burst / 10 per s per member → `429`). One in-memory index over tasks (key `WR-12`, title, description
-plain text, labels, state, assignee), comments (text + author), notes (title, text, `#tags`) and projects (name, identifier,
+plain text, labels, state, assignee, and custom property values: text, URL and number values and select /
+multi-select option labels, indexed after the description so they appear in the snippet), comments (text + author), notes (title, text, `#tags`) and projects (name, identifier,
 description). Private task descriptions are never indexed.
 
 ```ts
