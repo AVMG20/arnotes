@@ -16,7 +16,7 @@ import RichEditor from '@/components/editor/RichEditor.vue'
 import type { FieldValue, Priority, Status } from '@/lib/types'
 import { categoryOfStatus, taskKey } from '@/lib/meta'
 import { stateById, stateForCategory } from '@/stores/states'
-import { createDraft, createTask, data, editableProjects, fieldsFor, memberHasAccess, peekTaskId, project } from '@/stores/workspace'
+import { createDraft, createTask, data, editableProjects, fieldsFor, memberHasAccess, peekTaskId, people, project } from '@/stores/workspace'
 import { toast } from 'vue-sonner'
 
 /** Linear-style "new task" modal driven by `createDraft` (set via newTask()). */
@@ -66,7 +66,7 @@ async function submit() {
   else open.value = false
 }
 function autoGrow(e: Event) { const el = e.target as HTMLTextAreaElement; el.style.height = 'auto'; el.style.height = `${el.scrollHeight}px` }
-const mentionables = computed(() => (form.value.project_id != null ? data.value.members.filter(m => memberHasAccess(m.id, form.value.project_id!)) : []))
+const mentionables = computed(() => (form.value.project_id != null ? people.value.filter(m => memberHasAccess(m.id, form.value.project_id!)) : []))
 </script>
 
 <template>

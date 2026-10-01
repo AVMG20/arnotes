@@ -7,7 +7,7 @@ import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import OptionPicker from '@/components/props/OptionPicker.vue'
 import { del, get, put } from '@/lib/api'
 import type { Member, Task } from '@/lib/types'
-import { canEditTask, data, me, member, memberHasAccess } from '@/stores/workspace'
+import { canEditTask, me, member, memberHasAccess, people } from '@/stores/workspace'
 import { onServerEvent } from '@/stores/realtime'
 
 /**
@@ -22,7 +22,7 @@ const loaded = ref(false)
 const watching = computed(() => me.value != null && ids.value.includes(me.value.id))
 const watchers = computed(() => ids.value.map(id => member(id)).filter((m): m is Member => !!m))
 const canManageOthers = computed(() => canEditTask(props.task))
-const addOptions = computed(() => data.value.members
+const addOptions = computed(() => people.value
   .filter(m => !ids.value.includes(m.id) && memberHasAccess(m.id, props.task.project_id))
   .map(m => ({ value: m.id, label: m.name })))
 

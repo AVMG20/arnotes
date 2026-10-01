@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { UserRound } from '@lucide/vue'
+import { Bot, UserRound } from '@lucide/vue'
 import type { Member } from '@/lib/types'
 import { initials } from '@/lib/meta'
 import { onlineIds } from '@/stores/realtime'
@@ -17,7 +17,8 @@ const title = computed(() => {
   const m = props.member
   if (!m) return 'Unassigned'
   const extra = [online.value && 'online', status.value && (status.value === 'away' ? 'Away' : 'Busy'), m.status_text].filter(Boolean).join(' · ')
-  return extra ? `${m.name} · ${extra}` : m.name
+  const name = m.agent ? `${m.name} (agent)` : m.name
+  return extra ? `${name} · ${extra}` : name
 })
 </script>
 
@@ -25,7 +26,8 @@ const title = computed(() => {
   <span v-if="member" class="relative inline-grid shrink-0 place-items-center rounded-full font-semibold text-white select-none transition-[filter]"
     :class="{ 'grayscale brightness-[.55]': presence === 'dim' && !online }"
     :style="{ width: `${size}px`, height: `${size}px`, background: member.color, fontSize: `${Math.max(8, size * .42)}px` }" :title="title">
-    {{ initials(member.name) }}
+    <Bot v-if="member.agent" :size="Math.round(size * .62)" :stroke-width="2.25" />
+    <template v-else>{{ initials(member.name) }}</template>
     <span v-if="statusDot" class="absolute -right-0.5 -bottom-0.5 rounded-full ring-2 ring-background"
       :class="statusDot === 'busy' ? 'bg-red-500' : 'border-2 border-amber-400 bg-background'"
       :style="{ width: `${Math.max(6, Math.round(size * .36))}px`, height: `${Math.max(6, Math.round(size * .36))}px` }" />

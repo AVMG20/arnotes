@@ -19,6 +19,7 @@ use axum::{extract::DefaultBodyLimit, Extension};
 use tower_http::{catch_panic::CatchPanicLayer, services::{ServeDir, ServeFile}};
 
 mod access;
+mod agents;
 mod ai;
 mod ai_settings;
 mod archive;
@@ -164,6 +165,10 @@ struct Member {
     status: String,
     status_text: String,
     status_until: Option<String>,
+    /// Workspace agent (agents.rs): an API / MCP identity that cannot sign in.
+    #[serde(skip_serializing_if = "std::ops::Not::not")] agent: bool,
+    /// Agent kept out of the people lists (members page, pickers); set on agents only.
+    #[serde(skip_serializing_if = "std::ops::Not::not")] hidden: bool,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -235,6 +240,13 @@ fn cookie_token(headers: &HeaderMap) -> Option<&str> { security::cookie_token(he
 fn session_info(state: &AppState, headers: &HeaderMap) -> Result<security::SessionInfo, ApiError> {
     // Pooled reader: session checks never queue behind writes. The (rare, every 10 min) sliding
     // expiry refresh is written in the background on the writer.
+    // API key (`Authorization: Bearer`, mcp/tokens.rs): its owner in its workspace, cookies ignored.
+    // security::require_session has already applied the key's REST limits (`rest_gate`).
+    if let Some(key) = mcp::tokens::api_key(headers) {
+        let auth = mcp::tokens::authenticate(&*reader(&state.db)?, key)?
+            .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "Invalid, expired or revoked API key".into()))?;
+        return Ok(security::SessionInfo { member_id: auth.member_id, group_id: Some(auth.group_id) });
+    }
     let token = cookie_token(headers).ok_or_else(unauthorized)?;
     let (session, touch) = security::peek_session(&*reader(&state.db)?, token)?.ok_or_else(unauthorized)?;
     if touch {
@@ -493,6 +505,7 @@ fn member_row(row: &rusqlite::Row) -> rusqlite::Result<Member> {
     Ok(Member {
         id: row.get(0)?, name: row.get(1)?, email: row.get(2)?, color: row.get(3)?, role: row.get(4)?,
         status: row.get(5).unwrap_or_else(|_| "active".into()), status_text: row.get(6).unwrap_or_default(), status_until: row.get(7).unwrap_or(None),
+        agent: false, hidden: false,
     })
 }
 fn get_project(db: &Connection, id: i64) -> Result<Project, ApiError> {
@@ -518,6 +531,10 @@ async fn workspace(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
         let mut projects = db.prepare("SELECT id,name,description,color,icon,identifier,lead_id,created_at,property_order FROM projects WHERE group_id=? ORDER BY id")?.query_map([group_id], project_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         projects.retain(|p| visible.contains(&p.id));
         let mut members = db.prepare("SELECT m.id,m.name,m.email,m.color,gm.role,m.status,m.status_text,m.status_until FROM members m JOIN group_members gm ON gm.member_id=m.id WHERE gm.group_id=? ORDER BY m.id")?.query_map([group_id], member_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let agents = agents::listed_by_member(&db, group_id)?;
+        for m in members.iter_mut() {
+            if let Some(&listed) = agents.get(&m.id) { m.agent = true; m.hidden = !listed; }
+        }
         let mut tasks = tasks::list_tasks_for_group(&db, group_id)?;
         tasks.retain(|t| visible.contains(&t.project_id));
         if role == "Client" { restrict_members_for_client(&db, &mut members, member.id, &visible, &tasks)?; }
@@ -591,6 +608,7 @@ pub(crate) async fn create_project_as(state: &AppState, actor_id: i64, group_id:
     validate_project(&input)?;
     let (state, actor_role) = (state.clone(), actor_role.to_string());
     state.clone().write_tx(move |db| {
+        agents::require_workspace_wide(&db, group_id, actor_id)?;
         if let Some(lead_id) = input.lead_id { member_group(&db, lead_id, group_id)?; }
         let identifier = derive_project_identifier(&db, group_id, &name, input.identifier.as_deref(), None)?;
         db.execute("INSERT INTO projects(name,description,color,icon,identifier,lead_id,group_id) VALUES(?,?,?,?,?,?,?)",
@@ -599,6 +617,7 @@ pub(crate) async fn create_project_as(state: &AppState, actor_id: i64, group_id:
         // Project ACL: the creator (and the lead, if any) become project admins.
         access::grant(&db, project.id, actor_id, &actor_role, access::ProjectRole::Admin)?;
         if let Some(lead_id) = input.lead_id { access::grant_lead(&db, group_id, project.id, lead_id)?; }
+        agents::grant_new_project(&db, group_id, project.id)?; // agents with "all projects"
         state.emit(serde_json::json!({"type":"project_changed","group_id":group_id,"project_id":project.id,"actor_id":actor_id}));
         Ok(project)
     }).await
@@ -661,6 +680,7 @@ async fn update_member_role(State(state): State<AppState>, headers: HeaderMap, P
     if role != "Admin" { return Err(forbidden()); }
     if !["Admin", "Member", "Client"].contains(&input.role.as_str()) { return Err(bad_request("Invalid role")); }
     state.clone().write_tx(move |db| {
+        if agents::is_agent(&db, group_id, id)? { return Err(bad_request("Agents are managed in Workspace settings → Agents")); }
         // Never leave a workspace without an Admin (covers self-demotion of the last Admin).
         if input.role != "Admin" { workspace_admin::ensure_admin_remains(&db, group_id, id)?; }
         if db.execute("UPDATE group_members SET role=? WHERE group_id=? AND member_id=?", params![input.role, group_id, id])? == 0 { return Err(not_found()); }
@@ -724,6 +744,7 @@ fn open_state_with(db_path: &str, demo: bool) -> Result<AppState, Box<dyn std::e
     templates::init_schema(&conn)?; // task templates (transfer.rs)
     ai_settings::init_schema(&conn)?; // per-workspace AI key/model/prompt
     mcp::init_schema(&conn)?; // personal MCP tokens (mcp/tokens.rs)
+    agents::init_schema(&conn)?; // workspace agents (after members/groups)
     workspace_admin::init_schema(&conn)?; // group_invites.created_at
     scratchpad::init_schema(&conn)?; // personal Home scratchpad per member + workspace
     search::init_schema(&conn)?; // search change-log triggers (last: they reference the columns above)
@@ -869,7 +890,8 @@ fn build_app(state: AppState) -> Router {
         .route("/system/logs", get(system::logs))
         .route("/system/restore", post(system::restore_upload).layer(DefaultBodyLimit::max(system::MAX_RESTORE_BYTES + 64 * 1024)))
         .merge(transfer::routes()) // duplicate, templates, export/import
-        .merge(mcp::token_routes()) // personal MCP tokens (mcp/tokens.rs)
+        .merge(mcp::token_routes()) // personal API keys (mcp/tokens.rs)
+        .merge(agents::routes()) // workspace agents + their keys (agents.rs)
         .merge(ai_settings::routes()) // workspace AI settings + model list
         .with_state(state.clone())
         // 1 MB JSON bodies; routes that need more (uploads) set their own DefaultBodyLimit.

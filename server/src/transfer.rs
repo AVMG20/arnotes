@@ -615,7 +615,9 @@ impl<'a> Importer<'a> {
             .query_map([group_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?.into_iter().map(|(id, n)| (n.trim().to_lowercase(), id)).collect();
         let label_total = db.query_row("SELECT COUNT(*) FROM labels WHERE group_id=?", [group_id], |r| r.get(0))?;
-        let members: HashMap<String, i64> = db.prepare("SELECT m.email,m.id FROM members m JOIN group_members gm ON gm.member_id=m.id WHERE gm.group_id=?")?
+        // Hidden agents (agents.rs) can't be assigned, so their address is unknown to imports.
+        let members: HashMap<String, i64> = db.prepare("SELECT m.email,m.id FROM members m JOIN group_members gm ON gm.member_id=m.id
+            WHERE gm.group_id=?1 AND NOT EXISTS(SELECT 1 FROM agents a WHERE a.member_id=m.id AND a.group_id=?1 AND a.listed=0)")?
             .query_map([group_id], |r| Ok((r.get::<_, String>(0)?.to_lowercase(), r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(Importer { db, group_id, project_id, create_labels, by_name, by_category, fields: project_fields(db, project_id)?, labels, label_total, planned_labels: HashSet::new(), created_labels: 0, members, access: HashMap::new() })
     }

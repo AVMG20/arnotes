@@ -1,11 +1,13 @@
-//! Personal MCP tokens (`/api/mcp/tokens`, cookie session + CSRF like the rest of `/api`).
+//! API keys (`/api/mcp/tokens`, cookie session + CSRF like the rest of `/api`): personal keys, and
+//! the keys of workspace agents (agents.rs). One key works on `/mcp` and on the REST API (`/api`,
+//! see [`rest_gate`]).
 //!
 //! A token belongs to one member *and* the workspace (group) that was active when it was made.
 //! Only `SHA-256(token)` is stored; the token itself (`arnotes_mcp_<43 base64url chars>`, 256 random
 //! bits) is returned once by `POST`. Scopes narrow what the token may do; the effective right is
 //! always the intersection with the owner's *current* rights (membership, project roles, Client
 //! clamp, archived projects), re-checked on every MCP request.
-use axum::{extract::{Path, State}, http::{HeaderMap, StatusCode}, routing::{delete, get}, Json, Router};
+use axum::{extract::{Path, State}, http::{header, HeaderMap, Method, StatusCode}, routing::{delete, get}, Json, Router};
 use rand_core::{OsRng, RngCore};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -160,6 +162,94 @@ pub fn touch(db: &Connection, token_id: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// `Authorization: Bearer <token>` → the token (not yet validated).
+pub fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
+    let (scheme, token) = value.split_once(' ')?;
+    scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
+}
+
+/// An Arnotes key on an `/api` request (`arnotes_…`, valid or not). Other bearer tokens, e.g. one
+/// injected by an SSO proxy, are not ours and leave the cookie session alone.
+pub fn api_key(headers: &HeaderMap) -> Option<&str> {
+    bearer(headers).filter(|t| t.starts_with("arnotes_"))
+}
+
+/// Stores a new token for `member_id` in `group_id` and returns it with its id (the caller shows it
+/// once). `expires` is an SQLite modifier such as `+30 days`; None = never.
+pub fn issue(db: &Connection, member_id: i64, group_id: i64, name: &str, scopes: &Scopes, expires: Option<String>) -> rusqlite::Result<(String, i64)> {
+    let token = generate();
+    let prefix: String = token.chars().take(TOKEN_PREFIX.len() + 6).collect();
+    db.execute(
+        "INSERT INTO mcp_tokens(member_id, group_id, name, token_hash, prefix, scopes, expires_at)
+         VALUES(?, ?, ?, ?, ?, ?, CASE WHEN ?7 IS NULL THEN NULL ELSE datetime('now', ?7) END)",
+        params![member_id, group_id, name, security::sha256_hex(&token), prefix, serde_json::to_string(scopes).unwrap_or_default(), expires],
+    )?;
+    Ok((token, db.last_insert_rowid()))
+}
+
+// ---------------------------------------------------------------------------------------------
+// REST API access (`Authorization: Bearer arnotes_mcp_…` on /api)
+// ---------------------------------------------------------------------------------------------
+
+/// Per key: 300 requests burst, refilled at 5/s (on top of the per-member write limit).
+const REST_BURST: f64 = 300.0;
+const REST_PER_SEC: f64 = 5.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Area { Projects, Notes, Search }
+
+/// Which part of the REST API a path belongs to; None = not available with a key (sign-in,
+/// workspaces, invites, members, keys, agents, AI, system/admin, websocket, profile changes).
+fn rest_area(path: &str, read: bool) -> Option<Area> {
+    let first = path.trim_start_matches('/').split('/').next().unwrap_or("");
+    match first {
+        "workspace" if path == "/workspace" && read => Some(Area::Projects),
+        "me" if path == "/me" && read => Some(Area::Projects),
+        "projects" | "tasks" | "fields" | "states" | "relations" | "cycles" | "labels" | "comments" | "attachments" | "views" | "templates" | "inbox" => Some(Area::Projects),
+        "notes" | "note-attachments" | "note-comments" => Some(Area::Notes),
+        "search" if read => Some(Area::Search),
+        _ => None,
+    }
+}
+
+fn key_forbidden(message: &str) -> ApiError { ApiError(StatusCode::FORBIDDEN, message.into()) }
+
+/// Authorises an `/api` request made with an API key (security::require_session calls this for
+/// every request carrying a bearer token). The handlers then run as the key's owner in the key's
+/// workspace (`session_info`), so project roles still apply; this adds the key's own limits:
+/// endpoint allowlist, read-only keys, note scope, and a per-key rate limit. Keys limited to
+/// specific projects or notes only work over MCP, where every tool checks that scope.
+pub fn rest_gate(state: &AppState, method: &Method, path: &str, headers: &HeaderMap) -> Result<(), ApiError> {
+    let token = api_key(headers).unwrap_or_default();
+    let auth = {
+        let db = state.db.reader().map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "Database busy".into()))?;
+        authenticate(&db, token)?
+    }.ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "Invalid, expired or revoked API key".into()))?;
+    let read = matches!(*method, Method::GET | Method::HEAD);
+    let area = rest_area(path, read).ok_or_else(|| key_forbidden("This endpoint is not available with an API key"))?;
+    if !auth.scopes.projects_all() {
+        return Err(key_forbidden("This key is limited to specific projects, which only works over MCP. Use a key with all projects (or an agent) for the REST API."));
+    }
+    match area {
+        Area::Projects => if !read && !auth.scopes.project_write() { return Err(key_forbidden("This API key is read-only")); },
+        Area::Notes => {
+            if !auth.scopes.notes_all() { return Err(key_forbidden("This key has no access to notes over the REST API")); }
+            if !read && !auth.scopes.notes_write() { return Err(key_forbidden("This API key can only read notes")); }
+        }
+        // Search also returns notes, so it needs the note scope too.
+        Area::Search => if !auth.scopes.notes_all() { return Err(key_forbidden("Search needs a key with access to all notes")); },
+    }
+    let key = format!("api:{}:{}", state.db.path().display(), auth.token_id);
+    security::limiter().hit(&key, REST_BURST, REST_PER_SEC)
+        .map_err(|retry| ApiError(StatusCode::TOO_MANY_REQUESTS, format!("Too many requests. Try again in {retry} seconds.")))?;
+    if auth.stale {
+        let (db, id) = (state.db.clone(), auth.token_id);
+        tokio::task::spawn_blocking(move || { let _ = touch(&db.writer(), id); });
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------------------------
 // API
 // ---------------------------------------------------------------------------------------------
@@ -271,15 +361,8 @@ pub async fn create(State(state): State<AppState>, headers: HeaderMap, Json(inpu
                 if crate::notes::get_as(db, member.id, group_id, &role, *id).is_err() { return Err(bad_request("One of the selected notes is not available to you")); }
             }
         }
-        let token = generate();
-        let prefix: String = token.chars().take(TOKEN_PREFIX.len() + 6).collect();
-        let expires = input.expires_in_days.map(|d| format!("+{d} days"));
-        db.execute(
-            "INSERT INTO mcp_tokens(member_id, group_id, name, token_hash, prefix, scopes, expires_at)
-             VALUES(?, ?, ?, ?, ?, ?, CASE WHEN ?7 IS NULL THEN NULL ELSE datetime('now', ?7) END)",
-            params![member.id, group_id, name, security::sha256_hex(&token), prefix, serde_json::to_string(&scopes).unwrap_or_default(), expires],
-        )?;
-        let info = load_info(db, db.last_insert_rowid())?;
+        let (token, id) = issue(db, member.id, group_id, &name, &scopes, input.expires_in_days.map(|d| format!("+{d} days")))?;
+        let info = load_info(db, id)?;
         Ok(Json(Created { info, token }))
     }).await
 }

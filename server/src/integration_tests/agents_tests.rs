@@ -1,0 +1,219 @@
+// Integration tests for workspace agents (/api/agents) and API keys on the REST API.
+use super::*;
+
+async fn with_key(t: &TestApp, method: &str, uri: &str, key: &str, cookie: Option<&str>, body: Option<Value>) -> Res {
+    let mut b = Request::builder().method(method).uri(uri).header("host", "localhost:3001").header("authorization", format!("Bearer {key}"));
+    if let Some(c) = cookie { b = b.header("cookie", c); }
+    if method != "GET" { b = b.header("content-type", "application/json"); }
+    t.send(&t.app, b.body(body.map(|v| Body::from(v.to_string())).unwrap_or_else(Body::empty)).unwrap()).await
+}
+
+fn agent_body(name: &str, projects: Value, access: &str, listed: bool) -> Value {
+    json!({"name": name, "color": "#d97757", "listed": listed, "projects": projects, "access": access, "notes": "none", "notes_access": "read"})
+}
+
+async fn make_agent(t: &TestApp, cookie: &str, body: Value) -> (i64, String) {
+    let res = t.call("POST", "/api/agents", Some(cookie), Some(body)).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    (res.body["id"].as_i64().unwrap(), res.body["token"].as_str().unwrap().to_string())
+}
+
+async fn personal_key(t: &TestApp, cookie: &str, scopes: Value) -> String {
+    let res = t.call("POST", "/api/mcp/tokens", Some(cookie), Some(json!({"name": "Script", "scopes": scopes}))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    res.body["token"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn agents_are_members_that_cannot_sign_in() {
+    let t = &TestApp::new(140);
+    let (group, _, admin, project) = t.workspace("agents").await;
+    let (id, key) = make_agent(t, &admin, agent_body("Claude", json!("all"), "write", true)).await;
+    assert!(key.starts_with("arnotes_mcp_"));
+
+    // Listed agent: a workspace member flagged as agent, with editor access to every project, also new ones.
+    let ws = t.call("GET", "/api/workspace", Some(&admin), None).await;
+    let me = ws.body["members"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap().clone();
+    assert_eq!((me["agent"].as_bool(), me.get("hidden"), me["role"].as_str()), (Some(true), None, Some("Member")));
+    let row = |p: i64| t.exec(|db| db.query_row("SELECT role FROM project_members WHERE project_id=? AND member_id=?", params![p, id], |r| r.get::<_, String>(0)).optional().unwrap());
+    assert_eq!(row(project).as_deref(), Some("editor"));
+    let p2 = t.call("POST", "/api/projects", Some(&admin), Some(json!({"name":"Second","description":"","color":"#ff6600","icon":"globe"}))).await.body["id"].as_i64().unwrap();
+    assert_eq!(row(p2).as_deref(), Some("editor"), "all-projects agents join new projects");
+
+    // It can't log in, and its role can't be changed from the members page.
+    let email: String = t.exec(|db| db.query_row("SELECT email FROM members WHERE id=?", [id], |r| r.get(0)).unwrap());
+    for password in ["!", "", "password123"] {
+        let res = t.call("POST", "/api/auth/login", None, Some(json!({"email": email, "password": password}))).await;
+        assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    }
+    let res = t.call("PUT", &format!("/api/members/{id}"), Some(&admin), Some(json!({"role":"Admin"}))).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+
+    // Admins only; the list never contains the key.
+    let member = t.member("Mia", "mia@agents.example", None);
+    t.join(group, member, "Member");
+    let mia = t.session(member, Some(group));
+    assert_eq!(t.call("GET", "/api/agents", Some(&mia), None).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(t.call("POST", "/api/agents", Some(&mia), Some(agent_body("Rogue", json!("all"), "write", true))).await.status, StatusCode::FORBIDDEN);
+    let list = t.call("GET", "/api/agents", Some(&admin), None).await;
+    assert_eq!(list.body.as_array().unwrap().len(), 1);
+    assert!(!list.body.to_string().contains(&key) && list.body[0]["key"]["prefix"].as_str().is_some());
+
+    // Its key works over MCP and REST, acting as the agent.
+    let res = with_key(t, "POST", "/api/tasks", &key, None, Some(json!({"project_id": project, "title": "From Claude"}))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    let task = res.body["id"].as_i64().unwrap();
+    let created_by: i64 = t.exec(|db| db.query_row("SELECT created_by FROM tasks WHERE id=?", [task], |r| r.get(0)).unwrap());
+    assert_eq!(created_by, id);
+
+    // Hide it: gone from pickers (can't be assigned), still in the snapshot as hidden.
+    let res = t.call("PUT", &format!("/api/agents/{id}"), Some(&admin), Some(agent_body("Claude", json!("all"), "write", false))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    let ws = t.call("GET", "/api/workspace", Some(&admin), None).await;
+    assert!(ws.body["members"].as_array().unwrap().iter().any(|m| m["id"] == id && m["hidden"] == true));
+    let res = t.call("PATCH", &format!("/api/tasks/{task}"), Some(&admin), Some(json!({"assignee_id": id}))).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST, "hidden agents can't be assigned");
+
+    // Specific projects + read-only: access follows, the key turns read-only, the old key keeps working.
+    let res = t.call("PUT", &format!("/api/agents/{id}"), Some(&admin), Some(agent_body("Claude", json!([project]), "read", true))).await;
+    assert_eq!(res.body["project_ids"], json!([project]));
+    assert_eq!((row(project).as_deref(), row(p2)), (Some("viewer"), None));
+    assert_eq!(with_key(t, "GET", "/api/workspace", &key, None, None).await.status, StatusCode::OK);
+    let res = with_key(t, "POST", "/api/tasks", &key, None, Some(json!({"project_id": project, "title": "Nope"}))).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+
+    // A new key revokes the old one; deleting the agent removes it from the workspace.
+    let res = t.call("POST", &format!("/api/agents/{id}/key"), Some(&admin), None).await;
+    let key2 = res.body["token"].as_str().unwrap().to_string();
+    assert_eq!(with_key(t, "GET", "/api/workspace", &key, None, None).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(with_key(t, "GET", "/api/workspace", &key2, None, None).await.status, StatusCode::OK);
+    assert_eq!(t.call("DELETE", &format!("/api/agents/{id}"), Some(&admin), None).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(with_key(t, "GET", "/api/workspace", &key2, None, None).await.status, StatusCode::UNAUTHORIZED);
+    assert!(t.call("GET", "/api/agents", Some(&admin), None).await.body.as_array().unwrap().is_empty());
+    assert_eq!(row(project), None);
+
+    // Agents of another workspace are invisible.
+    let (_, _, other_admin, _) = t.workspace("agents-other").await;
+    let (other, _) = make_agent(t, &other_admin, agent_body("Codex", json!("all"), "write", true)).await;
+    assert_eq!(t.call("PUT", &format!("/api/agents/{other}"), Some(&admin), Some(agent_body("Mine", json!("all"), "write", true))).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(t.call("DELETE", &format!("/api/agents/{other}"), Some(&admin), None).await.status, StatusCode::NOT_FOUND);
+    let res = t.call("POST", "/api/agents", Some(&admin), Some(agent_body("Bad", json!([999_999]), "write", true))).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST, "projects must be in this workspace");
+}
+
+#[tokio::test]
+async fn api_keys_on_the_rest_api_follow_their_scope() {
+    let t = &TestApp::new(141);
+    let (group, _, admin, project) = t.workspace("restkeys").await;
+    t.task(&admin, project, "Existing").await;
+    let full = personal_key(t, &admin, json!({"projects":"all","project_access":"write","notes":"all","notes_access":"write"})).await;
+    let read = personal_key(t, &admin, json!({"projects":"all","project_access":"read","notes":"none","notes_access":"read"})).await;
+    let scoped = personal_key(t, &admin, json!({"projects":[project],"project_access":"write","notes":"none","notes_access":"read"})).await;
+
+    // Full key: reads and writes like the owner, notes included; no cookie needed, no Origin needed.
+    let ws = with_key(t, "GET", "/api/workspace", &full, None, None).await;
+    assert_eq!(ws.status, StatusCode::OK);
+    assert_eq!(ws.body["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(with_key(t, "POST", "/api/tasks", &full, None, Some(json!({"project_id": project, "title": "Imported"}))).await.status, StatusCode::OK);
+    assert_eq!(with_key(t, "POST", "/api/notes", &full, None, Some(json!({"title": "Imported note"}))).await.status, StatusCode::OK);
+    assert_eq!(with_key(t, "GET", "/api/search?q=Imported", &full, None, None).await.status, StatusCode::OK);
+
+    // Never: sign-in, workspaces, invites, members, keys, agents, AI, system, profile writes, websocket.
+    for (method, uri) in [
+        ("GET", "/api/mcp/tokens"), ("POST", "/api/mcp/tokens"), ("GET", "/api/agents"), ("POST", "/api/agents"), ("POST", "/api/groups"),
+        ("GET", "/api/groups"), ("POST", "/api/members"), ("PUT", "/api/me"), ("PUT", "/api/me/password"), ("GET", "/api/workspace/ai"),
+        ("POST", "/api/auth/logout"), ("GET", "/api/auth/me"), ("POST", "/api/auth/login"), ("GET", "/api/ws"), ("GET", "/api/system/overview"),
+        ("POST", "/api/ai/stream"), ("GET", "/api/me/scratchpad"), ("POST", "/api/invites/abc/accept"),
+    ] {
+        let res = with_key(t, method, uri, &full, None, if method == "GET" { None } else { Some(json!({})) }).await;
+        assert_eq!(res.status, StatusCode::FORBIDDEN, "{method} {uri} must be closed to API keys: {:?}", res.body);
+    }
+    assert_eq!(with_key(t, "GET", "/api/health", &full, None, None).await.status, StatusCode::OK);
+
+    // Read-only key: GET only, and no notes / search without note scope.
+    assert_eq!(with_key(t, "GET", "/api/workspace", &read, None, None).await.status, StatusCode::OK);
+    assert_eq!(with_key(t, "POST", "/api/tasks", &read, None, Some(json!({"project_id": project, "title": "x"}))).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(with_key(t, "GET", "/api/notes", &read, None, None).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(with_key(t, "GET", "/api/search?q=x", &read, None, None).await.status, StatusCode::FORBIDDEN);
+
+    // Project-scoped keys are MCP-only.
+    assert_eq!(with_key(t, "GET", "/api/workspace", &scoped, None, None).await.status, StatusCode::FORBIDDEN);
+
+    // A bad key is a 401 even with a valid session cookie next to it (the cookie is never used).
+    let res = with_key(t, "GET", "/api/workspace", "arnotes_mcp_nope", Some(&admin), None).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    // A key of a member who left the workspace stops working.
+    let member = t.member("Leaver", "leaver@keys.example", None);
+    t.join(group, member, "Member");
+    t.grant(project, member, "editor");
+    let leaver = t.session(member, Some(group));
+    let res = t.call("POST", "/api/mcp/tokens", Some(&leaver), Some(json!({"name": "x", "scopes": {"projects":"all","project_access":"write","notes":"none","notes_access":"read"}}))).await;
+    let leaver_key = res.body["token"].as_str().unwrap().to_string();
+    assert_eq!(with_key(t, "GET", "/api/workspace", &leaver_key, None, None).await.status, StatusCode::OK);
+    assert_eq!(t.call("DELETE", &format!("/api/members/{member}"), Some(&admin), None).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(with_key(t, "GET", "/api/workspace", &leaver_key, None, None).await.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn agent_audit_fixes() {
+    let t = &TestApp::new(142);
+    let (group, _, admin, project) = t.workspace("agentfix").await;
+    let row = |p: i64, m: i64| t.exec(|db| db.query_row("SELECT role FROM project_members WHERE project_id=? AND member_id=?", params![p, m], |r| r.get::<_, String>(0)).optional().unwrap());
+
+    // Narrowing an agent covers archived projects too, so restoring one can't widen it again.
+    let (id, key) = make_agent(t, &admin, agent_body("Claude", json!("all"), "write", true)).await;
+    let secret = t.call("POST", "/api/projects", Some(&admin), Some(json!({"name":"Secret","description":"","color":"#ff6600","icon":"globe"}))).await.body["id"].as_i64().unwrap();
+    assert_eq!(t.call("POST", &format!("/api/projects/{secret}/archive"), Some(&admin), None).await.status, StatusCode::OK);
+    t.call("PUT", &format!("/api/agents/{id}"), Some(&admin), Some(agent_body("Claude", json!([project]), "read", true))).await;
+    assert_eq!(row(secret, id), None);
+    assert_eq!(t.call("POST", &format!("/api/projects/{secret}/restore"), Some(&admin), None).await.status, StatusCode::OK);
+    let ws = with_key(t, "GET", "/api/workspace", &key, None, None).await;
+    assert_eq!(ws.body["projects"].as_array().unwrap().len(), 1);
+
+    // An agent limited to specific projects can't make workspace-wide changes.
+    t.call("PUT", &format!("/api/agents/{id}"), Some(&admin), Some(agent_body("Claude", json!([project]), "write", true))).await;
+    let res = with_key(t, "POST", "/api/labels", &key, None, Some(json!({"name": "x", "color": "#ff0000"}))).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN, "{:?}", res.body);
+    let res = with_key(t, "POST", "/api/projects", &key, None, Some(json!({"name":"Mine","description":"","color":"#ff6600","icon":"globe"}))).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+
+    // A hidden agent may still take its own task; nobody else can hand it one.
+    t.call("PUT", &format!("/api/agents/{id}"), Some(&admin), Some(agent_body("Claude", json!([project]), "write", false))).await;
+    let res = with_key(t, "POST", "/api/tasks", &key, None, Some(json!({"project_id": project, "title": "Mine", "assignee_id": id}))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    let res = t.call("POST", "/api/tasks", Some(&admin), Some(json!({"project_id": project, "title": "Theirs", "assignee_id": id}))).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+    // Saving a template from its task drops the hidden assignee instead of failing.
+    let task = res_id(&with_key(t, "GET", "/api/workspace", &key, None, None).await, "Mine");
+    let res = t.call("POST", &format!("/api/projects/{project}/templates"), Some(&admin), Some(json!({"name": "T", "task_id": task}))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+
+    // Nor can anyone else put it in a person property, or import tasks assigned to it by email.
+    let field = t.call("POST", &format!("/api/projects/{project}/fields"), Some(&admin), Some(json!({"name": "Owner", "kind": "person"}))).await.body["id"].as_i64().unwrap();
+    let res = t.call("PATCH", &format!("/api/tasks/{task}"), Some(&admin), Some(json!({"fields": {field.to_string(): id}}))).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST, "{:?}", res.body);
+    let email: String = t.exec(|db| db.query_row("SELECT email FROM members WHERE id=?", [id], |r| r.get(0)).unwrap());
+    let csv = format!("Title,Assignee\nImported,{email}\n");
+    let res = t.call("POST", &format!("/api/projects/{project}/import"), Some(&admin), Some(json!({"csv": csv, "mapping": {"title": 0, "assignee": 1}}))).await;
+    let assigned: i64 = t.exec(|db| db.query_row("SELECT COUNT(*) FROM tasks WHERE title='Imported' AND assignee_id=?", [id], |r| r.get(0)).unwrap());
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    assert_eq!(assigned, 0, "import must not assign a hidden agent: {:?}", res.body);
+
+    // A bearer token that isn't ours (an SSO proxy's) leaves the cookie session working.
+    let res = with_key(t, "GET", "/api/workspace", "eyJhbGciOiJIUzI1NiJ9.proxy", Some(&admin), None).await;
+    assert_eq!(res.status, StatusCode::OK);
+
+    // Removed agents stay out of every workspace after a restart (no legacy fold-in).
+    assert_eq!(t.call("DELETE", &format!("/api/agents/{id}"), Some(&admin), None).await.status, StatusCode::NO_CONTENT);
+    let _ = t.restart();
+    let (groups, memberships): (i64, i64) = t.exec(|db| (
+        db.query_row("SELECT COUNT(*) FROM groups", [], |r| r.get(0)).unwrap(),
+        db.query_row("SELECT COUNT(*) FROM group_members WHERE member_id=?", [id], |r| r.get(0)).unwrap(),
+    ));
+    assert_eq!((groups, memberships), (1, 0));
+    let _ = group;
+}
+
+fn res_id(ws: &Res, title: &str) -> i64 {
+    ws.body["tasks"].as_array().unwrap().iter().find(|t| t["title"] == title).unwrap()["id"].as_i64().unwrap()
+}

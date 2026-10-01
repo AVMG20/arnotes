@@ -180,6 +180,14 @@ pub fn field_row(row: &rusqlite::Row) -> rusqlite::Result<Field> {
     Ok(Field { id: row.get(0)?, project_id: row.get(1)?, name: row.get(2)?, kind: row.get(3)?, options, position: row.get(5)? })
 }
 
+/// A NEW person-field value must also be assignable (not a hidden agent, unless it is the actor).
+fn require_new_person(db: &Connection, field: &Field, group_id: i64, value: &serde_json::Value, actor_id: i64) -> Result<(), ApiError> {
+    match (field.kind.as_str(), value.as_i64()) {
+        ("person", Some(n)) => access::require_assignable(db, n, group_id, field.project_id, actor_id),
+        _ => Ok(()),
+    }
+}
+
 pub fn validate_field_value(field: &Field, group_id: i64, db: &Connection, value: &serde_json::Value) -> Result<(), ApiError> {
     match field.kind.as_str() {
         "text" => {
@@ -279,7 +287,7 @@ pub async fn create_task_as(state: &AppState, actor_id: i64, group_id: i64, role
 
     state.clone().write_tx(move |db| {
         access::require_project(&db, actor_id, group_id, &role, input.project_id, ProjectRole::Editor)?;
-        if let Some(id) = input.assignee_id { access::require_member_access(&db, id, group_id, input.project_id)?; }
+        if let Some(id) = input.assignee_id { access::require_assignable(&db, id, group_id, input.project_id, actor_id)?; }
         let mut parent_id = None;
         if let Some(pid) = input.parent_id {
             let parent = get_live_task(&db, pid)?;
@@ -294,6 +302,7 @@ pub async fn create_task_as(state: &AppState, actor_id: i64, group_id: i64, role
                 let field = get_field(&db, field_id)?;
                 require_same_project(&db, field.project_id, group_id, input.project_id, "Field does not belong to this project")?;
                 validate_field_value(&field, group_id, &db, value)?;
+                require_new_person(&db, &field, group_id, value, actor_id)?;
             }
         }
 
@@ -404,7 +413,7 @@ pub async fn patch_task_as(state: &AppState, actor_id: i64, group_id: i64, role:
             assignee_id = if v.is_null() { None } else {
                 let n = v.as_i64().ok_or_else(|| bad_request("Invalid assignee_id"))?;
                 // Only NEW values are checked: existing assignees keep their assignment after losing access.
-                if Some(n) != old.assignee_id || project_id != old.project_id { access::require_member_access(&db, n, group_id, project_id)?; }
+                if Some(n) != old.assignee_id || project_id != old.project_id { access::require_assignable(&db, n, group_id, project_id, actor_id)?; }
                 Some(n)
             };
         } else if project_id != old.project_id {
@@ -497,7 +506,10 @@ pub async fn patch_task_as(state: &AppState, actor_id: i64, group_id: i64, role:
                     if old_val.is_some() { field_changes.push((field, old_val, None)); }
                 } else {
                     validate_field_value(&field, group_id, &db, value)?;
-                    if old_val.as_ref() != Some(value) { field_changes.push((field, old_val, Some(value.clone()))); }
+                    if old_val.as_ref() != Some(value) {
+                        require_new_person(&db, &field, group_id, value, actor_id)?;
+                        field_changes.push((field, old_val, Some(value.clone())));
+                    }
                 }
             }
         }
@@ -654,6 +666,7 @@ pub async fn create_label(State(state): State<AppState>, headers: HeaderMap, Jso
     let name = crate::security::clean_line(&input.name, "Label name", 1, 50)?;
     let color = crate::security::clean_color(&input.color)?;
     state.clone().write(move |db| {
+        crate::agents::require_workspace_wide(&db, group_id, actor.id)?;
         let count: i64 = db.query_row("SELECT COUNT(*) FROM labels WHERE group_id=?", [group_id], |r| r.get(0))?;
         if count >= 500 { return Err(bad_request("Too many labels in this workspace")); }
         db.execute("INSERT INTO labels(group_id,name,color) VALUES(?,?,?)", params![group_id, name, color])?;
@@ -669,6 +682,7 @@ pub async fn update_label(State(state): State<AppState>, headers: HeaderMap, Pat
     let name = crate::security::clean_line(&input.name, "Label name", 1, 50)?;
     let color = crate::security::clean_color(&input.color)?;
     state.clone().write(move |db| {
+        crate::agents::require_workspace_wide(&db, group_id, actor.id)?;
         label_group(&db, id, group_id)?;
         db.execute("UPDATE labels SET name=?,color=? WHERE id=?", params![name, color, id])?;
         let label = get_label(&db, id)?;
@@ -680,6 +694,7 @@ pub async fn delete_label(State(state): State<AppState>, headers: HeaderMap, Pat
     let actor = employee(&state, &headers)?;
     let (_, group_id, _) = active_group(&state, &headers)?;
     state.clone().write(move |db| {
+        crate::agents::require_workspace_wide(&db, group_id, actor.id)?;
         label_group(&db, id, group_id)?;
         db.execute("DELETE FROM labels WHERE id=?", [id])?;
         state.emit(serde_json::json!({"type":"label_changed","group_id":group_id,"label_id":id,"deleted":true,"actor_id":actor.id}));

@@ -1186,3 +1186,6 @@ mod workspace_admin_tests;
 
 // The periodic due-reminder sweep (inbox.rs).
 mod due_sweep_tests;
+
+// Workspace agents and API keys on the REST API (agents.rs, mcp/tokens.rs rest_gate).
+mod agents_tests;

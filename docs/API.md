@@ -1,7 +1,32 @@
 # Arnotes API contract
 
-All routes are under `/api`, JSON in/out, cookie session (`arnotes_session`). Every workspace
-resource is scoped to the session's **active group** (workspace). Errors: `{ "error": "message" }`.
+All routes are under `/api`, JSON in/out, cookie session (`arnotes_session`) or an API key. Every
+workspace resource is scoped to the session's **active group** (workspace). Errors: `{ "error": "message" }`.
+
+### API keys (scripts, integrations)
+Send `Authorization: Bearer arnotes_mcp_…` instead of the cookie (`server/src/mcp/tokens.rs` `rest_gate`).
+The same key also works on `POST /mcp` (docs/MCP.md). Keys come from Profile → API keys & MCP (acts as
+you) or Workspace settings → Agents (acts as the agent, e.g. "Claude"; see `server/src/agents.rs`).
+- The request runs as the key's owner in the key's workspace; cookies are ignored when a key is sent, and
+  no Origin header is needed. Project roles apply exactly as for the owner.
+- Available: `GET /workspace`, `GET /me`, `/projects…`, `/tasks…`, `/fields…`, `/states…`, `/relations…`,
+  `/cycles…`, `/labels…`, `/comments…`, `/attachments…`, `/views…`, `/inbox…`, and with a note scope of
+  "all notes" `/notes…`, `/note-attachments…`, `/note-comments…` and `GET /search`. Everything else
+  (sign-in, workspaces, invites, members, keys, agents, AI, system, profile writes, `/ws`) → `403`.
+- Read-only keys may only `GET`; keys limited to specific projects or notes are MCP-only (`403`).
+- Invalid, expired or revoked key (or owner no longer in the workspace) → `401`. Limit: 300 requests
+  burst / 5 per second per key (`429`), on top of the per-member write limit below.
+
+Example: `curl https://arnotes.example.com/api/workspace -H "Authorization: Bearer $ARNOTES_TOKEN"`.
+
+### Agents (`/agents`, workspace Admins, cookie session only)
+An agent is a workspace identity with its own key: a member account that can't sign in (role Member,
+`agent: true` in `GET /workspace` members; `hidden: true` when not shown as a member).
+- `GET /agents` → `[{id, name, color, listed, all_projects, project_ids, access, notes, notes_access, key: {prefix, created_at, last_used_at} | null, created_at}]`
+- `POST /agents {name, color, listed, projects: "all" | number[], access: "read"|"write", notes: "none"|"all", notes_access}` → agent + `token` (shown once)
+- `PUT /agents/{id}` (same body) → agent; `POST /agents/{id}/key` → agent + new `token` (old key revoked); `DELETE /agents/{id}` → 204
+- Project access is ordinary `project_members` rows (editor, viewer when read-only); "all projects" agents
+  also join every new project. Hidden agents can't be assigned or added as watchers (`400`).
 
 **Request rules (security, enforced by middleware in `server/src/security.rs`):**
 - Every `POST/PUT/PATCH/DELETE` must send `Content-Type: application/json` (even without a body),

@@ -28,7 +28,7 @@ pub(crate) fn ensure_admin_remains(db: &Connection, group_id: i64, member_id: i6
 }
 
 /// Removes `member_id` from the workspace (404 when they are not a member): workspace + project
-/// access, their personal inbox rows and MCP tokens for it, and any of their sessions that had it
+/// access, their personal inbox rows and API keys for it (and the agent, for agents), and any of their sessions that had it
 /// active are switched to another workspace of theirs (or none). Never removes the last Admin.
 /// Call inside a transaction.
 pub(crate) fn remove_member(db: &Connection, group_id: i64, member_id: i64) -> Result<(), ApiError> {
@@ -37,6 +37,7 @@ pub(crate) fn remove_member(db: &Connection, group_id: i64, member_id: i64) -> R
     crate::access::revoke_all(db, group_id, member_id)?; // leaving the workspace also drops all project access
     db.execute("DELETE FROM notifications WHERE group_id=? AND member_id=?", params![group_id, member_id])?;
     db.execute("UPDATE mcp_tokens SET revoked_at=datetime('now') WHERE group_id=? AND member_id=? AND revoked_at IS NULL", params![group_id, member_id])?;
+    db.execute("DELETE FROM agents WHERE group_id=? AND member_id=?", params![group_id, member_id])?; // a removed agent is gone for good
     db.execute(
         "UPDATE sessions SET group_id=(SELECT MIN(group_id) FROM group_members WHERE member_id=sessions.member_id) WHERE member_id=?1 AND group_id=?2",
         params![member_id, group_id])?;

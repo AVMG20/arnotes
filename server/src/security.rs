@@ -312,7 +312,9 @@ pub fn too_many_requests(retry_after: u64) -> Response {
 pub async fn write_rate_limit(State(state): State<crate::AppState>, req: Request, next: Next) -> Response {
     if !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
         if let Ok(session) = crate::session_info(&state, req.headers()) {
-            let key = format!("write:{}:{}", state.db.path().display(), session.member_id);
+            // A script's API key gets its own bucket, so an import can't lock its owner out of the UI.
+            let via = crate::mcp::tokens::api_key(req.headers()).map(|k| sha256_hex(k)[..16].to_string()).unwrap_or_default();
+            let key = format!("write:{}:{}:{via}", state.db.path().display(), session.member_id);
             if let Err(retry) = limiter().hit(&key, WRITE_BURST, WRITE_PER_SEC) { return too_many_requests(retry); }
         }
     }
@@ -327,7 +329,11 @@ pub async fn require_session(State(state): State<crate::AppState>, req: Request,
     let path = path.strip_prefix("/api").unwrap_or(path);
     let public = matches!(path, "/auth/config" | "/auth/register" | "/auth/login" | "/auth/logout" | "/auth/me" | "/health" | "/ready" | "/ws")
         || (path.starts_with("/invites/") && !path.ends_with("/accept"));
-    if !public {
+    // API keys get their own allowlist and scope checks (mcp/tokens.rs), public routes included:
+    // a key must never reach sign-in, invites or the websocket.
+    if crate::mcp::tokens::api_key(req.headers()).is_some() && !matches!(path, "/health" | "/ready") {
+        if let Err(e) = crate::mcp::tokens::rest_gate(&state, req.method(), path, req.headers()) { return e.into_response(); }
+    } else if !public {
         if let Err(e) = crate::session_info(&state, req.headers()) { return e.into_response(); }
     }
     next.run(req).await

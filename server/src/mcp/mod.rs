@@ -69,19 +69,13 @@ fn unauthorized(message: &str) -> Response {
     res
 }
 
-fn bearer(headers: &HeaderMap) -> Option<&str> {
-    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
-    let (scheme, token) = value.split_once(' ')?;
-    scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
-}
-
 async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     // DNS rebinding / cross-site browsers: an Origin must be the app's own (or ARNOTES_ORIGIN).
     if headers.contains_key(header::ORIGIN) && !security::origin_allowed(&headers) {
         return http_error(StatusCode::FORBIDDEN, "Cross-origin request blocked");
     }
-    let Some(token) = bearer(&headers) else {
-        return unauthorized("Missing bearer token. Create an MCP token in Arnotes (Profile → MCP / Claude Code) and send it as `Authorization: Bearer arnotes_mcp_…`.");
+    let Some(token) = tokens::bearer(&headers) else {
+        return unauthorized("Missing bearer token. Create an API key in Arnotes (Profile → API keys & MCP, or Workspace settings → Agents) and send it as `Authorization: Bearer arnotes_mcp_…`.");
     };
     let token = token.to_string();
     let auth = match state.read(move |db| Ok(tokens::authenticate(db, &token)?)).await {

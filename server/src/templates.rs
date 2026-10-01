@@ -195,8 +195,10 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, Path(project_
             (None, Some(p)) => p,
             (None, None) => Payload::default(),
         };
-        // A task's assignee may have lost access since; drop instead of failing the save.
-        if let Some(m) = payload.assignee_id { if !access::member_has_project_access(&db, m, group_id, project_id)? { payload.assignee_id = None; } }
+        // A task's assignee may have lost access (or been hidden) since; drop instead of failing the save.
+        if let Some(m) = payload.assignee_id {
+            if !access::member_has_project_access(&db, m, group_id, project_id)? || crate::agents::is_hidden(&db, group_id, m)? { payload.assignee_id = None; }
+        }
         validate_payload(&db, group_id, project_id, &mut payload)?;
         db.execute("INSERT INTO task_templates(project_id,name,payload,created_by) VALUES(?,?,?,?)",
             params![project_id, name, serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into()), actor.id])?;
@@ -272,7 +274,8 @@ async fn use_template(State(state): State<AppState>, headers: HeaderMap, Path(id
             Some(d) => Some(db.query_row("SELECT date('now', ?)", [format!("+{d} days")], |r| r.get(0))?),
             None => None,
         };
-        let assignee_id = p.assignee_id.filter(|m| access::member_has_project_access(&db, *m, group_id, project_id).unwrap_or(false));
+        let assignee_id = p.assignee_id.filter(|m| access::member_has_project_access(&db, *m, group_id, project_id).unwrap_or(false)
+            && !crate::agents::is_hidden(&db, group_id, *m).unwrap_or(true));
         let root = transfer::insert_task(&db, &NewTask {
             project_id, parent_id: None, title, description: p.description.clone(), state: state_row, priority: p.priority.clone(),
             assignee_id, start_date: None, due_date, label_ids, fields, created_by: actor.id, estimate: None, cycle_id: None,
@@ -300,6 +303,8 @@ fn usable_fields(db: &Connection, group_id: i64, project_id: i64, values: &Map<S
         let Ok(fid) = key.parse::<i64>() else { continue };
         let Ok(field) = tasks::get_field(db, fid) else { continue };
         if field.project_id != project_id || tasks::validate_field_value(&field, group_id, db, value).is_err() { continue; }
+        // People hidden since the template was saved (agents.rs) are skipped like ones without access.
+        if field.kind == "person" && value.as_i64().is_some_and(|m| crate::agents::is_hidden(db, group_id, m).unwrap_or(true)) { continue; }
         out.push((fid, value.clone()));
     }
     Ok(out)

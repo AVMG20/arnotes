@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { confirmDialog } from '@/lib/confirm'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { Check, Copy, Link2, MoreHorizontal, UserPlus, X } from '@lucide/vue'
+import { Bot, Check, Copy, Link2, MoreHorizontal, UserPlus, X } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
@@ -16,7 +16,7 @@ import type { Member, PendingInvite, ProjectRole, Role } from '@/lib/types'
 import { PALETTE, isClosed, taskKey, timeAgo, timeUntil } from '@/lib/meta'
 import { presenceOf } from '@/stores/realtime'
 import {
-  addMember, addProjectMember, canAdminProject, createInvite, data, isAdmin, listInvites, me, removeMember, removeProjectMember, revokeInvite, setMemberRole, setProjectMemberRole,
+  addMember, addProjectMember, canAdminProject, createInvite, data, isAdmin, listInvites, me, navigate, people, removeMember, removeProjectMember, revokeInvite, setMemberRole, setProjectMemberRole,
 } from '@/stores/workspace'
 import { project as projectOf, taskById } from '@/stores/workspace'
 
@@ -31,6 +31,7 @@ function presenceLabel(memberId: number) {
 }
 
 const ROLE_OPTIONS: { value: Role; label: string }[] = [{ value: 'Admin', label: 'Admin' }, { value: 'Member', label: 'Member' }, { value: 'Client', label: 'Client' }]
+const hiddenAgents = computed(() => data.value.members.filter(m => m.hidden).length)
 const openTaskCount = (id: number) => data.value.tasks.filter(t => t.assignee_id === id && !isClosed(t.status)).length
 
 // ---------- project access (counts only projects visible to me) ----------
@@ -150,18 +151,20 @@ function confirmRemove(name: string, id: number) {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="m in data.members" :key="m.id" class="border-b last:border-0 hover:bg-hover">
+          <tr v-for="m in people" :key="m.id" class="border-b last:border-0 hover:bg-hover">
             <td class="px-3 py-2">
               <div class="flex items-center gap-2">
                 <MemberAvatar :member="m" :size="24" presence />
                 <div class="min-w-0">
                   <div class="truncate font-medium">{{ m.name }} <span v-if="m.id === me?.id" class="text-faint">(you)</span></div>
-                  <div class="truncate text-[11px] text-faint">{{ m.email }}<template v-if="m.id !== me?.id && presenceLabel(m.id)"> · <span class="text-emerald-600 dark:text-emerald-400">{{ presenceLabel(m.id) }}</span></template></div>
+                  <div v-if="m.agent" class="truncate text-[11px] text-faint">Agent · works through its API / MCP key</div>
+                  <div v-else class="truncate text-[11px] text-faint">{{ m.email }}<template v-if="m.id !== me?.id && presenceLabel(m.id)"> · <span class="text-emerald-600 dark:text-emerald-400">{{ presenceLabel(m.id) }}</span></template></div>
                 </div>
               </div>
             </td>
             <td class="px-3 py-2">
-              <WorkspaceSelect v-if="isAdmin && m.id !== me?.id" :model-value="m.role" :options="ROLE_OPTIONS" label="Role" @update:model-value="setMemberRole(m.id, $event)" />
+              <span v-if="m.agent" class="inline-flex h-5 items-center gap-1 rounded bg-accent px-1.5 text-[11px] font-medium text-muted-foreground"><Bot class="size-3" /> Agent</span>
+              <WorkspaceSelect v-else-if="isAdmin && m.id !== me?.id" :model-value="m.role" :options="ROLE_OPTIONS" label="Role" @update:model-value="setMemberRole(m.id, $event)" />
               <span v-else class="text-xs text-muted-foreground">{{ m.role }}</span>
             </td>
             <td class="px-3 py-2">
@@ -194,15 +197,20 @@ function confirmRemove(name: string, id: number) {
                   <button type="button" class="grid size-7 place-items-center rounded-md text-faint hover:bg-accent hover:text-foreground"><MoreHorizontal class="size-4" /></button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  <DropdownMenuItem class="text-destructive focus:text-destructive" @select="confirmRemove(m.name, m.id)">Remove from workspace</DropdownMenuItem>
+                  <DropdownMenuItem v-if="m.agent" @select="navigate({ name: 'settings' })">Manage agent…</DropdownMenuItem>
+                  <DropdownMenuItem v-else class="text-destructive focus:text-destructive" @select="confirmRemove(m.name, m.id)">Remove from workspace</DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             </td>
           </tr>
         </tbody>
       </table>
-      <p v-if="!data.members.length" class="py-8 text-center text-xs text-faint">No members yet</p>
+      <p v-if="!people.length" class="py-8 text-center text-xs text-faint">No members yet</p>
     </div>
+    <p v-if="isAdmin && hiddenAgents" class="mt-1.5 flex items-center gap-1 text-[11px] text-faint">
+      <Bot class="size-3" /> {{ hiddenAgents }} hidden agent{{ hiddenAgents === 1 ? '' : 's' }} not listed here.
+      <button type="button" class="underline-offset-2 hover:text-foreground hover:underline" @click="navigate({ name: 'settings' })">Manage agents</button>
+    </p>
 
     <!-- Pending invites (admins) -->
     <section v-if="isAdmin" class="mt-6">

@@ -9,8 +9,9 @@ const props = withDefaults(defineProps<{ modelValue: number | null; disabled?: b
 const emit = defineEmits<{ 'update:modelValue': [value: number | null] }>()
 // Current user first, then everyone else; clients cannot be assigned work.
 const options = computed(() => {
+  // Hidden agents only appear while they are the current assignee (so the selection still shows).
   const people = [...data.value.members]
-    .filter(m => m.role !== 'Client' && (memberHasAccess(m.id, props.projectId) || m.id === props.modelValue))
+    .filter(m => m.id === props.modelValue || (!m.hidden && m.role !== 'Client' && memberHasAccess(m.id, props.projectId)))
     .sort((a, b) => Number(b.id === me.value?.id) - Number(a.id === me.value?.id) || a.name.localeCompare(b.name))
   return [
     { value: null, label: 'No assignee' },

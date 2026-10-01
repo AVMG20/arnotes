@@ -116,6 +116,16 @@ pub fn require_member_access(db: &Connection, member_id: i64, group_id: i64, pro
     else { Err(ApiError(StatusCode::BAD_REQUEST, "That person has no access to this project".into())) }
 }
 
+/// New assignees / watchers: project access, and not a hidden agent (agents.rs), unless the
+/// actor picks itself (a hidden agent may take its own work).
+pub fn require_assignable(db: &Connection, member_id: i64, group_id: i64, project_id: i64, actor_id: i64) -> Result<(), ApiError> {
+    require_member_access(db, member_id, group_id, project_id)?;
+    if member_id != actor_id && crate::agents::is_hidden(db, group_id, member_id)? {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "That agent is hidden and can't be assigned. Show it as a member (Workspace settings → Agents) first.".into()));
+    }
+    Ok(())
+}
+
 /// Grants a member access (insert or keep existing), clamping Clients to viewer.
 pub fn grant(db: &Connection, project_id: i64, member_id: i64, group_role: &str, role: ProjectRole) -> rusqlite::Result<()> {
     let role = if group_role == "Client" { ProjectRole::Viewer } else { role };

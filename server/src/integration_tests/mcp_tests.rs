@@ -121,9 +121,11 @@ async fn mcp_handshake_auth_and_transport_rules() {
     assert_eq!(evil.status, StatusCode::FORBIDDEN, "foreign browser origins are rejected");
     let own = post_mcp(t, &[("authorization", &auth), ("origin", "http://localhost:3001")], json!({"jsonrpc":"2.0","id":1,"method":"ping"})).await;
     assert_eq!(own.status, StatusCode::OK);
-    // A bearer token is no session for /api (the cookie/CSRF guarded API stays cookie-only).
+    // The same key works on the REST API (scope rules: agents_tests.rs), but never reaches sign-in.
     let api = t.send(&t.app, Request::builder().uri("/api/workspace").header("host", "localhost:3001").header("authorization", &auth).body(Body::empty()).unwrap()).await;
-    assert_eq!(api.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(api.status, StatusCode::OK);
+    let me = t.send(&t.app, Request::builder().uri("/api/auth/me").header("host", "localhost:3001").header("authorization", &auth).body(Body::empty()).unwrap()).await;
+    assert_eq!(me.status, StatusCode::FORBIDDEN);
     // OAuth discovery gets a JSON 404, not the SPA.
     let wk = t.send(&t.app, Request::builder().uri("/.well-known/oauth-protected-resource").body(Body::empty()).unwrap()).await;
     assert_eq!(wk.status, StatusCode::NOT_FOUND);

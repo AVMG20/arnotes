@@ -12,7 +12,7 @@ import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import type { Task } from '@/lib/types'
 import { PRIORITIES, taskKey } from '@/lib/meta'
 import { statesFor } from '@/stores/states'
-import { canEditTask, data, deleteTask, editableProjects, member, memberHasAccess, newTask, peekTaskId, project, taskUrl, updateTask } from '@/stores/workspace'
+import { canEditTask, deleteTask, editableProjects, member, memberHasAccess, newTask, peekTaskId, people, project, taskUrl, updateTask } from '@/stores/workspace'
 import { duplicateTask, requestMove, requestSaveTemplate } from '@/stores/transfer'
 
 const props = defineProps<{ task: Task }>()
@@ -21,7 +21,7 @@ const canEdit = computed(() => canEditTask(props.task))
 
 const assignees = computed(() => [
   { id: null as number | null, name: 'No assignee' },
-  ...data.value.members.filter(m => m.role !== 'Client' && memberHasAccess(m.id, props.task.project_id)).map(m => ({ id: m.id as number | null, name: m.name })),
+  ...people.value.filter(m => m.role !== 'Client' && memberHasAccess(m.id, props.task.project_id)).map(m => ({ id: m.id as number | null, name: m.name })),
 ])
 
 function copyLink() {

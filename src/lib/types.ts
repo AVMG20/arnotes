@@ -8,6 +8,10 @@ export type MemberStatus = 'active' | 'away' | 'busy'
 export interface Member {
   id: number; name: string; email: string; color: string; role: Role
   status?: MemberStatus; status_text?: string; status_until?: string | null   // UTC "YYYY-MM-DD HH:MM:SS"
+  /** Workspace agent (Workspace settings → Agents): an API / MCP identity that can't sign in. */
+  agent?: boolean
+  /** Agent kept out of the people lists and pickers; it still shows as the author of its work. */
+  hidden?: boolean
 }
 export type NotificationKind = 'assigned' | 'mentioned' | 'commented' | 'status_changed' | 'due_soon'
 export interface InboxNotification {

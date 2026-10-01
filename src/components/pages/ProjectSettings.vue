@@ -28,7 +28,7 @@ import type { Member, ProjectRole } from '@/lib/types'
 import { PALETTE, PROJECT_ICONS } from '@/lib/meta'
 import {
   activeProject, addProjectMember, archiveProject, canAdminProject, data, deleteProject, me, member,
-  projectMembers, removeProjectMember, setProjectMemberRole, updateProject,
+  people, projectMembers, removeProjectMember, setProjectMemberRole, updateProject,
 } from '@/stores/workspace'
 
 const proj = computed(() => activeProject.value!)
@@ -55,7 +55,7 @@ const accessRows = computed(() => {
 })
 const candidates = computed(() => {
   const inProject = new Set(projectMembers(proj.value.id).map(pm => pm.member_id))
-  return data.value.members.filter(m => m.role !== 'Admin' && !inProject.has(m.id))
+  return people.value.filter(m => m.role !== 'Admin' && !inProject.has(m.id))
     .map(m => ({ value: m.id, label: m.name, hint: m.role === 'Client' ? 'Client' : undefined }))
 })
 const addDraft = reactive({ memberId: null as number | null, role: 'editor' as ProjectRole })

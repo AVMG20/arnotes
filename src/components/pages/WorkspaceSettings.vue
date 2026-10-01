@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button'
 import type { ArchivedProject, Label } from '@/lib/types'
 import { PALETTE, timeAgo } from '@/lib/meta'
 import HexColorInput from '@/components/HexColorInput.vue'
+import WorkspaceAgents from '@/components/pages/WorkspaceAgents.vue'
 import WorkspaceAiSettings from '@/components/pages/WorkspaceAiSettings.vue'
 import { archivedProjects, cyclesEnabled, data, deleteLabel, deleteProject, deleteWorkspace, createLabel, isAdmin, leaveWorkspace, loadArchivedProjects, renameGroup, restoreProject, setCyclesEnabled, updateLabel } from '@/stores/workspace'
 
@@ -98,6 +99,9 @@ async function addLabel() {
           <Switch :model-value="cyclesEnabled" @update:model-value="setCyclesEnabled(!!$event)" />
         </label>
       </section>
+
+      <!-- Agents: Claude / Codex / scripts with their own API + MCP key (admins) -->
+      <WorkspaceAgents v-if="isAdmin" />
 
       <!-- Labels -->
       <section>

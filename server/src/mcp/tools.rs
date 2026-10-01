@@ -384,7 +384,10 @@ fn state_ref(db: &Connection, project_id: i64, reference: &str) -> Result<StateR
 fn member_ref(db: &Connection, a: &TokenAuth, reference: &str) -> Result<i64, ApiError> {
     let r = norm(reference);
     if r == "me" || r == "myself" { return Ok(a.member_id); }
-    let all: Vec<(i64, String, String)> = db.prepare("SELECT m.id, m.name, m.email FROM members m JOIN group_members gm ON gm.member_id = m.id WHERE gm.group_id = ? ORDER BY m.id")?
+    // Hidden agents (agents.rs) are nobody's to pick, so they never make a name ambiguous.
+    let all: Vec<(i64, String, String)> = db.prepare(
+        "SELECT m.id, m.name, m.email FROM members m JOIN group_members gm ON gm.member_id = m.id
+         WHERE gm.group_id = ?1 AND NOT EXISTS(SELECT 1 FROM agents ag WHERE ag.member_id = m.id AND ag.group_id = ?1 AND ag.listed = 0) ORDER BY m.id")?
         .query_map([a.group_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     if let Some(m) = all.iter().find(|m| m.0.to_string() == r || norm(&m.2) == r || norm(&m.1) == r) { return Ok(m.0); }
     let partial: Vec<&(i64, String, String)> = all.iter().filter(|m| norm(&m.1).split_whitespace().any(|w| w.starts_with(&r)) || norm(&m.1).starts_with(&r)).collect();
@@ -472,8 +475,11 @@ fn closed(category: &str) -> bool { matches!(category, "completed" | "cancelled"
 fn list_projects(db: &Connection, a: &TokenAuth) -> Result<Value, ApiError> {
     let rows = projects(db, a)?;
     // Everyone who can see each project: workspace Admins implicitly, others via project_members.
-    let people: Vec<(i64, String, String)> = db.prepare("SELECT m.id, m.name, gm.role FROM members m JOIN group_members gm ON gm.member_id = m.id WHERE gm.group_id = ? ORDER BY m.name")?
-        .query_map([a.group_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    // Hidden agents are left out (they can't be assigned), except the caller itself.
+    let people: Vec<(i64, String, String)> = db.prepare(
+        "SELECT m.id, m.name, gm.role FROM members m JOIN group_members gm ON gm.member_id = m.id WHERE gm.group_id = ?1
+         AND (m.id = ?2 OR NOT EXISTS(SELECT 1 FROM agents ag WHERE ag.member_id = m.id AND ag.group_id = ?1 AND ag.listed = 0)) ORDER BY m.name")?
+        .query_map(rusqlite::params![a.group_id, a.member_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let mut projects_out = Vec::new();
     for p in &rows {
         let roles: HashMap<i64, String> = db.prepare("SELECT member_id, role FROM project_members WHERE project_id = ?")?

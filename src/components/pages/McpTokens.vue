@@ -1,18 +1,20 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
-import { Check, ChevronRight, Copy, KeyRound, Plus, Search } from '@lucide/vue'
+import { ChevronRight, KeyRound, Plus, Search } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import WorkspaceSelect from '@/components/WorkspaceSelect.vue'
+import ApiKeyReveal from '@/components/pages/ApiKeyReveal.vue'
 import { del, get, post } from '@/lib/api'
 import { confirmDialog } from '@/lib/confirm'
 import type { NoteSummary } from '@/lib/types'
-import { data, isEmployee } from '@/stores/workspace'
+import { data, isAdmin, isEmployee, navigate } from '@/stores/workspace'
 
 /*
- * Personal MCP tokens for Claude Code & other MCP clients (backend: server/src/mcp/, docs/MCP.md).
- * GET/POST /mcp/tokens, DELETE /mcp/tokens/{id}. The token is shown once, right after creating it.
+ * Personal API keys: for Claude Code & other MCP clients and for the REST API, acting as you
+ * (backend: server/src/mcp/tokens.rs, docs/MCP.md, docs/API.md). GET/POST /mcp/tokens,
+ * DELETE /mcp/tokens/{id}. The key is shown once, right after creating it.
  */
 interface Scopes {
   projects: 'all' | number[]
@@ -34,7 +36,6 @@ onMounted(load)
 
 const origin = window.location.origin
 const endpoint = `${origin}/mcp`
-const command = (token: string) => `claude mcp add --transport http arnotes ${endpoint} --header "Authorization: Bearer ${token}"`
 
 const date = (v: string | null) => (v ? new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(`${v.replace(' ', 'T')}Z`)) : '')
 function summary(s: Scopes) {
@@ -44,15 +45,17 @@ function summary(s: Scopes) {
 }
 
 async function revoke(t: McpToken) {
-  const ok = await confirmDialog({ title: `Revoke “${t.name}”?`, description: 'Clients using this token lose access immediately.', confirmLabel: 'Revoke', destructive: true })
+  const ok = await confirmDialog({ title: `Revoke “${t.name}”?`, description: 'Clients and scripts using this key lose access immediately.', confirmLabel: 'Revoke', destructive: true })
   if (!ok) return
-  try { await del(`/mcp/tokens/${t.id}`); tokens.value = tokens.value.filter(x => x.id !== t.id); toast.success('Token revoked') } catch (e) { toast.error(e instanceof Error ? e.message : String(e)) }
+  try { await del(`/mcp/tokens/${t.id}`); tokens.value = tokens.value.filter(x => x.id !== t.id); toast.success('Key revoked') } catch (e) { toast.error(e instanceof Error ? e.message : String(e)) }
 }
 
 // ---------- create dialog ----------
 const open = ref(false)
 const created = ref<string | null>(null)
 const busy = ref(false)
+// The key lives only as long as the dialog shows it (cleared after the close animation).
+watch(open, v => { if (!v) setTimeout(() => { if (!open.value) created.value = null }, 300) })
 const form = reactive({
   name: 'Claude Code',
   projectMode: 'all' as 'all' | 'some',
@@ -104,15 +107,6 @@ async function create() {
   } catch (e) { toast.error(e instanceof Error ? e.message : String(e)) } finally { busy.value = false }
 }
 
-const copied = ref<string | null>(null)
-async function copy(text: string, what: string) {
-  try {
-    await navigator.clipboard.writeText(text)
-    copied.value = what
-    setTimeout(() => { if (copied.value === what) copied.value = null }, 1500)
-  } catch { toast.error('Copy failed — select the text and copy it manually') }
-}
-
 const EXAMPLES = ['Show the WEB board', 'What is assigned to me and due this week?', 'Create a task in WEB: “Fix the login redirect”, high priority, assign it to me', 'Move WEB-12 to Done', 'Add a note tagged #meeting with today’s standup notes']
 const EXPIRY_OPTIONS: { value: 'never' | '30' | '90'; label: string }[] = [{ value: 'never', label: 'Never' }, { value: '30', label: 'In 30 days' }, { value: '90', label: 'In 90 days' }]
 const radio = 'size-3.5 accent-[var(--primary)]'
@@ -122,17 +116,18 @@ const box = 'size-3.5 rounded accent-[var(--primary)]'
 <template>
   <section>
     <div class="mb-3 flex items-center gap-2">
-      <h2 class="text-[13px] font-semibold">MCP / Claude Code</h2>
+      <h2 class="text-[13px] font-semibold">API keys &amp; MCP</h2>
       <div class="flex-1" />
-      <Button size="sm" variant="outline" class="h-7 text-xs" @click="startCreate"><Plus class="size-3.5" /> Create token</Button>
+      <Button size="sm" variant="outline" class="h-7 text-xs" @click="startCreate"><Plus class="size-3.5" /> Create key</Button>
     </div>
     <div class="divide-y rounded-lg border">
       <p class="p-3 text-xs text-muted-foreground">
-        Let Claude Code (or any MCP client) read your boards and notes and create, move or edit tasks as you.
-        A token can never do more than you can.
+        Personal keys act as you: connect Claude Code, Codex or any MCP client, or call the REST API from your own scripts.
+        A key can never do more than you can.
+        <template v-if="isAdmin">For an assistant with its own name in the workspace, create an <button type="button" class="font-medium text-foreground underline-offset-2 hover:underline" @click="navigate({ name: 'settings' })">agent</button> instead.</template>
       </p>
       <div v-if="loading" class="p-3 text-xs text-faint">Loading…</div>
-      <div v-else-if="!tokens.length" class="p-3 text-xs text-faint">No tokens yet.</div>
+      <div v-else-if="!tokens.length" class="p-3 text-xs text-faint">No keys yet.</div>
       <div v-for="t in tokens" :key="t.id" class="flex items-center gap-3 p-3">
         <KeyRound class="size-4 shrink-0 text-muted-foreground" />
         <div class="min-w-0 flex-1">
@@ -150,10 +145,10 @@ const box = 'size-3.5 rounded accent-[var(--primary)]'
       </div>
       <details class="group p-3 text-xs">
         <summary class="flex cursor-pointer list-none items-center gap-1 font-medium text-muted-foreground hover:text-foreground">
-          <ChevronRight class="size-3.5 transition-transform group-open:rotate-90" /> How to connect Claude Code
+          <ChevronRight class="size-3.5 transition-transform group-open:rotate-90" /> How to connect Claude Code, Codex or a script
         </summary>
         <div class="mt-2 space-y-2 pl-4.5 text-muted-foreground">
-          <p>1. Create a token above and copy the command it shows, then run it in a terminal:</p>
+          <p>1. Create a key above and copy the setup it shows (Claude Code, Codex or REST API). For Claude Code, run in a terminal:</p>
           <pre class="overflow-x-auto rounded-md bg-muted p-2 text-[11px] text-foreground">claude mcp add --transport http arnotes {{ endpoint }} --header "Authorization: Bearer arnotes_mcp_…"</pre>
           <p>Add <code>--scope user</code> to use it in every project, or <code>--scope project</code> to share it through <code>.mcp.json</code> (don't commit tokens — use an env var there).</p>
           <p>2. Check it: <code>claude mcp list</code> in the terminal, or <code>/mcp</code> inside Claude Code.</p>
@@ -161,45 +156,33 @@ const box = 'size-3.5 rounded accent-[var(--primary)]'
           <ul class="list-disc space-y-0.5 pl-5">
             <li v-for="e in EXAMPLES" :key="e">“{{ e }}”</li>
           </ul>
-          <p>To disconnect, revoke the token here (and <code>claude mcp remove arnotes</code>). Other clients (Claude Desktop, …): see <code>docs/MCP.md</code>.</p>
+          <p>Scripts: send <code>Authorization: Bearer arnotes_mcp_…</code> to any endpoint in <code>docs/API.md</code>, e.g. <code>GET {{ origin }}/api/workspace</code>. Keys limited to specific projects or notes only work over MCP.</p>
+          <p>To disconnect, revoke the key here (and <code>claude mcp remove arnotes</code>). Other clients (Claude Desktop, …): see <code>docs/MCP.md</code>.</p>
         </div>
       </details>
     </div>
 
     <Dialog v-model:open="open">
-      <DialogContent class="max-w-[480px] gap-3 p-4 shadow-pop sm:max-w-[480px]">
-        <DialogTitle class="text-[14px] font-semibold">{{ created ? 'Token created' : 'New MCP token' }}</DialogTitle>
-        <DialogDescription class="sr-only">Create a personal access token for MCP clients such as Claude Code</DialogDescription>
+      <!-- A key on screen only closes via Done / × / Esc, never a stray outside click. -->
+      <DialogContent @interact-outside="created && $event.preventDefault()" class="max-w-[480px] gap-3 p-4 shadow-pop sm:max-w-[480px]">
+        <DialogTitle class="text-[14px] font-semibold">{{ created ? 'Key created' : 'New API key' }}</DialogTitle>
+        <DialogDescription class="sr-only">Create a personal API key for MCP clients such as Claude Code, or for the REST API</DialogDescription>
 
-        <div v-if="created" class="space-y-3 text-xs">
-          <p class="text-muted-foreground">Copy it now — it won't be shown again.</p>
-          <div class="flex items-center gap-2">
-            <code class="min-w-0 flex-1 truncate rounded-md bg-muted px-2 py-1.5 text-[11px]">{{ created }}</code>
-            <Button size="sm" variant="outline" class="h-7 text-xs" @click="copy(created, 'token')">
-              <component :is="copied === 'token' ? Check : Copy" class="size-3.5" /> Copy
-            </Button>
-          </div>
-          <p class="text-muted-foreground">Connect Claude Code (run in a terminal):</p>
-          <div class="relative">
-            <pre class="overflow-x-auto whitespace-pre-wrap break-all rounded-md bg-muted p-2 pr-16 text-[11px]">{{ command(created) }}</pre>
-            <Button size="sm" variant="outline" class="absolute top-1.5 right-1.5 h-6 px-2 text-[11px]" @click="copy(command(created), 'cmd')">
-              <component :is="copied === 'cmd' ? Check : Copy" class="size-3" /> Copy
-            </Button>
-          </div>
-          <p class="text-faint">Then run <code>claude mcp list</code> or <code>/mcp</code> in Claude Code to check the connection, and try “Show the board”.</p>
+        <div v-if="created" class="space-y-3">
+          <ApiKeyReveal :token="created" />
           <div class="flex justify-end"><Button size="sm" class="h-7 text-xs" @click="open = false">Done</Button></div>
         </div>
 
         <form v-else class="space-y-4 text-xs" @submit.prevent="create">
           <label class="block space-y-1">
             <span class="text-muted-foreground">Name</span>
-            <input v-model="form.name" maxlength="80" class="h-8 w-full rounded-md border bg-transparent px-2.5 text-[13px] outline-none focus:border-ring" placeholder="e.g. Claude Code on my laptop" />
+            <input v-model="form.name" maxlength="80" class="h-8 w-full rounded-md border bg-transparent px-2.5 text-[13px] outline-none focus:border-ring" placeholder="e.g. Claude Code on my laptop, Asana import" />
           </label>
 
           <fieldset class="space-y-1.5">
             <legend class="mb-1 font-medium">Projects</legend>
             <label class="flex items-center gap-2"><input v-model="form.projectMode" type="radio" value="all" :class="radio" /> All projects</label>
-            <label class="flex items-center gap-2"><input v-model="form.projectMode" type="radio" value="some" :class="radio" /> Specific projects</label>
+            <label class="flex items-center gap-2"><input v-model="form.projectMode" type="radio" value="some" :class="radio" /> Specific projects <span class="text-faint">(MCP only, not the REST API)</span></label>
             <div v-if="form.projectMode === 'some'" class="ml-5 max-h-36 space-y-1 overflow-y-auto rounded-md border p-2">
               <label v-for="p in data.projects" :key="p.id" class="flex items-center gap-2">
                 <input type="checkbox" :checked="form.projectIds.includes(p.id)" :class="box" @change="toggle(form.projectIds, p.id)" />
@@ -214,7 +197,7 @@ const box = 'size-3.5 rounded accent-[var(--primary)]'
             <legend class="mb-1 font-medium">Notes</legend>
             <label class="flex items-center gap-2"><input v-model="form.noteMode" type="radio" value="none" :class="radio" /> No notes</label>
             <label class="flex items-center gap-2"><input v-model="form.noteMode" type="radio" value="all" :class="radio" /> All notes</label>
-            <label class="flex items-center gap-2"><input v-model="form.noteMode" type="radio" value="some" :class="radio" /> Specific notes</label>
+            <label class="flex items-center gap-2"><input v-model="form.noteMode" type="radio" value="some" :class="radio" /> Specific notes <span class="text-faint">(MCP only)</span></label>
             <div v-if="form.noteMode === 'some'" class="ml-5 space-y-1 rounded-md border p-2">
               <div class="flex items-center gap-1.5 border-b pb-1.5">
                 <Search class="size-3.5 text-faint" />
@@ -240,7 +223,7 @@ const box = 'size-3.5 rounded accent-[var(--primary)]'
 
           <div class="flex justify-end gap-2">
             <Button type="button" size="sm" variant="ghost" class="h-7 text-xs" @click="open = false">Cancel</Button>
-            <Button type="submit" size="sm" class="h-7 text-xs" :disabled="!valid || busy">Create token</Button>
+            <Button type="submit" size="sm" class="h-7 text-xs" :disabled="!valid || busy">Create key</Button>
           </div>
         </form>
       </DialogContent>

@@ -12,7 +12,7 @@ import { statesFor } from '@/stores/states'
 import { estimateScale, openCyclesFor } from '@/stores/cycles'
 import { estimateLabel, estimateValues } from '@/lib/cycles'
 import type { TaskPatch } from '@/lib/types'
-import { activeProjectId, canEdit, cyclesEnabled, data, deleteTasks, editableProjects, memberHasAccess, taskById, updateTask } from '@/stores/workspace'
+import { activeProjectId, canEdit, cyclesEnabled, data, deleteTasks, editableProjects, memberHasAccess, people, taskById, updateTask } from '@/stores/workspace'
 import { requestMove } from '@/stores/transfer'
 import { clearSelection, selectedIds } from './selection'
 
@@ -24,7 +24,7 @@ const ids = computed(() => [...selectedIds.value])
 // Cycle / estimate need one shared project (cycles and scales are per project).
 const bulkCycles = computed(() => openCyclesFor(sharedProject.value))
 const bulkScale = computed(() => estimateScale(sharedProject.value))
-const assignees = computed(() => data.value.members.filter(m => m.role !== 'Client' && memberHasAccess(m.id, activeProjectId.value)))
+const assignees = computed(() => people.value.filter(m => m.role !== 'Client' && memberHasAccess(m.id, activeProjectId.value)))
 const canMove = computed(() => editableProjects.value.some(p => p.id !== activeProjectId.value))
 
 function summary(verb: string) {

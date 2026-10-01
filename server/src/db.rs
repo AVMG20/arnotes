@@ -285,9 +285,10 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
     // hash by `seed_demo`, so this never touches them.)
     db.execute("UPDATE members SET password_hash='!' WHERE password_hash=''", [])?;
 
+    // Only a pre-workspace database (projects without a group) is folded in. Members without a
+    // workspace are normal today: people who left or deleted their last one, removed agents.
     let orphan_projects: i64 = db.query_row("SELECT COUNT(*) FROM projects WHERE group_id IS NULL", [], |r| r.get(0))?;
-    let ungrouped_members: i64 = db.query_row("SELECT COUNT(*) FROM members m WHERE NOT EXISTS(SELECT 1 FROM group_members gm WHERE gm.member_id=m.id)", [], |r| r.get(0))?;
-    if orphan_projects > 0 || ungrouped_members > 0 {
+    if orphan_projects > 0 {
         let legacy_id: i64 = match db.query_row("SELECT id FROM groups WHERE name='Studio North' ORDER BY id LIMIT 1", [], |r| r.get(0)).optional()? {
             Some(id) => id,
             None => {

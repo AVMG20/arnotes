@@ -14,7 +14,7 @@ import { taskUploader } from '@/lib/attachments'
 import { isNarrow } from '@/lib/viewport'
 import { useResizableWidth } from '@/lib/resizable'
 import type { Member } from '@/lib/types'
-import { canEditTask, data, member, memberHasAccess, peekTaskId, taskById, updateTask } from '@/stores/workspace'
+import { canEditTask, member, memberHasAccess, peekTaskId, people, taskById, updateTask } from '@/stores/workspace'
 import { draftFor, sendDraft } from '@/stores/realtime'
 
 /*
@@ -111,7 +111,7 @@ const editingText = computed(() => {
 /** I am editing the same field someone else is editing right now. */
 const conflict = computed(() => (descFocused.value && !!remoteDesc.value) || (titleFocused.value && !!remoteTitle.value))
 /** People with access to this task's project (for @mentions). */
-const mentionables = computed(() => (task.value ? data.value.members.filter(m => memberHasAccess(m.id, task.value!.project_id)) : []))
+const mentionables = computed(() => (task.value ? people.value.filter(m => memberHasAccess(m.id, task.value!.project_id)) : []))
 /** Images/files pasted, dropped or attached in the description become task attachments shown inline. */
 const upload = computed(() => (task.value ? taskUploader(task.value.id) : undefined))
 

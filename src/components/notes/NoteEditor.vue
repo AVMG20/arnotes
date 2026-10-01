@@ -21,7 +21,7 @@ import { isWide } from '@/lib/viewport'
 import { timeAgo } from '@/lib/meta'
 import type { Member, Note, NoteComment, NotePatch, NoteVisibility } from '@/lib/types'
 import { cn } from '@/lib/utils'
-import { data, isAdmin, me, member, memberHasAccess } from '@/stores/workspace'
+import { isAdmin, me, member, memberHasAccess, people } from '@/stores/workspace'
 import { editingNote, noteEditingActivity, stopNoteEditing } from '@/stores/realtime'
 import {
   deleteNote, exportNote, fail, fetchNote, focusTitleOf, noteById, projectTagHints, suggestTags as tagSuggestions, remoteNote, saveNote, saveNoteOnUnload,
@@ -73,8 +73,8 @@ const mentionables = computed(() => {
   const n = note.value
   if (!n) return []
   if (n.visibility === 'private') return []
-  if (n.visibility === 'workspace') return data.value.members.filter(m => m.role !== 'Client')
-  return data.value.members.filter(m => memberHasAccess(m.id, n.project_id))
+  if (n.visibility === 'workspace') return people.value.filter(m => m.role !== 'Client')
+  return people.value.filter(m => memberHasAccess(m.id, n.project_id))
 })
 
 // ---------- load ----------

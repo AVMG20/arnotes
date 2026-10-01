@@ -162,10 +162,17 @@ export function memberHasAccess(memberId: number, projectId: number | null | und
 export const editableProjects = computed(() => data.value.projects.filter(p => canEditProject(p.id)))
 /** True when some non-Client workspace member can't see the project (e.g. for a lock icon in the sidebar). */
 export const projectRestricted = (projectId: number) =>
-  data.value.members.some(m => m.role !== 'Client' && !memberHasAccess(m.id, projectId))
+  data.value.members.some(m => m.role !== 'Client' && !m.agent && !memberHasAccess(m.id, projectId))
 
 export const projectById = computed(() => new Map(data.value.projects.map(p => [p.id, p])))
 export const memberById = computed(() => new Map(data.value.members.map(m => [m.id, m])))
+/** Members for people lists and pickers: everyone except hidden agents (memberById keeps them, for authorship). */
+export const people = computed(() => data.value.members.filter(m => !m.hidden))
+/** `people` plus hidden agents that still hold tasks in the open project: for grouping and filtering by assignee. */
+export const assigneePeople = computed(() => {
+  const assigned = new Set(data.value.tasks.filter(t => t.project_id === activeProjectId.value).map(t => t.assignee_id))
+  return data.value.members.filter(m => !m.hidden || assigned.has(m.id))
+})
 export const labelById = computed(() => new Map(data.value.labels.map(l => [l.id, l])))
 export const taskById = computed(() => new Map(data.value.tasks.map(t => [t.id, t])))
 export const project = (id: number | null | undefined) => (id == null ? undefined : projectById.value.get(id))

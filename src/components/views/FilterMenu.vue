@@ -6,7 +6,7 @@ import StatusIcon from '@/components/props/StatusIcon.vue'
 import PriorityIcon from '@/components/props/PriorityIcon.vue'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import { PRIORITIES, priorityMeta, STATUSES, statusMeta } from '@/lib/meta'
-import { activeProjectId, cyclesEnabled, data, filters, label, member } from '@/stores/workspace'
+import { activeProjectId, assigneePeople, cyclesEnabled, data, filters, label, member } from '@/stores/workspace'
 import { stateById, statesFor } from '@/stores/states'
 import { cycleById, cyclesFor } from '@/stores/cycles'
 
@@ -29,7 +29,7 @@ const cycleRows = computed(() => {
 const toggleCycle = (id: number | null) => { filters.cycles = toggle(filters.cycles ?? [], id) }
 const priorityRows = computed(() => PRIORITIES.filter(p => p.label.toLowerCase().includes(q.value)))
 const assigneeRows = computed(() => {
-  const rows: { id: number | null; name: string }[] = [{ id: null, name: 'No assignee' }, ...data.value.members.filter(m => m.role !== 'Client')]
+  const rows: { id: number | null; name: string }[] = [{ id: null, name: 'No assignee' }, ...assigneePeople.value.filter(m => m.role !== 'Client')]
   return rows.filter(r => r.name.toLowerCase().includes(q.value))
 })
 const labelRows = computed(() => data.value.labels.filter(l => l.name.toLowerCase().includes(q.value)))

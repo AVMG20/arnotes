@@ -11,7 +11,7 @@ import type { Task, TaskCreate } from '@/lib/types'
 import StateMenu from '@/components/states/StateMenu.vue'
 import StateName from '@/components/states/StateName.vue'
 import AddStateColumn from '@/components/states/AddStateColumn.vue'
-import { activeProject, canAdminProject, canEdit, createTask, data, filters, newTask, peekTaskId, subtasksOf, updateTask, viewTasks, groupBy } from '@/stores/workspace'
+import { activeProject, assigneePeople, canAdminProject, canEdit, createTask, data, filters, groupBy, newTask, peekTaskId, subtasksOf, updateTask, viewTasks } from '@/stores/workspace'
 import { RENDER_PAGE, useRenderLimit } from './renderLimit'
 import { groupTasks, type TaskGroup } from './grouping'
 import { useDragReorder } from './dragReorder'
@@ -26,7 +26,7 @@ import BulkActionBar from './BulkActionBar.vue'
 const props = defineProps<{ tasks?: Task[]; defaults?: Partial<TaskCreate>; hideCycle?: boolean }>()
 // Render at most 20 rows per group (+ "Show more"); filters/search still see every task.
 const limit = useRenderLimit(() => [activeProject.value?.id, groupBy.value, JSON.stringify(filters)])
-const groups = computed(() => groupTasks(props.tasks ?? viewTasks.value, groupBy.value, { members: data.value.members, labels: data.value.labels, states: statesFor(activeProject.value?.id), cycles: cyclesFor(activeProject.value?.id) }))
+const groups = computed(() => groupTasks(props.tasks ?? viewTasks.value, groupBy.value, { members: assigneePeople.value, labels: data.value.labels, states: statesFor(activeProject.value?.id), cycles: cyclesFor(activeProject.value?.id) }))
 const showPoints = computed(() => estimateScale(activeProject.value?.id) !== 'off')
 // Workflow states are editable from the group headers (project admins).
 const manageStates = computed(() => groupBy.value === 'status' && canAdminProject(activeProject.value?.id))

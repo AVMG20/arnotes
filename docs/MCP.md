@@ -12,7 +12,14 @@ read your boards and notes and create, move and edit tasks **as you**. Code: `se
 
 ## 1. Create a token
 
-Profile (your avatar → Profile) → **MCP / Claude Code** → **Create token**:
+Two kinds of keys, both `arnotes_mcp_…`, both usable on `/mcp` and on the REST API (docs/API.md):
+
+- **Agents** (Workspace settings → **Agents**, Admins): a named identity such as *Claude* or *Codex* with its
+  own key. It acts as itself (comments, activity and "created by" show its name), reaches only the
+  projects you pick (all, including new ones, or specific ones; can edit or read only; notes optional) and,
+  with **Show as member**, appears in Members and can be assigned tasks and @mentioned. Hidden agents
+  work in the background. The agent dialog shows setup for Claude Code, Codex and curl.
+- **Personal keys** (Profile → **API keys & MCP** → **Create key**), acting as you:
 
 | Setting | Options |
 | --- | --- |

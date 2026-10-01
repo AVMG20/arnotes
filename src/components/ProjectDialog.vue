@@ -13,7 +13,7 @@ import OptionPicker from '@/components/props/OptionPicker.vue'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import type { Project } from '@/lib/types'
 import { PALETTE, PROJECT_ICONS } from '@/lib/meta'
-import { createProject, data, me, member, updateProject } from '@/stores/workspace'
+import { createProject, me, member, people, updateProject } from '@/stores/workspace'
 
 // Create when `project` is unset, edit in place otherwise. Used by the sidebar (create) and ProjectSettings (edit).
 const props = defineProps<{ project?: Project | null }>()
@@ -33,7 +33,7 @@ const form = reactive({ name: '', description: '', color: PALETTE[0], icon: PROJ
 const identifierTouched = ref(false)
 // Project access: people invited on create (editors; Clients become viewers). Workspace Admins always have access.
 const invite = ref<number[]>([])
-const inviteOptions = computed(() => data.value.members
+const inviteOptions = computed(() => people.value
   .filter(m => m.id !== me.value?.id && m.role !== 'Admin')
   .map(m => ({ value: m.id, label: m.name, hint: m.role === 'Client' ? 'Client · viewer' : undefined })))
 const saving = ref(false)
