@@ -247,7 +247,9 @@ async fn duplicate(State(state): State<AppState>, headers: HeaderMap, Path(id): 
         let title = if same_project { format!("{} (copy)", src.title) } else { src.title.clone() };
         let title: String = title.chars().take(MAX_TITLE).collect();
         let root = copy_task(&db, group_id, actor.id, &src, target, if same_project { src.parent_id } else { None }, title)?;
-        let from_key = key_label(&project_identifier(&db, src.project_id)?, src.seq);
+        // Like relation events (states.rs): the copy's log is read by everyone who sees the target
+        // project, who may not see the source, so its key is only named within one project.
+        let from_key = if same_project { key_label(&project_identifier(&db, src.project_id)?, src.seq) } else { "a task in another project".into() };
         record_event(&db, root, actor.id, &format!("duplicated from {from_key}"))?;
 
         let mut created = vec![root];

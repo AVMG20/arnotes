@@ -78,8 +78,13 @@ async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Bytes) 
         return unauthorized("Missing bearer token. Create an API key in Arnotes (Profile → API keys & MCP, or Workspace settings → API & MCP) and send it as `Authorization: Bearer arnotes_mcp_…`.");
     };
     let token = token.to_string();
-    let auth = match state.read(move |db| Ok(tokens::authenticate(db, &token)?)).await {
-        Ok(Some(auth)) => auth,
+    let found = state.read(move |db| {
+        let auth = tokens::authenticate(db, &token)?;
+        let cycles = match &auth { Some(a) => crate::cycles::enabled(db, a.group_id)?, None => false };
+        Ok(auth.map(|a| (a, cycles)))
+    }).await;
+    let (auth, cycles) = match found {
+        Ok(Some(found)) => found,
         Ok(None) => return unauthorized("Invalid, expired or revoked MCP token"),
         Err(e) => return http_error(e.0, &e.1),
     };
@@ -112,7 +117,7 @@ async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Bytes) 
             if let Err(retry) = security::limiter().hit(&key, RATE_BURST, RATE_PER_SEC) { return too_many(retry); }
         }
     }
-    let ctx = tools::Ctx::new(state, auth);
+    let ctx = tools::Ctx::new(state, auth, cycles);
     let reply = match message {
         Value::Array(batch) if !batch.is_empty() && batch.len() <= 20 => {
             let mut out = Vec::new();

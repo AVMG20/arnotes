@@ -1,7 +1,9 @@
 //! MCP tools. Every tool runs as the token's owner: reads use the same access helpers as the UI
 //! (`access::*`, `notes::*_as`, `search::search_as`), writes go through the very functions the
 //! UI handlers use (`tasks::create_task_as` / `patch_task_as`, `comments::create_as`,
-//! `notes::create_as` / `patch_as`), so validation, activity, inbox and realtime are identical.
+//! `notes::create_as` / `patch_as`, `note_comments::create_as` / `patch_as`,
+//! `states::create_relation_as` / `delete_relation_as`, `cycles::create_as`, `inbox::list_as` /
+//! `update_as`), so validation, activity, inbox and realtime are identical.
 //! On top of that the token's scopes (tokens.rs) narrow what is visible / writable.
 use axum::http::StatusCode;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -13,7 +15,8 @@ use crate::{access, search, tasks::{self, Task}, ApiError, AppState};
 
 pub const INSTRUCTIONS: &str = "Arnotes is a project management app (projects → board columns = workflow states → tasks with keys like WEB-12) with a notes knowledge base. \
 Start with list_projects to learn project keys, state names and people. Refer to tasks by key (WEB-12), projects by key (WEB), states by name (\"In Progress\"), people by name or \"me\". \
-Descriptions, comments and notes are Markdown (task lists `- [ ]` become checklists; #tags in notes are plain text). Changes are made as the token's owner and show up live for everyone.";
+Descriptions, comments and notes are Markdown (task lists `- [ ]` become checklists; #tags in notes are plain text). Changes are made as the token's owner and show up live for everyone. \
+list_inbox shows what needs you (mentions, assignments, comments and status changes on tasks you follow, due dates); mark_read what you handled. list_activity tells what changed recently.";
 
 const MAX_MARKDOWN: usize = 100_000;
 const DEFAULT_LIMIT: usize = 50;
@@ -24,7 +27,7 @@ const MAX_LIMIT: usize = 200;
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq)]
-enum Needs { Read, TaskWrite, ProjectCreate, PropertyCreate, NoteRead, NoteWrite, NoteCreate }
+enum Needs { Read, Inbox, TaskWrite, ProjectCreate, PropertyCreate, NoteRead, NoteWrite, NoteCreate, NoteComment, CycleRead, CycleWrite }
 
 struct ToolDef { name: &'static str, title: &'static str, needs: Needs, description: &'static str, schema: fn() -> Value }
 
@@ -40,7 +43,7 @@ const TOOLS: &[ToolDef] = &[
         description: "Projects this token can see, with their key (task prefix), workflow states (board columns, in order, with category), members, plus workspace labels and who you are. Call this first.",
         schema: || obj(json!({}), &[]) },
     ToolDef { name: "get_board", title: "Get board", needs: Needs::Read,
-        description: "A project's board: tasks grouped by workflow state in board order (key, title, assignee, priority, due date, labels, estimate, cycle). Closed columns (completed/cancelled) only show counts unless include_closed is true.",
+        description: "A project's board: tasks grouped by workflow state in board order (key, title, assignee, priority, due date, labels, estimate, cycle when Cycles are on). Closed columns (completed/cancelled) only show counts unless include_closed is true.",
         schema: || obj(json!({
             "project": s_ref("Project key (e.g. WEB), name or id"),
             "assignee": s_str("Only tasks of this person: \"me\", a name, email or member id; \"none\" = unassigned"),
@@ -88,6 +91,7 @@ const TOOLS: &[ToolDef] = &[
             "labels": {"type": "array", "items": {"type": "string"}, "description": "Existing label names"},
             "parent": s_ref("Parent task key/id (same project) to create a subtask"),
             "estimate": {"type": "integer", "description": "Estimate on the project's scale"},
+            "cycle": s_ref("Cycle (sprint) of the project: its name, id, \"current\" or \"next\" (see list_cycles)"),
             "properties": {"type": "object", "description": "Custom properties by name (see list_projects): text/url as a string, number, checkbox true/false, date YYYY-MM-DD, select option label, multi-select list of labels, person \"me\"/name/email; null clears", "additionalProperties": true},
         }), &["project", "title"]) },
     ToolDef { name: "update_task", title: "Update task", needs: Needs::TaskWrite,
@@ -103,6 +107,7 @@ const TOOLS: &[ToolDef] = &[
             "start_date": s_nullable("YYYY-MM-DD, or null to clear"),
             "labels": {"type": "array", "items": {"type": "string"}, "description": "The complete new set of label names"},
             "estimate": {"type": ["integer", "null"], "description": "Estimate on the project's scale, null to clear"},
+            "cycle": {"type": ["string", "integer", "null"], "description": "Cycle (sprint) of the project: its name, id, \"current\" or \"next\" (see list_cycles); null takes the task out of its cycle"},
             "properties": {"type": "object", "description": "Custom properties by name (see list_projects): text/url as a string, number, checkbox true/false, date YYYY-MM-DD, select option label, multi-select list of labels, person \"me\"/name/email; null clears", "additionalProperties": true},
         }), &["task"]) },
     ToolDef { name: "move_task", title: "Move task", needs: Needs::TaskWrite,
@@ -169,6 +174,71 @@ const TOOLS: &[ToolDef] = &[
             "visibility": {"type": "string", "enum": ["private", "workspace", "project"], "description": "Share it: private (only you), workspace (all members) or project (members of `project`)"},
             "project": s_ref("Project key/name/id to share the note with (implies visibility project)"),
         }), &["note"]) },
+    ToolDef { name: "add_note_comment", title: "Comment on note", needs: Needs::NoteComment,
+        description: "Leave a comment on a note (plain text), like the comments rail in the app. `quote` is the passage it is about (shown above the comment). get_note lists a note's comments.",
+        schema: || obj(json!({
+            "note": {"type": "integer", "description": "Note id"},
+            "text": s_str("The comment (plain text, max 5000 characters)"),
+            "quote": s_str("The passage of the note the comment is about (optional, max 500 characters)"),
+        }), &["note", "text"]) },
+    ToolDef { name: "resolve_note_comment", title: "Resolve note comment", needs: Needs::NoteComment,
+        description: "Mark a note comment as resolved (or reopen it with resolved: false). Allowed for the comment's author and for people who can edit the note.",
+        schema: || obj(json!({
+            "comment": {"type": "integer", "description": "Comment id (from get_note)"},
+            "resolved": {"type": "boolean", "description": "Default true; false reopens it"},
+        }), &["comment"]) },
+    ToolDef { name: "list_inbox", title: "List inbox", needs: Needs::Read,
+        description: "Your inbox, newest first: someone mentioned you (`mentioned`, in a comment or a description), assigned a task to you (`assigned`), commented on or moved a task you follow (`commented`, `status_changed`), or a task of yours is due (`due_soon`: tomorrow / today / overdue). Unread only unless filter says otherwise. Open the task with get_task (`comment_id` is the comment that notified you), then mark_read what you handled.",
+        schema: || obj(json!({
+            "filter": {"type": "string", "enum": ["unread", "all", "mentions", "assigned"], "description": "Default unread"},
+            "include_archived": {"type": "boolean", "description": "Also list archived notifications (default false)"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Default 50"},
+        }), &[]) },
+    ToolDef { name: "mark_read", title: "Mark notifications read", needs: Needs::Inbox,
+        description: "Mark your inbox notifications as read (or unread again) by id, or all at once. archive: true also archives them, which clears them from the inbox (by id only). Only your own notifications about tasks this token can see change; returns how many matched and the new unread count.",
+        schema: || obj(json!({
+            "ids": {"type": "array", "items": {"type": "integer"}, "description": "Notification ids from list_inbox (max 500)"},
+            "all": {"type": "boolean", "description": "Every notification in your inbox instead of ids"},
+            "unread": {"type": "boolean", "description": "Mark as unread instead of read"},
+            "archive": {"type": "boolean", "description": "Also archive them (with ids only)"},
+        }), &[]) },
+    ToolDef { name: "list_activity", title: "List activity", needs: Needs::Read,
+        description: "What happened recently in the visible projects (or one project / one task), newest first: tasks created, changes (status, assignee, dates, labels, …), status updates and comments, with who and when (UTC). Use it for standups and summaries, e.g. what changed in WEB since yesterday (`since: \"yesterday\"`).",
+        schema: || obj(json!({
+            "since": s_str("Start of the window: \"24h\", \"7d\", \"today\", \"yesterday\", a date (YYYY-MM-DD) or a UTC date-time (YYYY-MM-DDTHH:MM). Default 24h"),
+            "project": s_ref("Only this project (key, name or id)"),
+            "task": s_ref("Only this task (key like WEB-12, or id); with `project`, it must be in that project"),
+            "person": s_str("Only what this person did: \"me\", a name, email or member id"),
+            "types": {"type": "array", "items": {"type": "string", "enum": ["created", "change", "update", "comment"]}, "description": "Only these kinds (default all)"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Default 100"},
+        }), &[]) },
+    ToolDef { name: "link_tasks", title: "Link tasks", needs: Needs::TaskWrite,
+        description: "Relate two tasks: `task` blocks `other`, is blocked by it, relates to it, or is a duplicate of it. Use it to put work in order (e.g. after splitting a task into sub-tasks). Two tasks have at most one link; get_task shows them under relations, unlink_tasks removes one.",
+        schema: || obj(json!({
+            "task": s_ref("Task key like WEB-12, or id"),
+            "relation": {"type": "string", "enum": ["blocks", "blocked_by", "relates_to", "duplicate_of"], "description": "How `task` relates to `other`"},
+            "other": s_ref("The other task (key or id; may be in another project)"),
+        }), &["task", "relation", "other"]) },
+    ToolDef { name: "unlink_tasks", title: "Unlink tasks", needs: Needs::TaskWrite,
+        description: "Remove the link (blocks / relates to / duplicate of, in either direction) between two tasks.",
+        schema: || obj(json!({
+            "task": s_ref("Task key like WEB-12, or id"),
+            "other": s_ref("The other task (key or id)"),
+        }), &["task", "other"]) },
+    ToolDef { name: "list_cycles", title: "List cycles", needs: Needs::CycleRead,
+        description: "A project's cycles (sprints): id, name, dates, status (current / upcoming / ended / completed) and task counts (with points when the project uses estimates). Completed cycles only with include_completed. Put tasks in a cycle with create_task / update_task `cycle`.",
+        schema: || obj(json!({
+            "project": s_ref("Project key (e.g. WEB), name or id"),
+            "include_completed": {"type": "boolean", "description": "Also list completed cycles (default false)"},
+        }), &["project"]) },
+    ToolDef { name: "create_cycle", title: "Create cycle", needs: Needs::CycleWrite,
+        description: "Create a cycle (sprint) in a project. Then put tasks in it with create_task / update_task `cycle`.",
+        schema: || obj(json!({
+            "project": s_ref("Project key (e.g. WEB), name or id"),
+            "name": s_str("Cycle name, e.g. \"Sprint 4\""),
+            "start_date": s_str("YYYY-MM-DD"),
+            "end_date": s_str("YYYY-MM-DD (on or after start_date)"),
+        }), &["project", "name", "start_date", "end_date"]) },
 ];
 
 pub fn exists(name: &str) -> bool { TOOLS.iter().any(|t| t.name == name) }
@@ -177,17 +247,27 @@ pub fn exists(name: &str) -> bool { TOOLS.iter().any(|t| t.name == name) }
 // Context + errors
 // ---------------------------------------------------------------------------------------------
 
-pub struct Ctx { state: AppState, auth: TokenAuth }
+/// `cycles`: the workspace has Cycles turned on (Workspace settings); otherwise the cycle tools and
+/// the `cycle` argument are hidden and refused.
+pub struct Ctx { state: AppState, auth: TokenAuth, cycles: bool }
 
 fn fail(message: impl Into<String>) -> ApiError { ApiError(StatusCode::BAD_REQUEST, message.into()) }
 
+const CYCLES_OFF: &str = "Cycles are turned off for this workspace (an Admin can turn them on in Workspace settings).";
+
 impl Ctx {
-    pub fn new(state: AppState, auth: TokenAuth) -> Self { Ctx { state, auth } }
+    pub fn new(state: AppState, auth: TokenAuth, cycles: bool) -> Self { Ctx { state, auth, cycles } }
 
     fn allowed(&self, needs: Needs) -> Result<(), &'static str> {
         let s = &self.auth.scopes;
         match needs {
             Needs::Read => Ok(()),
+            // Like the REST API, where read-only keys can't POST /inbox/read either.
+            Needs::Inbox if !s.project_write() => Err("This token is read-only: it cannot mark notifications read."),
+            Needs::CycleRead | Needs::CycleWrite if !self.cycles => Err(CYCLES_OFF),
+            Needs::CycleWrite if !s.project_write() => Err("This token is read-only for projects: it cannot create cycles."),
+            Needs::NoteComment if !s.notes_any() => Err("This token has no access to notes."),
+            Needs::NoteComment if !s.notes_write() => Err("This token is read-only for notes: it cannot comment on them."),
             Needs::TaskWrite if !s.project_write() => Err("This token is read-only for projects: it cannot create, move, edit or comment on tasks."),
             Needs::ProjectCreate if !s.project_write() => Err("This token is read-only for projects: it cannot create projects."),
             Needs::ProjectCreate if !s.projects_all() => Err("This token is limited to specific projects, so it cannot create new ones."),
@@ -199,13 +279,16 @@ impl Ctx {
         }
     }
 
-    /// `tools/list`: write tools are hidden when the token can't use them.
+    /// `tools/list`: write tools are hidden when the token can't use them, cycle tools (and the
+    /// `cycle` argument) when the workspace has Cycles turned off.
     pub fn tool_list(&self) -> Vec<Value> {
         TOOLS.iter().filter(|t| self.allowed(t.needs).is_ok()).map(|t| {
-            let read_only = matches!(t.needs, Needs::Read | Needs::NoteRead);
+            let read_only = matches!(t.needs, Needs::Read | Needs::NoteRead | Needs::CycleRead);
+            let mut schema = (t.schema)();
+            if !self.cycles { if let Some(props) = schema["properties"].as_object_mut() { props.remove("cycle"); } }
             json!({
-                "name": t.name, "title": t.title, "description": t.description, "inputSchema": (t.schema)(),
-                "annotations": {"title": t.title, "readOnlyHint": read_only, "destructiveHint": false, "idempotentHint": read_only, "openWorldHint": false},
+                "name": t.name, "title": t.title, "description": t.description, "inputSchema": schema,
+                "annotations": {"title": t.title, "readOnlyHint": read_only, "destructiveHint": t.name == "unlink_tasks", "idempotentHint": read_only, "openWorldHint": false},
             })
         }).collect()
     }
@@ -231,6 +314,7 @@ impl Ctx {
 
     async fn run(&self, name: &str, args: Value) -> Result<Value, ApiError> {
         let args = args.as_object().cloned().unwrap_or_default();
+        if !self.cycles && args.contains_key("cycle") { return Err(fail(CYCLES_OFF)); }
         let a = self.auth.clone();
         match name {
             "list_projects" => self.state.read(move |db| list_projects(db, &a)).await,
@@ -250,6 +334,15 @@ impl Ctx {
             "get_note" => self.state.read(move |db| get_note(db, &a, &args)).await,
             "create_note" => self.create_note(args).await,
             "update_note" => self.update_note(args).await,
+            "add_note_comment" => self.add_note_comment(args).await,
+            "resolve_note_comment" => self.resolve_note_comment(args).await,
+            "list_inbox" => self.list_inbox(args).await,
+            "mark_read" => self.mark_read(args).await,
+            "list_activity" => { let cycles = self.cycles; self.state.read(move |db| list_activity(db, &a, &args, cycles)).await }
+            "link_tasks" => self.link_tasks(args).await,
+            "unlink_tasks" => self.unlink_tasks(args).await,
+            "list_cycles" => self.state.read(move |db| list_cycles(db, &a, &args)).await,
+            "create_cycle" => self.create_cycle(args).await,
             _ => Err(fail(format!("Unknown tool: {name}"))),
         }
     }
@@ -461,17 +554,18 @@ impl Names {
         let map2 = |sql: &str| -> Result<HashMap<i64, String>, ApiError> {
             Ok(db.prepare(sql)?.query_map([group_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
         };
+        let cycles = if crate::cycles::enabled(db, group_id)? { map2("SELECT c.id, c.name FROM cycles c JOIN projects p ON p.id = c.project_id WHERE p.group_id = ?")? } else { HashMap::new() };
         Ok(Names {
-            members: map2("SELECT m.id, m.name FROM members m JOIN group_members gm ON gm.member_id = m.id WHERE gm.group_id = ?")?,
+            members: member_names(db, group_id)?,
             labels: map2("SELECT id, name FROM labels WHERE group_id = ?")?,
             states: db.prepare("SELECT s.id, s.name, s.category FROM project_states s JOIN projects p ON p.id = s.project_id WHERE p.group_id = ?")?
                 .query_map([group_id], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.collect::<rusqlite::Result<_>>()?,
             keys: map2("SELECT id, identifier FROM projects WHERE group_id = ?")?,
-            cycles: map2("SELECT c.id, c.name FROM cycles c JOIN projects p ON p.id = c.project_id WHERE p.group_id = ?")?,
+            cycles,
             task_keys: map2("SELECT t.id, p.identifier || '-' || t.seq FROM tasks t JOIN projects p ON p.id = t.project_id WHERE p.group_id = ?")?,
         })
     }
-    fn member(&self, id: Option<i64>) -> Value { id.map(|id| json!(self.members.get(&id).cloned().unwrap_or_else(|| format!("member {id}")))).unwrap_or(Value::Null) }
+    fn member(&self, id: Option<i64>) -> Value { id.map(|id| json!(member_label(&self.members, id))).unwrap_or(Value::Null) }
     fn key(&self, t: &Task) -> String { format!("{}-{}", self.keys.get(&t.project_id).cloned().unwrap_or_default(), t.seq) }
     fn state(&self, t: &Task) -> (String, String) {
         t.state_id.and_then(|s| self.states.get(&s).cloned()).unwrap_or_else(|| (tasks::status_label(&t.status).to_string(), crate::states::category_for(&t.status).to_string()))
@@ -492,6 +586,15 @@ impl Names {
         compact(v)
     }
 }
+
+/// Names of the workspace's members by id.
+fn member_names(db: &Connection, group_id: i64) -> Result<HashMap<i64, String>, ApiError> {
+    Ok(db.prepare("SELECT m.id, m.name FROM members m JOIN group_members gm ON gm.member_id = m.id WHERE gm.group_id = ?")?
+        .query_map([group_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+}
+
+/// A member's name, or `member <id>` for someone who left the workspace.
+fn member_label(names: &HashMap<i64, String>, id: i64) -> String { names.get(&id).cloned().unwrap_or_else(|| format!("member {id}")) }
 
 fn closed(category: &str) -> bool { matches!(category, "completed" | "cancelled") }
 
@@ -649,11 +752,7 @@ fn get_task(db: &Connection, a: &TokenAuth, args: &Args) -> Result<Value, ApiErr
         .query_map([task.id], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? == 1)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let relations: Vec<Value> = rel.into_iter().filter_map(|(kind, other, outgoing)| {
         let t = tasks::get_live_task(db, other).ok().filter(|t| visible.contains(&t.project_id))?;
-        let label = match (kind.as_str(), outgoing) {
-            ("blocks", true) => "blocks", ("blocks", false) => "blocked by",
-            ("duplicate_of", true) => "duplicate of", ("duplicate_of", false) => "duplicated by", _ => "relates to",
-        };
-        Some(json!({"relation": label, "task": names.key(&t), "title": t.title}))
+        Some(json!({"relation": relation_label(&kind, outgoing), "task": names.key(&t), "title": t.title}))
     }).collect();
     if !relations.is_empty() { v["relations"] = json!(relations); }
     if !task.fields.is_empty() {
@@ -727,6 +826,14 @@ fn get_note(db: &Connection, a: &TokenAuth, args: &Args) -> Result<Value, ApiErr
     v["created_at"] = json!(note.summary.created_at);
     v["can_edit"] = json!(note.can_edit && a.scopes.notes_write());
     v["markdown"] = json!(markdown::to_markdown(&note.content));
+    let comments = crate::note_comments::list_for(db, note.summary.id)?;
+    if !comments.is_empty() {
+        let names = member_names(db, a.group_id)?;
+        v["comments"] = json!(comments.iter().map(|c| compact(json!({
+            "id": c.id, "author": c.author_id.map(|id| member_label(&names, id)),
+            "quote": Some(&c.quote).filter(|q| !q.is_empty()), "text": c.body, "resolved": c.resolved_at.is_some(), "created_at": c.created_at,
+        }))).collect::<Vec<_>>());
+    }
     Ok(v)
 }
 
@@ -857,6 +964,7 @@ impl Ctx {
                 label_ids: str_list(&args, "labels")?.map(|l| label_ids(db, &a2, &l)).transpose()?,
                 parent_id: opt_ref(&args, "parent")?.map(|p| task_ref(db, &a2, &p).map(|t| t.id)).transpose()?,
                 estimate: args.get("estimate").filter(|v| !v.is_null()).cloned(),
+                cycle_id: opt_ref(&args, "cycle")?.filter(|c| !no_cycle(c)).map(|c| cycle_ref(db, project.id, &c)).transpose()?,
                 fields: properties_arg(db, &a2, project.id, &args)?,
                 ..Default::default()
             })
@@ -889,6 +997,13 @@ impl Ctx {
             }
             if let Some(l) = str_list(&args, "labels")? { p.insert("label_ids".into(), json!(label_ids(db, &a2, &l)?)); }
             if let Some(e) = args.get("estimate") { p.insert("estimate".into(), e.clone()); }
+            if args.contains_key("cycle") {
+                p.insert("cycle_id".into(), match opt_ref(&args, "cycle")? {
+                    None => Value::Null,
+                    Some(c) if no_cycle(&c) => Value::Null,
+                    Some(c) => json!(cycle_ref(db, task.project_id, &c)?),
+                });
+            }
             if let Some(fields) = properties_arg(db, &a2, task.project_id, &args)? { p.insert("fields".into(), Value::Object(fields)); }
             if p.is_empty() { return Err(fail("Nothing to change: pass at least one field")); }
             Ok((task.id, p))
@@ -1094,6 +1209,312 @@ impl Ctx {
         let input = crate::notes::PatchInput { title, content, visibility, project_id, ..Default::default() };
         let note = crate::notes::patch_as(&self.state, a.member_id, a.group_id, &a.role, id, input).await?;
         Ok(json!({"id": note.summary.id, "title": note.summary.title, "tags": note.summary.tags, "visibility": note.summary.visibility, "project_id": note.summary.project_id, "updated_at": note.summary.updated_at}))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Inbox, activity, relations, cycles, note comments
+// ---------------------------------------------------------------------------------------------
+
+const INBOX_FILTERS: [&str; 4] = ["unread", "all", "mentions", "assigned"];
+const ACTIVITY_TYPES: [&str; 4] = ["created", "change", "update", "comment"];
+const MAX_ACTIVITY_TEXT: usize = 1_000;
+
+/// `ids` of mark_read: a list of notification ids (numbers or numeric strings), or one id.
+fn id_list(args: &Args, key: &str) -> Result<Option<Vec<i64>>, ApiError> {
+    let bad = || fail(format!("`{key}` must be a list of notification ids"));
+    let one = |v: &Value| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).ok_or_else(bad);
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(items)) => items.iter().map(one).collect::<Result<Vec<_>, _>>().map(Some),
+        Some(v @ (Value::Number(_) | Value::String(_))) => Ok(Some(vec![one(v)?])),
+        Some(_) => Err(bad()),
+    }
+}
+
+/// `since` of list_activity as a UTC `YYYY-MM-DD HH:MM:SS` (the format of every created_at).
+fn since_arg(db: &Connection, args: &Args) -> Result<String, ApiError> {
+    let raw = opt_str(args, "since")?.unwrap_or("24h");
+    let bad = || fail(format!("`since` \"{raw}\" is not understood: use \"24h\", \"7d\", \"today\", \"yesterday\", YYYY-MM-DD or YYYY-MM-DDTHH:MM (UTC)"));
+    let r = norm(raw);
+    let relative = r.strip_suffix('h').map(|n| (n, "hours")).or_else(|| r.strip_suffix('d').map(|n| (n, "days")))
+        .and_then(|(n, unit)| n.trim().parse::<u32>().ok().filter(|n| *n <= 100_000).map(|n| (n, unit)));
+    let value: Option<String> = match (relative, r.as_str()) {
+        (Some((n, unit)), _) => db.query_row("SELECT datetime('now', ?)", [format!("-{n} {unit}")], |r| r.get(0))?,
+        (None, "today") => db.query_row("SELECT datetime('now', 'start of day')", [], |r| r.get(0))?,
+        (None, "yesterday") => db.query_row("SELECT datetime('now', 'start of day', '-1 day')", [], |r| r.get(0))?,
+        // SQLite reads a bare number as a Julian day and rolls 02-30 over into March, so the shape
+        // is checked first and the date must come back unchanged.
+        (None, _) if valid_date_time(raw) => db.query_row("SELECT CASE WHEN date(substr(?1, 1, 10)) = substr(?1, 1, 10) THEN datetime(?1) END", [raw], |r| r.get(0))?,
+        _ => None,
+    };
+    value.ok_or_else(bad)
+}
+
+/// `YYYY-MM-DD`, optionally followed by `T` or a space and `HH:MM[:SS]` (anything after that, such
+/// as `Z` or `+02:00`, is left to SQLite).
+fn valid_date_time(raw: &str) -> bool {
+    let Some(date) = raw.get(..10) else { return false };
+    if tasks::validate_date(date).is_err() { return false; }
+    let rest = &raw[10..];
+    if rest.is_empty() { return true; }
+    let clock = |s: &str, max: u32| s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u32>().is_ok_and(|n| n < max);
+    rest.starts_with(['T', ' ']) && rest.get(1..3).is_some_and(|h| clock(h, 24)) && rest.get(3..4) == Some(":") && rest.get(4..6).is_some_and(|m| clock(m, 60))
+        && (rest.len() == 6 || rest.get(6..7) != Some(":") || rest.get(7..9).is_some_and(|s| clock(s, 60)))
+}
+
+fn shorten(text: String, max: usize) -> String {
+    if text.chars().count() <= max { return text; }
+    let mut out: String = text.chars().take(max - 1).collect();
+    out.push('…');
+    out
+}
+
+/// `cycles`: the workspace has Cycles on; when off, cycle events are left out like everywhere else.
+fn list_activity(db: &Connection, a: &TokenAuth, args: &Args, cycles: bool) -> Result<Value, ApiError> {
+    let since = since_arg(db, args)?;
+    let max = limit(args, "limit", 100, MAX_LIMIT);
+    let task = opt_ref(args, "task")?.map(|t| task_ref(db, a, &t)).transpose()?;
+    let project = opt_ref(args, "project")?.map(|p| project_ref(db, a, &p)).transpose()?;
+    let projects: Vec<i64> = match (&task, &project) {
+        (Some(t), Some(p)) if t.project_id != p.id => return Err(fail(format!("{} is not in {}", task_key(db, t)?, p.key))),
+        (Some(t), _) => vec![t.project_id],
+        (None, Some(p)) => vec![p.id],
+        (None, None) => visible_projects(db, a)?.into_iter().collect(),
+    };
+    let person = opt_str(args, "person")?.map(|p| member_ref(db, a, p)).transpose()?;
+    let types: Vec<String> = str_list(args, "types")?.unwrap_or_default().iter().map(|t| norm(t)).filter(|t| !t.is_empty()).collect();
+    if let Some(t) = types.iter().find(|t| !ACTIVITY_TYPES.contains(&t.as_str())) {
+        return Err(fail(format!("Unknown activity type \"{t}\": use {}", ACTIVITY_TYPES.join(", "))));
+    }
+    let want = |kind: &str| types.is_empty() || types.iter().any(|t| t == kind);
+    if projects.is_empty() { return Ok(json!({"since": since, "items": []})); }
+    let scope = format!("t.project_id IN ({}) AND t.deleted_at IS NULL AND (?2 IS NULL OR t.id = ?2)", crate::db::id_list(projects.iter().copied()));
+    let no_cycles = if cycles { "" } else { " AND (u.kind <> 'event' OR NOT (u.content LIKE 'added to cycle %' OR u.content LIKE 'removed from cycle %' OR u.content LIKE 'moved from cycle %'))" };
+    let mut parts = Vec::new();
+    if want("created") {
+        parts.push(format!("SELECT 'created', t.id, t.created_by, '', t.created_at, 0 FROM tasks t WHERE {scope} AND t.created_at >= ?1 AND (?3 IS NULL OR t.created_by = ?3)"));
+    }
+    if want("change") || want("update") {
+        let kinds = match (want("change"), want("update")) { (true, true) => "'event','note'", (true, false) => "'event'", _ => "'note'" };
+        parts.push(format!("SELECT CASE u.kind WHEN 'event' THEN 'change' ELSE 'update' END, t.id, u.member_id, u.content, u.created_at, u.id
+            FROM task_updates u JOIN tasks t ON t.id = u.task_id WHERE {scope} AND u.kind IN ({kinds}) AND u.created_at >= ?1 AND (?3 IS NULL OR u.member_id = ?3){no_cycles}"));
+    }
+    if want("comment") {
+        parts.push(format!("SELECT 'comment', t.id, c.member_id, c.content, c.created_at, c.id
+            FROM comments c JOIN tasks t ON t.id = c.task_id WHERE {scope} AND c.created_at >= ?1 AND (?3 IS NULL OR c.member_id = ?3)"));
+    }
+    let sql = format!("SELECT * FROM ({}) ORDER BY 5 DESC, 6 DESC LIMIT ?4", parts.join(" UNION ALL "));
+    let rows: Vec<(String, i64, Option<i64>, String, String, i64)> = db.prepare(&sql)?
+        .query_map(params![since, task.as_ref().map(|t| t.id), person, (max + 1) as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let truncated = rows.len() > max;
+    let names = Names::load(db, a.group_id)?;
+    let titles: HashMap<i64, String> = db.prepare(&format!("SELECT id, title FROM tasks WHERE id IN ({})", crate::db::id_list(rows.iter().map(|r| r.1))))?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    let items: Vec<Value> = rows.into_iter().take(max).map(|(kind, task_id, member, content, at, sub_id)| {
+        let text = match kind.as_str() {
+            "created" => None,
+            "comment" => Some(shorten(markdown::to_markdown(&content), MAX_ACTIVITY_TEXT)),
+            _ => Some(shorten(content, MAX_ACTIVITY_TEXT)),
+        };
+        compact(json!({
+            "at": at, "type": kind, "who": names.member(member),
+            "task": names.task_keys.get(&task_id), "title": titles.get(&task_id), "text": text,
+            "comment_id": (kind == "comment").then_some(sub_id),
+        }))
+    }).collect();
+    let mut out = json!({"since": since, "items": items});
+    if truncated { out["truncated"] = json!(true); }
+    Ok(out)
+}
+
+/// `relation` of link_tasks → the kind the app stores (`blocked_by` is turned around by the core).
+fn relation_kind(word: &str) -> Result<&'static str, ApiError> {
+    Ok(match norm(word).replace([' ', '-'], "_").as_str() {
+        "blocks" | "blocking" => "blocks",
+        "blocked_by" | "is_blocked_by" => "blocked_by",
+        "relates_to" | "related_to" | "relates" | "related" => "relates_to",
+        "duplicate_of" | "duplicate" | "duplicates" | "is_duplicate_of" => "duplicate_of",
+        _ => return Err(fail(format!("relation \"{word}\" is not one of blocks, blocked_by, relates_to, duplicate_of"))),
+    })
+}
+
+/// What a task is to the other one of a stored relation (`task_id` → `related_id`, `kind`), as
+/// get_task shows it; `outgoing` = the task is the row's `task_id`.
+fn relation_label(kind: &str, outgoing: bool) -> &'static str {
+    match (kind, outgoing) {
+        ("blocks", true) => "blocks", ("blocks", false) => "blocked by",
+        ("duplicate_of", true) => "duplicate of", ("duplicate_of", false) => "duplicated by",
+        _ => "relates to",
+    }
+}
+
+/// `cycle` words that mean "no cycle".
+fn no_cycle(reference: &str) -> bool { matches!(norm(reference).as_str(), "none" | "no cycle") }
+
+/// An open (not completed) cycle of a project by id, name, `current` (today within its dates) or
+/// `next` (the first that has not started yet).
+fn cycle_ref(db: &Connection, project_id: i64, reference: &str) -> Result<i64, ApiError> {
+    let today: String = db.query_row("SELECT date('now')", [], |r| r.get(0))?;
+    let open: Vec<crate::cycles::Cycle> = crate::cycles::list_for_project(db, project_id)?.into_iter().filter(|c| c.completed_at.is_none()).collect();
+    let r = norm(reference);
+    let found = match r.as_str() {
+        "current" => open.iter().find(|c| c.start_date <= today && today <= c.end_date),
+        "next" | "upcoming" => open.iter().find(|c| c.start_date > today),
+        _ => open.iter().find(|c| c.id.to_string() == r).or_else(|| open.iter().find(|c| norm(&c.name) == r)),
+    };
+    found.map(|c| c.id).ok_or_else(|| {
+        let names: Vec<String> = open.iter().map(|c| format!("{} ({} – {})", c.name, c.start_date, c.end_date)).collect();
+        fail(format!("No open cycle \"{reference}\" in this project. Open cycles: {}", if names.is_empty() { "none (create one with create_cycle)".into() } else { names.join(", ") }))
+    })
+}
+
+fn list_cycles(db: &Connection, a: &TokenAuth, args: &Args) -> Result<Value, ApiError> {
+    let project = project_ref(db, a, &req_ref(args, "project")?)?;
+    let include_completed = opt_bool(args, "include_completed");
+    let today: String = db.query_row("SELECT date('now')", [], |r| r.get(0))?;
+    let estimates = crate::cycles::project_scale(db, project.id)? != "off";
+    // cycle id → (open tasks, closed tasks, points, points done)
+    let counts: HashMap<i64, (i64, i64, i64, i64)> = db.prepare(
+        "SELECT cycle_id, SUM(status NOT IN ('done','cancelled')), SUM(status IN ('done','cancelled')),
+                COALESCE(SUM(estimate), 0), COALESCE(SUM(CASE WHEN status IN ('done','cancelled') THEN estimate END), 0)
+         FROM tasks WHERE project_id = ? AND cycle_id IS NOT NULL AND deleted_at IS NULL GROUP BY cycle_id")?
+        .query_map([project.id], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))))?.collect::<rusqlite::Result<_>>()?;
+    let cycles: Vec<Value> = crate::cycles::list_for_project(db, project.id)?.into_iter()
+        .filter(|c| include_completed || c.completed_at.is_none())
+        .map(|c| {
+            let status = if c.completed_at.is_some() { "completed" } else if c.start_date > today { "upcoming" } else if c.end_date < today { "ended" } else { "current" };
+            let (open, done, points, points_done) = counts.get(&c.id).copied().unwrap_or_default();
+            let mut v = json!({"id": c.id, "name": c.name, "start_date": c.start_date, "end_date": c.end_date, "status": status, "open_tasks": open, "closed_tasks": done});
+            if estimates { v["points"] = json!(points); v["points_done"] = json!(points_done); }
+            if let Some(at) = &c.completed_at { v["completed_at"] = json!(at); }
+            v
+        }).collect();
+    Ok(json!({"project": project.key, "today": today, "cycles": cycles}))
+}
+
+impl Ctx {
+    async fn list_inbox(&self, args: Args) -> Result<Value, ApiError> {
+        let filter = opt_str(&args, "filter")?.map(norm).unwrap_or_else(|| "unread".into());
+        if !INBOX_FILTERS.contains(&filter.as_str()) { return Err(fail(format!("filter must be one of: {}", INBOX_FILTERS.join(", ")))); }
+        let archived = if opt_bool(&args, "include_archived") { "all" } else { "0" };
+        let max = limit(&args, "limit", DEFAULT_LIMIT, MAX_LIMIT);
+        let (a, st) = (self.auth.clone(), self.state.clone());
+        // Writes: reading the inbox creates due-date reminders, like in the app.
+        self.state.write(move |db| {
+            let visible = visible_projects(db, &a)?;
+            let (rows, unread) = crate::inbox::list_as(&st, db, a.member_id, a.group_id, &visible, Some(&filter), Some(archived), max)?;
+            let names = member_names(db, a.group_id)?;
+            let notifications: Vec<Value> = rows.iter().map(|n| compact(json!({
+                "id": n.id, "kind": n.kind, "source": Some(&n.source).filter(|s| !s.is_empty()),
+                "task": format!("{}-{}", n.task.identifier, n.task.seq), "title": n.task.title,
+                "from": n.actor_id.map(|id| member_label(&names, id)),
+                "text": Some(&n.snippet).filter(|s| !s.is_empty()), "comment_id": n.comment_id,
+                "at": n.created_at, "read": n.read_at.is_some(), "archived": n.archived_at.is_some().then_some(true),
+            }))).collect();
+            Ok(json!({"unread": unread, "notifications": notifications}))
+        }).await
+    }
+
+    async fn mark_read(&self, args: Args) -> Result<Value, ApiError> {
+        let ids = id_list(&args, "ids")?;
+        let (all, unread, archive) = (opt_bool(&args, "all"), opt_bool(&args, "unread"), opt_bool(&args, "archive"));
+        match (&ids, all) {
+            (Some(_), true) => return Err(fail("Give either `ids` or `all`, not both")),
+            (None, false) => return Err(fail("Give the notification `ids` (from list_inbox) or `all: true`")),
+            _ => {}
+        }
+        if archive && unread { return Err(fail("`archive` and `unread` can't be combined")); }
+        if archive && all { return Err(fail("Archive by `ids` only")); }
+        use crate::inbox::Change;
+        let change = if archive { Change::Archive } else if unread { Change::Unread } else { Change::Read };
+        let (a, st) = (self.auth.clone(), self.state.clone());
+        self.state.write_tx(move |db| {
+            let visible = visible_projects(db, &a)?;
+            let (matched, unread) = crate::inbox::update_as(&st, db, a.member_id, a.group_id, &visible, Some(&visible), ids.as_deref(), change)?;
+            Ok(json!({"matched": matched, "unread": unread}))
+        }).await
+    }
+
+    async fn link_tasks(&self, args: Args) -> Result<Value, ApiError> {
+        let kind = relation_kind(opt_str(&args, "relation")?.ok_or_else(|| fail("`relation` is required"))?)?;
+        let a = self.auth.clone();
+        let a2 = a.clone();
+        let (task, other, keys) = self.state.read(move |db| {
+            let task = task_ref(db, &a2, &req_ref(&args, "task")?)?;
+            let other = task_ref(db, &a2, &req_ref(&args, "other")?)?;
+            require_writable(db, &a2, task.project_id)?;
+            let keys = (task_key(db, &task)?, task_key(db, &other)?);
+            Ok((task, other, keys))
+        }).await?;
+        let input = crate::states::RelationInput { related_id: other.id, kind: kind.to_string() };
+        crate::states::create_relation_as(&self.state, a.member_id, a.group_id, a.role.clone(), task.id, input).await?;
+        let label = if kind == "blocked_by" { relation_label("blocks", false) } else { relation_label(kind, true) };
+        Ok(json!({"task": keys.0, "relation": label, "other": keys.1}))
+    }
+
+    async fn unlink_tasks(&self, args: Args) -> Result<Value, ApiError> {
+        let a = self.auth.clone();
+        let a2 = a.clone();
+        let (relation_id, label, keys) = self.state.read(move |db| {
+            let task = task_ref(db, &a2, &req_ref(&args, "task")?)?;
+            let other = task_ref(db, &a2, &req_ref(&args, "other")?)?;
+            let keys = (task_key(db, &task)?, task_key(db, &other)?);
+            let found: Option<(i64, String, i64)> = db.query_row(
+                "SELECT id, kind, task_id FROM task_relations WHERE (task_id = ?1 AND related_id = ?2) OR (task_id = ?2 AND related_id = ?1)",
+                params![task.id, other.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+            let (id, kind, source) = found.ok_or_else(|| fail(format!("{} and {} are not linked", keys.0, keys.1)))?;
+            Ok((id, relation_label(&kind, source == task.id), keys))
+        }).await?;
+        crate::states::delete_relation_as(&self.state, a.member_id, a.group_id, a.role.clone(), relation_id).await?;
+        Ok(json!({"unlinked": {"task": keys.0, "relation": label, "other": keys.1}}))
+    }
+
+    async fn create_cycle(&self, args: Args) -> Result<Value, ApiError> {
+        let a = self.auth.clone();
+        let required = |key: &str| opt_str(&args, key).and_then(|v| v.map(str::to_string).ok_or_else(|| fail(format!("`{key}` is required"))));
+        let input = crate::cycles::CycleInput { name: required("name")?, start_date: required("start_date")?, end_date: required("end_date")? };
+        let a2 = a.clone();
+        let project = self.state.read(move |db| {
+            let project = project_ref(db, &a2, &req_ref(&args, "project")?)?;
+            require_writable(db, &a2, project.id)?;
+            Ok(project)
+        }).await?;
+        let cycle = crate::cycles::create_as(&self.state, a.member_id, a.group_id, a.role.clone(), project.id, input).await?;
+        Ok(json!({"id": cycle.id, "project": project.key, "name": cycle.name, "start_date": cycle.start_date, "end_date": cycle.end_date}))
+    }
+
+    async fn add_note_comment(&self, args: Args) -> Result<Value, ApiError> {
+        let a = self.auth.clone();
+        let id = note_id_arg(&args)?;
+        let body = opt_str(&args, "text")?.ok_or_else(|| fail("`text` is required"))?.to_string();
+        let quote = opt_str(&args, "quote")?.map(str::to_string);
+        let a2 = a.clone();
+        self.state.read(move |db| scoped_note(db, &a2, id).map(|_| ())).await?;
+        let input = crate::note_comments::CreateInput { anchor: None, quote, body };
+        let comment = crate::note_comments::create_as(&self.state, a.member_id, a.group_id, a.role.clone(), id, input).await?;
+        Ok(json!({"id": comment.id, "note": id, "created_at": comment.created_at}))
+    }
+
+    async fn resolve_note_comment(&self, args: Args) -> Result<Value, ApiError> {
+        let a = self.auth.clone();
+        let id: i64 = req_ref(&args, "comment")?.trim_start_matches('#').parse().map_err(|_| fail("`comment` must be a comment id (number)"))?;
+        let resolved = match args.get("resolved") {
+            None | Some(Value::Null) => true,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err(fail("`resolved` must be true or false")),
+        };
+        let a2 = a.clone();
+        let not_found = move || fail(format!("Note comment {id} not found"));
+        let note_id = self.state.read(move |db| {
+            let note_id = crate::note_comments::note_of(db, id)?.ok_or_else(not_found)?;
+            scoped_note(db, &a2, note_id).map_err(|_| not_found())?;
+            Ok(note_id)
+        }).await?;
+        let input = crate::note_comments::PatchInput { body: None, resolved: Some(resolved) };
+        let comment = crate::note_comments::patch_as(&self.state, a.member_id, a.group_id, a.role.clone(), id, input).await?;
+        Ok(json!({"id": comment.id, "note": note_id, "resolved": comment.resolved_at.is_some()}))
     }
 }
 

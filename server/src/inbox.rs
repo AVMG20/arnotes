@@ -369,38 +369,48 @@ fn unread_count(db: &Connection, member_id: i64, group_id: i64, visible: &HashSe
 /// `GET /inbox?filter=all|unread|mentions|assigned&archived=0|1|all`
 pub async fn list(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<InboxQuery>) -> ApiResult<InboxOutput> {
     let (member, group_id, role) = active_group(&state, &headers)?;
-    let filter = match q.filter.as_deref().unwrap_or("all") {
+    let st = state.clone();
+    state.write(move |db| {
+        let visible = access::accessible_project_ids(&db, member.id, group_id, &role)?;
+        let (notifications, unread) = list_as(&st, &db, member.id, group_id, &visible, q.filter.as_deref(), q.archived.as_deref(), 300)?;
+        Ok(Json(InboxOutput { notifications, unread }))
+    }).await
+}
+
+/// The member's notifications (newest first, at most `limit`) and unread count, limited to tasks in
+/// `visible` projects (the member's access; the MCP tools narrow it to the token's scope).
+/// Generates due reminders first, so it needs the writer. `filter`: all | unread | mentions |
+/// assigned (default all); `archived`: 0 | 1 | all (default 0).
+pub fn list_as(state: &AppState, db: &Connection, member_id: i64, group_id: i64, visible: &HashSet<i64>, filter: Option<&str>, archived: Option<&str>, limit: usize) -> Result<(Vec<Notification>, i64), ApiError> {
+    let filter = match filter.unwrap_or("all") {
         "all" => "", "unread" => " AND n.read_at IS NULL", "mentions" => " AND n.kind='mentioned'", "assigned" => " AND n.kind='assigned'",
         _ => return Err(bad_request("Invalid filter")),
     };
-    let archived = match q.archived.as_deref().unwrap_or("0") {
+    let archived = match archived.unwrap_or("0") {
         "0" | "false" => " AND n.archived_at IS NULL", "1" | "true" => " AND n.archived_at IS NOT NULL", "all" => "",
         _ => return Err(bad_request("Invalid archived value")),
     };
-    let st = state.clone();
-    state.write(move |db| {
-        refresh_due_soon(&st, &db, member.id, group_id)?;
-        let visible = access::accessible_project_ids(&db, member.id, group_id, &role)?;
-        let sql = format!(
-            "SELECT n.id,n.kind,n.source,n.task_id,n.actor_id,n.comment_id,n.snippet,n.created_at,n.read_at,n.archived_at,
-                    t.project_id,t.seq,t.title,t.status,t.priority,p.identifier,t.state_id
-             FROM notifications n JOIN tasks t ON t.id=n.task_id JOIN projects p ON p.id=t.project_id
-             WHERE n.member_id=? AND n.group_id=? AND p.group_id=n.group_id AND t.deleted_at IS NULL{filter}{archived}
-             ORDER BY n.created_at DESC, n.id DESC LIMIT 300");
-        let notifications = db.prepare(&sql)?
-            .query_map(params![member.id, group_id], |r| {
-                let project_id: i64 = r.get(10)?;
-                Ok(Notification {
-                    id: r.get(0)?, kind: r.get(1)?, source: r.get(2)?, task_id: r.get(3)?, project_id, actor_id: r.get(4)?,
-                    comment_id: r.get(5)?, snippet: r.get(6)?, created_at: r.get(7)?, read_at: r.get(8)?, archived_at: r.get(9)?,
-                    task: InboxTask { id: r.get(3)?, project_id, seq: r.get(11)?, title: r.get(12)?, status: r.get(13)?, priority: r.get(14)?, identifier: r.get(15)?, state_id: r.get(16)? },
-                })
-            })?
-            .filter(|n| n.as_ref().map_or(true, |n| visible.contains(&n.project_id)))
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let unread = unread_count(&db, member.id, group_id, &visible)?;
-        Ok(Json(InboxOutput { notifications, unread }))
-    }).await
+    refresh_due_soon(state, db, member_id, group_id)?;
+    // Visibility is applied in SQL so the limit counts only rows the caller may see.
+    let projects = crate::db::id_list(visible.iter().copied());
+    let sql = format!(
+        "SELECT n.id,n.kind,n.source,n.task_id,n.actor_id,n.comment_id,n.snippet,n.created_at,n.read_at,n.archived_at,
+                t.project_id,t.seq,t.title,t.status,t.priority,p.identifier,t.state_id
+         FROM notifications n JOIN tasks t ON t.id=n.task_id JOIN projects p ON p.id=t.project_id
+         WHERE n.member_id=? AND n.group_id=? AND p.group_id=n.group_id AND t.deleted_at IS NULL AND t.project_id IN ({projects}){filter}{archived}
+         ORDER BY n.created_at DESC, n.id DESC LIMIT ?");
+    let notifications = db.prepare(&sql)?
+        .query_map(params![member_id, group_id, limit as i64], |r| {
+            let project_id: i64 = r.get(10)?;
+            Ok(Notification {
+                id: r.get(0)?, kind: r.get(1)?, source: r.get(2)?, task_id: r.get(3)?, project_id, actor_id: r.get(4)?,
+                comment_id: r.get(5)?, snippet: r.get(6)?, created_at: r.get(7)?, read_at: r.get(8)?, archived_at: r.get(9)?,
+                task: InboxTask { id: r.get(3)?, project_id, seq: r.get(11)?, title: r.get(12)?, status: r.get(13)?, priority: r.get(14)?, identifier: r.get(15)?, state_id: r.get(16)? },
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let unread = unread_count(db, member_id, group_id, visible)?;
+    Ok((notifications, unread))
 }
 
 /// `GET /inbox/count` → `{unread}`
@@ -418,44 +428,71 @@ pub async fn count(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
 pub struct IdsInput { #[serde(default)] ids: Option<Vec<i64>>, #[serde(default)] all: Option<bool>, #[serde(default)] unread: Option<bool> }
 
 /// Applies `set` to the caller's notifications in the active group: `ids` (max 500) or `all`.
-async fn bulk(state: &AppState, headers: &HeaderMap, input: IdsInput, set: &'static str, all_allowed: bool) -> ApiResult<CountOutput> {
+async fn bulk(state: &AppState, headers: &HeaderMap, input: IdsInput, change: Change, all_allowed: bool) -> ApiResult<CountOutput> {
     let (member, group_id, role) = active_group(state, headers)?;
+    if input.all == Some(true) && !all_allowed { return Err(bad_request("ids required")); }
     let st = state.clone();
     state.clone().write_tx(move |db| {
-        let base = format!("UPDATE notifications SET {set} WHERE member_id=? AND group_id=?");
-        if input.all == Some(true) {
-            if !all_allowed { return Err(bad_request("ids required")); }
-            db.execute(&base, params![member.id, group_id])?;
-        } else {
-            let ids = input.ids.as_deref().unwrap_or_default();
-            if ids.len() > 500 { return Err(bad_request("Too many ids")); }
-            if !ids.is_empty() {
-                let placeholders = vec!["?"; ids.len()].join(",");
-                let mut values: Vec<i64> = vec![member.id, group_id];
-                values.extend_from_slice(ids);
-                db.execute(&format!("{base} AND id IN ({placeholders})"), params_from_iter(values))?;
-            }
-        }
         let visible = access::accessible_project_ids(db, member.id, group_id, &role)?;
-        let unread = unread_count(db, member.id, group_id, &visible)?;
-        // Other tabs / devices of the same member refresh their inbox + badge.
-        st.emit(serde_json::json!({"type":"notification","group_id":group_id,"target_member_id":member.id,"member_id":member.id,"actor_id":member.id,"read_sync":true}));
+        let ids = if input.all == Some(true) { None } else { Some(input.ids.unwrap_or_default()) };
+        let (_, unread) = update_as(&st, db, member.id, group_id, &visible, None, ids.as_deref(), change)?;
         Ok(Json(CountOutput { unread }))
     }).await
 }
 
+/// What [`update_as`] does to the selected notifications (archiving also marks read).
+#[derive(Clone, Copy)]
+pub enum Change { Read, Unread, Archive, Unarchive }
+
+impl Change {
+    fn set(self) -> &'static str {
+        match self {
+            Change::Read => "read_at=COALESCE(read_at,datetime('now'))",
+            Change::Unread => "read_at=NULL",
+            Change::Archive => "archived_at=COALESCE(archived_at,datetime('now')),read_at=COALESCE(read_at,datetime('now'))",
+            Change::Unarchive => "archived_at=NULL",
+        }
+    }
+}
+
+/// Applies `change` to the member's notifications in the group: the given `ids` (max 500), or all
+/// of them when `ids` is None. `only` limits it to live tasks in those projects (the MCP token's
+/// scope); None = no limit. Tells the member's other tabs and returns (rows matched, the new unread
+/// count over `visible`).
+pub fn update_as(state: &AppState, db: &Connection, member_id: i64, group_id: i64, visible: &HashSet<i64>, only: Option<&HashSet<i64>>, ids: Option<&[i64]>, change: Change) -> Result<(usize, i64), ApiError> {
+    let mut sql = format!("UPDATE notifications SET {} WHERE member_id=? AND group_id=?", change.set());
+    if let Some(projects) = only {
+        sql.push_str(&format!(" AND task_id IN (SELECT id FROM tasks WHERE project_id IN ({}) AND deleted_at IS NULL)", crate::db::id_list(projects.iter().copied())));
+    }
+    let changed = match ids {
+        None => db.execute(&sql, params![member_id, group_id])?,
+        Some(ids) if ids.len() > 500 => return Err(bad_request("Too many ids")),
+        Some([]) => 0,
+        Some(ids) => {
+            let placeholders = vec!["?"; ids.len()].join(",");
+            let mut values: Vec<i64> = vec![member_id, group_id];
+            values.extend_from_slice(ids);
+            db.execute(&format!("{sql} AND id IN ({placeholders})"), params_from_iter(values))?
+        }
+    };
+    let unread = unread_count(db, member_id, group_id, visible)?;
+    // Other tabs / devices of the same member refresh their inbox + badge.
+    state.emit(serde_json::json!({"type":"notification","group_id":group_id,"target_member_id":member_id,"member_id":member_id,"actor_id":member_id,"read_sync":true}));
+    Ok((changed, unread))
+}
+
 /// `POST /inbox/read {ids?: number[], all?: bool, unread?: bool}` — `unread:true` marks as unread.
 pub async fn mark_read(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<IdsInput>) -> ApiResult<CountOutput> {
-    let set: &'static str = if input.unread == Some(true) { "read_at=NULL" } else { "read_at=COALESCE(read_at,datetime('now'))" };
-    bulk(&state, &headers, input, set, true).await
+    let change = if input.unread == Some(true) { Change::Unread } else { Change::Read };
+    bulk(&state, &headers, input, change, true).await
 }
 /// `POST /inbox/archive {ids}` (archiving also marks read)
 pub async fn archive(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<IdsInput>) -> ApiResult<CountOutput> {
-    bulk(&state, &headers, input, "archived_at=COALESCE(archived_at,datetime('now')),read_at=COALESCE(read_at,datetime('now'))", false).await
+    bulk(&state, &headers, input, Change::Archive, false).await
 }
 /// `POST /inbox/unarchive {ids}`
 pub async fn unarchive(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<IdsInput>) -> ApiResult<CountOutput> {
-    bulk(&state, &headers, input, "archived_at=NULL", false).await
+    bulk(&state, &headers, input, Change::Unarchive, false).await
 }
 
 #[cfg(test)]

@@ -56,6 +56,9 @@ Example prompts:
 - "Move WEB-12 to Done" / "Put WEB-7 at the top of In Progress"
 - "Summarize the comments on WEB-3 and add a comment with next steps"
 - "Add a note tagged #meeting with today's standup notes" / "Append the decisions to note 14"
+- "Go through my inbox: answer the mentions, then mark them read"
+- "What changed in WEB since yesterday?" / "Write my standup from my activity of the last 24h"
+- "Split WEB-5 into sub-tasks in the right order (each blocks the next) and put them in the current cycle"
 
 ## 3. Other clients
 
@@ -92,23 +95,42 @@ are limited to http/https/mailto, `#tags` stay plain text, mentions come out as 
 | `list_tasks {project?, assignee?, state?, label?, due_before?, query?, include_closed?, limit?}` | – | Tasks across projects, by due date |
 | `get_task {task}` | – | Full task: description (Markdown), subtasks, comments, relations, custom properties |
 | `search {query, types?, project?, tags?, limit?}` | – | Global typo-tolerant search (tasks, comments, notes, projects; `"quoted words"` = exact phrase), token scope applied |
-| `create_task {project, title, description_markdown?, state?, assignee?, priority?, due_date?, start_date?, labels?, parent?, estimate?, properties?}` | changes | Create a task (or subtask) |
-| `update_task {task, title?, description_markdown?, state?, assignee?, priority?, due_date?, start_date?, labels?, estimate?, properties?}` | changes | Edit fields; `null` clears |
+| `list_inbox {filter?: unread\|all\|mentions\|assigned, include_archived?, limit?}` | – | Your notifications, newest first (unread by default): `mentioned`, `assigned`, `commented`, `status_changed`, `due_soon`; task key, who, excerpt, `comment_id` |
+| `mark_read {ids? \| all?, unread?, archive?}` | changes | Mark your notifications read (or unread); `archive` also clears them from the inbox (ids only). Returns `matched` and the new `unread` count |
+| `list_activity {since?, project?, task?, person?, types?, limit?}` | – | What happened, newest first: `created`, `change` (activity log), `update` (status updates), `comment`. `since`: `24h` (default), `7d`, `today`, `yesterday`, `YYYY-MM-DD` or a UTC `YYYY-MM-DDTHH:MM` |
+| `create_task {project, title, description_markdown?, state?, assignee?, priority?, due_date?, start_date?, labels?, parent?, estimate?, cycle?, properties?}` | changes | Create a task (or subtask) |
+| `update_task {task, title?, description_markdown?, state?, assignee?, priority?, due_date?, start_date?, labels?, estimate?, cycle?, properties?}` | changes | Edit fields; `null` clears |
 | `move_task {task, state?, project?, position?: top\|bottom, before?, after?}` | changes | Change column / order, or move to another project |
 | `add_comment {task, markdown}` | changes | Comment (notifies watchers) |
 | `delete_task {task}` | changes | Move a task and its sub-tasks to the trash (restorable) |
 | `restore_task {task}` | changes | Bring a trashed task back, with the sub-tasks trashed together with it |
+| `link_tasks {task, relation: blocks\|blocked_by\|relates_to\|duplicate_of, other}` | changes | Relate two tasks (one link per pair, may cross projects); shown by `get_task` under relations |
+| `unlink_tasks {task, other}` | changes | Remove the link between two tasks, whichever direction it was made in |
+| `list_cycles {project, include_completed?}` | Cycles on | Cycles (sprints) with dates, status (current / upcoming / ended / completed), open/closed task counts and points |
+| `create_cycle {project, name, start_date, end_date}` | changes + Cycles on | New cycle; put tasks in it with `cycle` on create/update_task (name, id, `current` or `next`; `null` takes a task out) |
 | `create_property {project, name, kind, options?}` | changes + custom properties | Add a custom property (text, number, select, multi_select, date, checkbox, url, person) to a project |
 | `create_project {name, description?, key?, color?, icon?}` | changes + all projects | New project with the default states; you become its admin (Admins/Members only) |
 | `list_notes {query?, tags?, limit?}` | notes | Notes, newest first (full-text `query`) |
-| `get_note {note}` | notes | Note as Markdown |
+| `get_note {note}` | notes | Note as Markdown, with its comments (id, author, quote, text, resolved) |
 | `create_note {title, markdown?, visibility?, project?}` | all notes + edit | New note (private by default) |
 | `update_note {note, title?, markdown?, append_markdown?, visibility?, project?}` | notes + edit | Replace or append content; the author can change who it is shared with |
+| `add_note_comment {note, text, quote?}` | notes + edit | Comment on a note (plain text; `quote` = the passage it is about). `get_note` lists the comments |
+| `resolve_note_comment {comment, resolved?}` | notes + edit | Resolve (default) or reopen a note comment: its author, or anyone who can edit the note |
 
 Custom properties: `properties: {"Asana": "https://…", "Branch": "ASANA-123", "Team": "Design", "Reviewer": "me", "Blocked": true, "Hours": null}` —
 keys are property names (case-insensitive) or ids, values the human form `get_task` shows (select / multi-select by
 option label, person by name / email / `me`, dates `YYYY-MM-DD`); `null` clears, properties not named stay as they
 are. `list_projects` lists each project's properties with their kind and options.
+
+**Cycles** are a per-workspace switch (Workspace settings). While it is off, `list_cycles` / `create_cycle` and the `cycle`
+argument are left out of `tools/list` and refused when called anyway, and tasks show no cycle.
+
+**Inbox and scope**: `list_inbox` / `mark_read` only see and change notifications about live tasks in projects the token
+can see, so a token limited to some projects leaves the others' notifications alone (also with `all`). Read-only tokens
+can list the inbox but not mark it, like read-only keys on `POST /api/inbox/read`. Reading the inbox creates due-date
+reminders, like opening it in the app. Dates (`today` in `list_cycles`, `current` / `next` cycles, `since`)
+are UTC. Agents with **Show as member** get their own inbox: @mention or assign them, and they pick it up with
+`list_inbox`.
 
 Every change runs through the same code as the app (validation, activity log, inbox notifications, realtime
 updates) and is attributed to the token's owner.

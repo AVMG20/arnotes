@@ -3,6 +3,13 @@ use rand_core::{OsRng, RngCore};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 
+/// Integer ids as an SQL list for `IN (...)` (ids are numbers, so inlining them is safe); `NULL`
+/// for none, which matches nothing.
+pub fn id_list(ids: impl IntoIterator<Item = i64>) -> String {
+    let list = ids.into_iter().map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+    if list.is_empty() { "NULL".into() } else { list }
+}
+
 pub fn has_column(db: &Connection, table: &str, col: &str) -> rusqlite::Result<bool> {
     Ok(db.prepare(&format!("PRAGMA table_info({table})"))?
         .query_map([], |r| r.get::<_, String>(1))?

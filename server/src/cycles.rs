@@ -61,6 +61,17 @@ pub fn get_cycle(db: &Connection, id: i64) -> Result<Cycle, ApiError> {
     db.query_row(&format!("SELECT {CYCLE_COLUMNS} FROM cycles WHERE id=?"), [id], cycle_row).optional()?.ok_or_else(not_found)
 }
 
+/// Is the Cycles feature turned on for the workspace (Workspace settings → Cycles)?
+pub fn enabled(db: &Connection, group_id: i64) -> Result<bool, ApiError> {
+    Ok(db.query_row("SELECT cycles_enabled FROM groups WHERE id=?", [group_id], |r| r.get(0)).optional()?.unwrap_or(false))
+}
+
+/// Cycles of one project, by start date.
+pub fn list_for_project(db: &Connection, project_id: i64) -> Result<Vec<Cycle>, ApiError> {
+    Ok(db.prepare(&format!("SELECT {CYCLE_COLUMNS} FROM cycles WHERE project_id=? ORDER BY start_date,id"))?
+        .query_map([project_id], cycle_row)?.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Cycles of the visible projects of a group (workspace snapshot), by project and start date.
 pub fn list_for_group(db: &Connection, group_id: i64, visible: &HashSet<i64>) -> Result<Vec<Cycle>, ApiError> {
     let mut all: Vec<Cycle> = db.prepare("SELECT c.id,c.project_id,c.name,c.start_date,c.end_date,c.created_by,c.created_at,c.completed_at FROM cycles c JOIN projects p ON p.id=c.project_id WHERE p.group_id=? ORDER BY c.project_id,c.start_date,c.id")?
@@ -152,17 +163,23 @@ pub struct ScaleOutput { pub project_id: i64, pub scale: String }
 /// `POST /projects/{id}/cycles` — project editor+.
 pub async fn create(State(state): State<AppState>, headers: HeaderMap, Path(project_id): Path<i64>, Json(input): Json<CycleInput>) -> ApiResult<Cycle> {
     let (actor, group_id, role) = active_group(&state, &headers)?;
+    create_as(&state, actor.id, group_id, role, project_id, input).await.map(Json)
+}
+
+/// `create` for an already authenticated member (also used by the MCP tools, mcp/tools.rs).
+pub async fn create_as(state: &AppState, actor_id: i64, group_id: i64, role: String, project_id: i64, input: CycleInput) -> Result<Cycle, ApiError> {
     let name = crate::security::clean_line(&input.name, "Cycle name", 1, 80)?;
     check_dates(&input.start_date, &input.end_date)?;
-    state.clone().write(move |db| {
-        access::require_project(&db, actor.id, group_id, &role, project_id, ProjectRole::Editor)?;
+    let st = state.clone();
+    state.write(move |db| {
+        access::require_project(&db, actor_id, group_id, &role, project_id, ProjectRole::Editor)?;
         let count: i64 = db.query_row("SELECT COUNT(*) FROM cycles WHERE project_id=?", [project_id], |r| r.get(0))?;
         if count >= MAX_CYCLES { return Err(bad_request("Too many cycles in this project")); }
         db.execute("INSERT INTO cycles(project_id,name,start_date,end_date,created_by) VALUES(?,?,?,?,?)",
-            params![project_id, name, input.start_date, input.end_date, actor.id])?;
+            params![project_id, name, input.start_date, input.end_date, actor_id])?;
         let cycle = get_cycle(&db, db.last_insert_rowid())?;
-        emit(&state, group_id, project_id, cycle.id, actor.id, false);
-        Ok(Json(cycle))
+        emit(&st, group_id, project_id, cycle.id, actor_id, false);
+        Ok(cycle)
     }).await
 }
 

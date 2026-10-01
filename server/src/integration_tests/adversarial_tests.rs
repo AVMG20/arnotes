@@ -79,7 +79,10 @@ fn fingerprint(t: &TestApp) -> String {
            (SELECT group_concat(id || ':' || name || ':' || color, ',') FROM (SELECT * FROM labels ORDER BY id)),
            (SELECT group_concat(id || ':' || title || ':' || visibility || ':' || COALESCE(deleted_at, ''), ',') FROM (SELECT * FROM notes ORDER BY id)),
            (SELECT group_concat(id || ':' || content, ',') FROM (SELECT * FROM comments ORDER BY id)),
-           (SELECT COUNT(*) FROM task_relations), (SELECT COUNT(*) FROM task_watchers), (SELECT COUNT(*) FROM project_states))",
+           (SELECT COUNT(*) FROM task_relations), (SELECT COUNT(*) FROM task_watchers), (SELECT COUNT(*) FROM project_states),
+           (SELECT group_concat(id || ':' || COALESCE(read_at, '') || ':' || COALESCE(archived_at, ''), ',') FROM (SELECT * FROM notifications ORDER BY id)),
+           (SELECT group_concat(id || ':' || body || ':' || COALESCE(resolved_at, ''), ',') FROM (SELECT * FROM note_comments ORDER BY id)),
+           (SELECT group_concat(id || ':' || name || ':' || start_date || ':' || end_date, ',') FROM (SELECT * FROM cycles ORDER BY id)))",
         [], |r| r.get(0)).unwrap())
 }
 
@@ -283,12 +286,23 @@ async fn nobody_but_admins_changes_agents_and_agents_cannot_promote_themselves()
 #[tokio::test]
 async fn read_only_keys_cannot_write_through_any_door() {
     let t = &TestApp::new(163);
-    let (_, admin_id, admin, p) = t.workspace("adv-ro").await;
+    let (group, admin_id, admin, p) = t.workspace("adv-ro").await;
     let task = t.task(&admin, p, "Original").await["id"].as_i64().unwrap();
     let comment = t.call("POST", &format!("/api/tasks/{task}/comments"), Some(&admin), Some(json!({"content": "hi"}))).await.body["id"].as_i64().unwrap();
     let note = t.call("POST", "/api/notes", Some(&admin), Some(json!({"title": "Doc", "visibility": "workspace"}))).await.body["id"].as_i64().unwrap();
     let ro = personal_key(t, &admin, with_props(json!({"projects": "all", "project_access": "read", "notes": "all", "notes_access": "read"}))).await;
     let (_, ro_agent) = make_agent(t, &admin, agent_body("Reader", json!("all"), "read", true)).await;
+    // Something for every MCP write to touch: an unread notification, a relation partner, a note comment, Cycles on.
+    let other = t.task(&admin, p, "Other").await["id"].as_i64().unwrap();
+    let mia = t.member("Mia", "mia@adv-ro.example", None);
+    t.join(group, mia, "Member");
+    t.grant(p, mia, "editor");
+    let mia_cookie = t.session(mia, Some(group));
+    t.exec(|db| db.execute("UPDATE groups SET cycles_enabled=1 WHERE id=?", [group]).unwrap());
+    t.call("POST", &format!("/api/tasks/{task}/comments"), Some(&mia_cookie), Some(json!({"content": "for the admin's inbox"}))).await;
+    let note_comment = t.call("POST", &format!("/api/notes/{note}/comments"), Some(&admin), Some(json!({"body": "open"}))).await.body["id"].as_i64().unwrap();
+    // Linked, so unlink_tasks would really remove something if its gate broke.
+    assert_eq!(t.call("POST", &format!("/api/tasks/{task}/relations"), Some(&admin), Some(json!({"related_id": other, "kind": "relates_to"}))).await.status, StatusCode::OK);
     let before = fingerprint(t);
 
     let project_body = json!({"name": "X", "description": "", "color": "#ff6600", "icon": "globe"});
@@ -340,6 +354,10 @@ async fn read_only_keys_cannot_write_through_any_door() {
             ("delete_task", json!({"task": key_task})), ("restore_task", json!({"task": key_task})), ("create_project", json!({"name": "X"})),
             ("create_property", json!({"project": p, "name": "X", "kind": "text"})), ("create_note", json!({"title": "x"})),
             ("update_note", json!({"note": note, "title": "pwned"})),
+            ("mark_read", json!({"all": true})), ("link_tasks", json!({"task": task_key(t, other), "relation": "blocks", "other": key_task})),
+            ("unlink_tasks", json!({"task": key_task, "other": task_key(t, other)})),
+            ("create_cycle", json!({"project": p, "name": "x", "start_date": "2026-01-01", "end_date": "2026-01-02"})),
+            ("add_note_comment", json!({"note": note, "text": "x"})), ("resolve_note_comment", json!({"comment": note_comment})),
         ] {
             assert!(!names.contains(&name), "{name} listed for a read-only key: {names:?}");
             tool_err(t, key, name, args).await;

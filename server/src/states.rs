@@ -350,11 +350,16 @@ pub struct RelationInput { pub related_id: i64, pub kind: String }
 /// duplicate_of. Editor on this task's project, viewer+ on the related task's project.
 pub async fn create_relation(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<RelationInput>) -> ApiResult<Relation> {
     let (actor, group_id, role) = active_group(&state, &headers)?;
+    create_relation_as(&state, actor.id, group_id, role, id, input).await.map(Json)
+}
+
+/// `create_relation` for an already authenticated member (also used by the MCP tools, mcp/tools.rs).
+pub async fn create_relation_as(state: &AppState, actor_id: i64, group_id: i64, role: String, id: i64, input: RelationInput) -> Result<Relation, ApiError> {
     let st = state.clone();
     state.write(move |db| {
     let db: &Connection = db;
-    let (task, _) = access::require_task(&db, actor.id, group_id, &role, id, ProjectRole::Editor)?;
-    let (related, _) = access::require_task(&db, actor.id, group_id, &role, input.related_id, ProjectRole::Viewer)?;
+    let (task, _) = access::require_task(&db, actor_id, group_id, &role, id, ProjectRole::Editor)?;
+    let (related, _) = access::require_task(&db, actor_id, group_id, &role, input.related_id, ProjectRole::Viewer)?;
     if task.id == related.id { return Err(bad_request("A task cannot be related to itself")); }
     let (a, b, kind) = match input.kind.as_str() {
         "blocks" | "relates_to" | "duplicate_of" => (&task, &related, input.kind.as_str()),
@@ -365,34 +370,40 @@ pub async fn create_relation(State(state): State<AppState>, headers: HeaderMap, 
     if exists { return Err(ApiError(StatusCode::CONFLICT, "These tasks are already linked".into())); }
     let count: i64 = db.query_row("SELECT COUNT(*) FROM task_relations WHERE task_id=?1 OR related_id=?1", [task.id], |r| r.get(0))?;
     if count >= 200 { return Err(bad_request("Too many relations on this task")); }
-    db.execute("INSERT INTO task_relations(task_id,related_id,kind,created_by) VALUES(?,?,?,?)", params![a.id, b.id, kind, actor.id])?;
+    db.execute("INSERT INTO task_relations(task_id,related_id,kind,created_by) VALUES(?,?,?,?)", params![a.id, b.id, kind, actor_id])?;
     let relation = db.query_row("SELECT id,task_id,related_id,kind,created_by,created_at FROM task_relations WHERE id=?", [db.last_insert_rowid()], relation_row)?;
     let (key_a, key_b) = relation_keys(&db, a, b);
     let (text_a, text_b) = relation_texts(kind, &key_a, &key_b, false);
-    event(&db, a.id, actor.id, &text_a)?;
-    event(&db, b.id, actor.id, &text_b)?;
-    emit_relation(&st, group_id, a, b, relation.id, actor.id, false);
-    Ok(Json(relation))
+    event(&db, a.id, actor_id, &text_a)?;
+    event(&db, b.id, actor_id, &text_b)?;
+    emit_relation(&st, group_id, a, b, relation.id, actor_id, false);
+    Ok(relation)
     }).await
 }
 
 /// `DELETE /relations/{id}` — viewer+ on both tasks and editor on at least one of them.
 pub async fn delete_relation(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
     let (actor, group_id, role) = active_group(&state, &headers)?;
+    delete_relation_as(&state, actor.id, group_id, role, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `delete_relation` for an already authenticated member (also used by the MCP tools); returns the removed relation.
+pub async fn delete_relation_as(state: &AppState, actor_id: i64, group_id: i64, role: String, id: i64) -> Result<Relation, ApiError> {
     let st = state.clone();
     state.write(move |db| {
     let db: &Connection = db;
     let relation = db.query_row("SELECT id,task_id,related_id,kind,created_by,created_at FROM task_relations WHERE id=?", [id], relation_row).optional()?.ok_or_else(not_found)?;
-    let (a, role_a) = access::require_task(&db, actor.id, group_id, &role, relation.task_id, ProjectRole::Viewer)?;
-    let (b, role_b) = access::require_task(&db, actor.id, group_id, &role, relation.related_id, ProjectRole::Viewer)?;
+    let (a, role_a) = access::require_task(&db, actor_id, group_id, &role, relation.task_id, ProjectRole::Viewer)?;
+    let (b, role_b) = access::require_task(&db, actor_id, group_id, &role, relation.related_id, ProjectRole::Viewer)?;
     if role_a < ProjectRole::Editor && role_b < ProjectRole::Editor { return Err(ApiError(StatusCode::FORBIDDEN, "You have view-only access to this project".into())); }
     db.execute("DELETE FROM task_relations WHERE id=?", [id])?;
     let (key_a, key_b) = relation_keys(&db, &a, &b);
     let (text_a, text_b) = relation_texts(&relation.kind, &key_a, &key_b, true);
-    event(&db, a.id, actor.id, &text_a)?;
-    event(&db, b.id, actor.id, &text_b)?;
-    emit_relation(&st, group_id, &a, &b, id, actor.id, true);
-    Ok(StatusCode::NO_CONTENT)
+    event(&db, a.id, actor_id, &text_a)?;
+    event(&db, b.id, actor_id, &text_b)?;
+    emit_relation(&st, group_id, &a, &b, id, actor_id, true);
+    Ok(relation)
     }).await
 }
 

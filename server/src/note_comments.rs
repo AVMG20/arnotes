@@ -125,26 +125,31 @@ pub async fn list(State(state): State<AppState>, headers: HeaderMap, Path(note_i
     let c = caller(&state, &headers)?;
     state.read(move |db| {
         c.note(db, note_id)?;
-        let rows = db.prepare(&format!("SELECT {COLS} FROM note_comments WHERE note_id=? ORDER BY id"))?
-            .query_map([note_id], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(Json(rows))
+        Ok(Json(list_for(db, note_id)?))
     }).await
 }
 
 #[derive(Deserialize)]
 pub struct CreateInput {
-    #[serde(default)] anchor: Option<String>,
-    #[serde(default)] quote: Option<String>,
-    body: String,
+    #[serde(default)] pub anchor: Option<String>,
+    #[serde(default)] pub quote: Option<String>,
+    pub body: String,
 }
 
 /// `POST /notes/{id}/comments {anchor?, quote?, body}` → NoteComment.
 pub async fn create(State(state): State<AppState>, headers: HeaderMap, Path(note_id): Path<i64>, Json(input): Json<CreateInput>) -> ApiResult<NoteComment> {
-    let c = caller(&state, &headers)?;
+    let (member, group_id, role) = active_group(&state, &headers)?;
+    create_as(&state, member.id, group_id, role, note_id, input).await.map(Json)
+}
+
+/// `create` for an already authenticated member (also used by the MCP tools, mcp/tools.rs).
+pub async fn create_as(state: &AppState, member_id: i64, group_id: i64, role: String, note_id: i64, input: CreateInput) -> Result<NoteComment, ApiError> {
+    let c = Caller { id: member_id, group_id, role };
     let body = clean_body(&input.body)?;
     let quote = clean_quote(input.quote.as_deref().unwrap_or_default());
     let anchor = clean_anchor(input.anchor.as_deref())?;
-    state.clone().write_tx(move |db| {
+    let st = state.clone();
+    state.write_tx(move |db| {
         let note = c.note(db, note_id)?;
         let count: i64 = db.query_row("SELECT COUNT(*) FROM note_comments WHERE note_id=?", [note_id], |r| r.get(0))?;
         if count >= MAX_PER_NOTE { return Err(bad_request("This note has too many comments")); }
@@ -154,22 +159,29 @@ pub async fn create(State(state): State<AppState>, headers: HeaderMap, Path(note
         }
         db.execute("INSERT INTO note_comments(note_id,author_id,anchor,quote,body) VALUES(?,?,?,?,?)", params![note_id, c.id, anchor, quote, body])?;
         let comment = get_comment(db, db.last_insert_rowid())?;
-        note.emit(&state, EVENT, c.id, json!({ "note_id": note_id, "comment": comment }));
-        Ok(Json(comment))
+        note.emit(&st, EVENT, c.id, json!({ "note_id": note_id, "comment": comment }));
+        Ok(comment)
     }).await
 }
 
 #[derive(Deserialize)]
 pub struct PatchInput {
-    #[serde(default)] body: Option<String>,
-    #[serde(default)] resolved: Option<bool>,
+    #[serde(default)] pub body: Option<String>,
+    #[serde(default)] pub resolved: Option<bool>,
 }
 
 /// `PATCH /note-comments/{id} {body?, resolved?}` → NoteComment.
 pub async fn patch(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<PatchInput>) -> ApiResult<NoteComment> {
-    let c = caller(&state, &headers)?;
+    let (member, group_id, role) = active_group(&state, &headers)?;
+    patch_as(&state, member.id, group_id, role, id, input).await.map(Json)
+}
+
+/// `patch` for an already authenticated member (also used by the MCP tools, mcp/tools.rs).
+pub async fn patch_as(state: &AppState, member_id: i64, group_id: i64, role: String, id: i64, input: PatchInput) -> Result<NoteComment, ApiError> {
+    let c = Caller { id: member_id, group_id, role };
     let body = input.body.as_deref().map(clean_body).transpose()?;
-    state.clone().write_tx(move |db| {
+    let st = state.clone();
+    state.write_tx(move |db| {
         let cur = get_comment(db, id)?;
         let note = c.note(db, cur.note_id)?;
         let own = cur.author_id == Some(c.id);
@@ -188,12 +200,23 @@ pub async fn patch(State(state): State<AppState>, headers: HeaderMap, Path(id): 
             }
             changed = true;
         }
-        if !changed { return Ok(Json(cur)); }
+        if !changed { return Ok(cur); }
         db.execute("UPDATE note_comments SET updated_at=datetime('now') WHERE id=?", [id])?;
         let comment = get_comment(db, id)?;
-        note.emit(&state, EVENT, c.id, json!({ "note_id": comment.note_id, "comment": comment }));
-        Ok(Json(comment))
+        note.emit(&st, EVENT, c.id, json!({ "note_id": comment.note_id, "comment": comment }));
+        Ok(comment)
     }).await
+}
+
+/// Comments of a note, oldest first. The caller checks access to the note.
+pub fn list_for(db: &Connection, note_id: i64) -> Result<Vec<NoteComment>, ApiError> {
+    Ok(db.prepare(&format!("SELECT {COLS} FROM note_comments WHERE note_id=? ORDER BY id"))?
+        .query_map([note_id], row)?.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// The note a comment belongs to (None for an unknown comment). The caller checks access to the note.
+pub fn note_of(db: &Connection, id: i64) -> Result<Option<i64>, ApiError> {
+    Ok(db.query_row("SELECT note_id FROM note_comments WHERE id=?", [id], |r| r.get(0)).optional()?)
 }
 
 /// `DELETE /note-comments/{id}` → 204.
