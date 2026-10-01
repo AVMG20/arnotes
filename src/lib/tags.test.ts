@@ -1,8 +1,28 @@
 import { describe, expect, it } from 'vitest'
 import {
   appendTagToContent, buildTagTree, completeTrailingTag, expandTagToken, extractTags, flattenTagTree, matchesTagRequirements, matchesText,
-  parseQuery, projectTag, snippetParts, tagColor, toggleTagInQuery,
+  parseQuery, projectTag, snippetParts, tagColor, toggleTagInQuery, completeTrailingProject, matchProjects, projectToken,
 } from './tags'
+
+describe('@project tokens', () => {
+  const projects = [
+    { id: 1, name: 'Sanitairkamer tickets', identifier: 'ST' },
+    { id: 2, name: 'Sanitair webshop', identifier: 'SW' },
+    { id: 3, name: 'Website refresh', identifier: 'WEB' },
+    { id: 4, name: '🚀', identifier: 'ROCK' },
+  ]
+  it('names a project by its name as a tag, else its identifier', () => {
+    expect(projects.map(projectToken)).toEqual(['sanitairkamer-tickets', 'sanitair-webshop', 'website-refresh', 'rock'])
+  })
+  it('expands like a #tag prefix, over tokens and identifiers', () => {
+    expect(matchProjects('sanitair', projects).map(p => p.id)).toEqual([1, 2])
+    expect(matchProjects('@Sanitairkamer', projects).map(p => p.id)).toEqual([1])
+    expect(matchProjects('web', projects).map(p => p.id)).toEqual([3])
+    expect(matchProjects('sw', projects).map(p => p.id)).toEqual([2])
+    expect(matchProjects('ro', projects).map(p => p.id)).toEqual([4])
+    expect(matchProjects('zzz', projects)).toEqual([])
+  })
+})
 
 const KNOWN = ['sanitairkamer', 'sanitair', 'todo', 'work', 'work/client', 'work/client/acme', 'workshop']
 
@@ -48,10 +68,22 @@ describe('matchesTagRequirements', () => {
 
 describe('query parsing', () => {
   it('splits tags from free text and tracks the trailing token', () => {
-    expect(parseQuery('#Sani  boiler #todo ')).toEqual({ tags: ['sani', 'todo'], text: 'boiler', trailing: null })
-    expect(parseQuery('boiler #wo')).toEqual({ tags: ['wo'], text: 'boiler', trailing: 'wo' })
+    expect(parseQuery('#Sani  boiler #todo ')).toEqual({ tags: ['sani', 'todo'], projects: [], text: 'boiler', trailing: null, trailingProject: null })
+    expect(parseQuery('boiler #wo')).toEqual({ tags: ['wo'], projects: [], text: 'boiler', trailing: 'wo', trailingProject: null })
     expect(parseQuery('boiler #').trailing).toBe('')
     expect(parseQuery('').tags).toEqual([])
+  })
+  it('splits @project tokens and tracks the trailing one', () => {
+    expect(parseQuery('#todo @Sanitair-kamer boiler @web')).toEqual({ tags: ['todo'], projects: ['sanitair-kamer', 'web'], text: 'boiler', trailing: null, trailingProject: 'web' })
+    expect(parseQuery('boiler @').trailingProject).toBe('')
+    expect(parseQuery('boiler @').projects).toEqual([])
+    expect(parseQuery('mail me@example.com').text).toBe('mail me@example.com')
+    expect(parseQuery('@web boiler').trailingProject).toBeNull()
+  })
+  it('completes the trailing @project token', () => {
+    expect(completeTrailingProject('boiler @sa', 'sanitairkamer-tickets')).toBe('boiler @sanitairkamer-tickets ')
+    expect(completeTrailingProject('@', 'web')).toBe('@web ')
+    expect(completeTrailingProject('#sa', 'web')).toBe('#sa')
   })
   it('toggles tag tokens', () => {
     expect(toggleTagInQuery('', 'work')).toBe('#work ')

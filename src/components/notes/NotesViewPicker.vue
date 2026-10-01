@@ -30,13 +30,15 @@ const tagCounts = computed(() => {
   return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
 })
 
-function withTag(tag: string | null) {
+/** Free text stays; `@project` tokens too, unless a view (incl. a project view) replaces the filters. */
+function withTag(tag: string | null, keepProjects = true) {
+  const filters = [tag && `#${tag}`, ...(keepProjects ? parsed.value.projects.map(p => `@${p}`) : [])].filter(Boolean)
   const text = parsed.value.text
-  query.value = tag ? `#${tag} ${text}` : text
+  query.value = filters.length ? `${filters.join(' ')} ${text}` : text
 }
 function pickView(next: NotesScope) {
   scope.value = next
-  withTag(null)
+  withTag(null, false)
   if (props.trash) emit('leaveTrash')
 }
 function pickTag(tag: string) {

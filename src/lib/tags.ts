@@ -40,22 +40,33 @@ export function matchesTagRequirements(tags: string[], requirements: TagRequirem
 export interface ParsedQuery {
   /** `#tokens` without the hash, lowercase, in order. */
   tags: string[]
-  /** Everything that isn't a tag token, whitespace-normalised. */
+  /** `@project` tokens without the `@`, lowercase, in order. */
+  projects: string[]
+  /** Everything that isn't a tag or project token, whitespace-normalised. */
   text: string
   /** The `#par` being typed at the very end (drives autocomplete), or null. */
   trailing: string | null
+  /** The `@par` being typed at the very end (drives project autocomplete), or null. */
+  trailingProject: string | null
 }
 
 /** A `#par` (possibly just `#`) at the very end of the query. */
 const TRAILING_TOKEN = new RegExp(`(^|\\s)#(${TAG_CHAR}*)$`, 'u')
+/** An `@par` (possibly just `@`) at the very end of the query; project tokens are tag-like slugs. */
+const TRAILING_PROJECT = /(^|\s)@([\p{L}\p{N}_-]*)$/u
 
-/** Splits `"#tag1 #tag2 free text"` into tag tokens and free text. */
+/** Splits `"#tag1 @project free text"` into tag tokens, project tokens and free text. */
 export function parseQuery(query: string): ParsedQuery {
   const tokens = query.split(/\s+/).filter(Boolean)
-  const tags = tokens.filter(t => t.startsWith('#') && t.length > 1).map(t => t.slice(1).toLowerCase())
-  const text = tokens.filter(t => !t.startsWith('#')).join(' ')
+  const tokensOf = (sigil: string) => tokens.filter(t => t.startsWith(sigil) && t.length > 1).map(t => t.slice(1).toLowerCase())
+  const text = tokens.filter(t => !t.startsWith('#') && !t.startsWith('@')).join(' ')
   const trailing = TRAILING_TOKEN.exec(query)
-  return { tags, text, trailing: trailing ? trailing[2].toLowerCase() : null }
+  const trailingProject = TRAILING_PROJECT.exec(query)
+  return {
+    tags: tokensOf('#'), projects: tokensOf('@'), text,
+    trailing: trailing ? trailing[2].toLowerCase() : null,
+    trailingProject: trailingProject ? trailingProject[2].toLowerCase() : null,
+  }
 }
 
 /** Adds `#tag` to the query, or removes it when present (tag panel clicks). */
@@ -75,6 +86,11 @@ export function toggleTagInQuery(query: string, tag: string): string {
 /** Replaces the trailing `#par` with a completed `#tag ` (autocomplete / Tab). */
 export function completeTrailingTag(query: string, tag: string): string {
   return query.replace(TRAILING_TOKEN, `$1#${tag} `)
+}
+
+/** Replaces the trailing `@par` with a completed `@project ` (autocomplete / Tab). */
+export function completeTrailingProject(query: string, token: string): string {
+  return query.replace(TRAILING_PROJECT, `$1@${token} `)
 }
 
 /** Every free-text word must appear in the haystack (case-insensitive). */
@@ -216,4 +232,17 @@ export function appendTagToContent(content: string, tag: string): string {
 export function projectTag(name: string): string | null {
   const slug = name.toLowerCase().normalize('NFC').replace(/[^\p{L}\p{N}_]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 63).replace(/-+$/, '')
   return slug && TAG_WORD.test(`#${slug}`) ? slug : null
+}
+
+type ProjectLike = { name: string; identifier: string }
+/** A project's `@token` in search: its name as a tag (`@website-refresh`), else its identifier. */
+export const projectToken = (p: ProjectLike) => projectTag(p.name) ?? p.identifier.toLowerCase()
+
+/**
+ * The projects an `@token` stands for — like a `#tag` token, a prefix: `@sani` is every project
+ * whose token or identifier starts with `sani`.
+ */
+export function matchProjects<P extends ProjectLike>(token: string, projects: P[]): P[] {
+  const needle = token.toLowerCase().replace(/^@/, '')
+  return projects.filter(p => projectToken(p).startsWith(needle) || p.identifier.toLowerCase().startsWith(needle))
 }

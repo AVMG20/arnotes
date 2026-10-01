@@ -4,9 +4,9 @@ import { NotebookPen, Plus } from '@lucide/vue'
 import NotesList, { type NoteRow } from '@/components/notes/NotesList.vue'
 import NoteEditor from '@/components/notes/NoteEditor.vue'
 import NotesTrash from '@/components/notes/NotesTrash.vue'
-import { appendTagToContent, expandTagToken, matchesTagRequirements, matchesText, parseQuery } from '@/lib/tags'
+import { appendTagToContent, expandTagToken, matchProjects, matchesTagRequirements, matchesText, parseQuery } from '@/lib/tags'
 import type { NoteSearchHit, NoteSummary, NoteVisibility } from '@/lib/types'
-import { canEditProject, isEmployee, navigate, peekTaskId, project, route } from '@/stores/workspace'
+import { canEditProject, data, isEmployee, navigate, peekTaskId, project, route } from '@/stores/workspace'
 import {
   compareNotes, ensureNotes, knownTags, newNote, notes, notesLoaded, notesLoading, notesQuery, notesScope,
   scopeProjectId, searchNotes, trash,
@@ -15,7 +15,9 @@ import {
 /*
  * Notes (knowledge base): list · editor. Views (All / Shared / Pinned / Trash), projects and tags live
  * in one dropdown above the list (NotesViewPicker). Routes `#/notes`, `#/notes/{id}`, `#/notes/trash`.
- * The search box is the filter: `#tag` tokens (prefix-expanding, all must match) + free text
+ * The search box is the filter: `#tag` tokens (prefix-expanding, all must match), `@project` tokens (prefix-expanding,
+ * any may match: notes shared with that project; one matching no project is searched as text, so `@name`
+ * mentions still work) + free text
  * (client-side over title/excerpt/tags, merged with server search). Notes are private by default
  * and can be shared with the workspace or with one project. Narrow screens show one pane at a time (list ↔ editor).
  * Keys: c new note · / search · ↑/↓ or j/k move through the list.
@@ -34,6 +36,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 const parsed = computed(() => parseQuery(notesQuery.value))
 const requirements = computed(() => parsed.value.tags.map(t => expandTagToken(t, knownTags.value)))
 const matchedTags = computed(() => new Set(requirements.value.flat()))
+// `@project` tokens: the projects each stands for; a token that matches none is plain text.
+const projectTokens = computed(() => parsed.value.projects.map(token => ({ token, ids: matchProjects(token, data.value.projects).map(p => p.id) })))
+const projectFilter = computed(() => {
+  const ids = projectTokens.value.flatMap(t => t.ids)
+  return ids.length ? new Set(ids) : null
+})
+const searchText = computed(() => [parsed.value.text, ...projectTokens.value.filter(t => !t.ids.length).map(t => t.token)].join(' ').trim())
 const scopeProject = computed(() => scopeProjectId(notesScope.value))
 // A remembered project that is gone (deleted, archived, other workspace) falls back to All notes.
 watch(scopeProject, id => { if (id != null && !project(id)) notesScope.value = 'all' }, { immediate: true })
@@ -50,7 +59,7 @@ const serverHits = shallowRef(new Map<number, NoteSearchHit>())
 const searching = ref(false)
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 let searchSeq = 0
-watch(() => parsed.value.text.trim(), text => {
+watch(searchText, text => {
   clearTimeout(searchTimer)
   const seq = ++searchSeq
   if (text.length < 2) { serverHits.value = new Map(); searching.value = false; return }
@@ -65,11 +74,13 @@ watch(() => parsed.value.text.trim(), text => {
 })
 
 const rows = computed<NoteRow[]>(() => {
-  const text = parsed.value.text.trim()
+  const text = searchText.value
+  const projects = projectFilter.value
   const hits = text.length >= 2 ? serverHits.value : new Map<number, NoteSearchHit>()
   const out: NoteRow[] = []
   for (const note of scoped.value) {
     if (!matchesTagRequirements(note.tags, requirements.value)) continue
+    if (projects && !(note.visibility === 'project' && note.project_id != null && projects.has(note.project_id))) continue
     const hit = hits.get(note.id)
     if (!hit && !matchesText(`${note.title} ${note.excerpt} ${note.tags.map(t => `#${t}`).join(' ')}`, text)) continue
     out.push({ note, snippet: hit?.snippet || undefined })
@@ -115,13 +126,17 @@ function afterDelete() {
 function backToList() { navigate({ name: 'notes', noteId: null }) }
 
 async function create() {
-  // New notes are private, except in the Shared view (workspace) and a project view (that project, when
-  // I can edit it); exact #tags of the query are carried over.
+  // New notes are private, except in the Shared view (workspace) and a project view or an `@project`
+  // filter naming one project (that project, when I can edit it); exact #tags of the query are carried over.
   const tags = parsed.value.tags.filter(t => knownTags.value.includes(t))
   const content = tags.reduce((doc, tag) => appendTagToContent(doc, tag), '')
-  const projectId = scopeProject.value != null && canEditProject(scopeProject.value) ? scopeProject.value : null
+  const queryProject = projectFilter.value?.size === 1 ? [...projectFilter.value][0] : null
+  const wanted = scopeProject.value ?? queryProject
+  const projectId = wanted != null && canEditProject(wanted) ? wanted : null
   const visibility: NoteVisibility = projectId != null ? 'project' : notesScope.value === 'shared' && isEmployee.value ? 'workspace' : 'private'
-  notesQuery.value = tags.length ? `${tags.map(t => `#${t}`).join(' ')} ` : ''
+  // The `@project` filter stays when the note lands in that project (so it stays in the list).
+  const keep = [...tags.map(t => `#${t}`), ...(projectId != null && projectId === queryProject ? parsed.value.projects.map(p => `@${p}`) : [])]
+  notesQuery.value = keep.length ? `${keep.join(' ')} ` : ''
   if (notesScope.value === 'pinned' || (scopeProject.value != null && projectId == null)) notesScope.value = 'all'
   await newNote({ content: tags.length ? content : undefined, visibility, project_id: projectId })
 }

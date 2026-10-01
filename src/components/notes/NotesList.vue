@@ -5,16 +5,16 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import NotesViewPicker from '@/components/notes/NotesViewPicker.vue'
 import ProjectIcon from '@/components/ProjectIcon.vue'
 import { timeAgo } from '@/lib/meta'
-import { completeTrailingTag, parseQuery, snippetParts, tagChipStyle } from '@/lib/tags'
-import type { NoteSummary } from '@/lib/types'
+import { completeTrailingProject, completeTrailingTag, matchProjects, parseQuery, projectToken, snippetParts, tagChipStyle } from '@/lib/tags'
+import type { NoteSummary, Project } from '@/lib/types'
 import { cn } from '@/lib/utils'
-import { isAdmin, me, project } from '@/stores/workspace'
+import { data, isAdmin, me, project } from '@/stores/workspace'
 import { deleteNote, exportAllNotes, exportingNotes } from '@/stores/notes'
 import type { NotesScope } from '@/stores/notes'
 
 export interface NoteRow { note: NoteSummary; snippet?: string }
 
-/** The notes pane: view/tag picker, search (understands `#tag` tokens), the note list. */
+/** The notes pane: view/tag picker, search (understands `#tag` and `@project` tokens), the note list. */
 const props = defineProps<{
   rows: NoteRow[]; selectedId: number | null; loading: boolean; searching: boolean
   knownTags: string[]; matchedTags: Set<string>; canCreate: boolean
@@ -28,20 +28,30 @@ const input = ref<HTMLInputElement>()
 defineExpose({ focusSearch: () => { input.value?.focus(); input.value?.select() } })
 
 const parsed = computed(() => parseQuery(query.value))
-// Autocomplete for the `#par` being typed — a shortcut, the partial already filters on its own.
+// Autocomplete for the `#par` / `@par` being typed — a shortcut, the partial already filters on its own.
 const suggestions = computed(() => {
   const partial = parsed.value.trailing
   if (partial === null) return []
   return props.knownTags.filter(t => t.startsWith(partial) && t !== partial).slice(0, 6)
 })
+const projectSuggestions = computed<{ token: string; project: Project }[]>(() => {
+  const partial = parsed.value.trailingProject
+  if (partial === null) return []
+  return matchProjects(partial, data.value.projects).map(p => ({ token: projectToken(p), project: p })).filter(s => s.token !== partial).slice(0, 6)
+})
 function complete(tag: string) {
   query.value = completeTrailingTag(query.value, tag)
+  nextTick(() => input.value?.focus())
+}
+function completeProject(token: string) {
+  query.value = completeTrailingProject(query.value, token)
   nextTick(() => input.value?.focus())
 }
 function onKeydown(e: KeyboardEvent) {
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); emit('move', e.key === 'ArrowDown' ? 1 : -1) }
   else if (e.key === 'Enter') { e.preventDefault(); emit('enter') }
   else if (e.key === 'Tab' && suggestions.value.length && !e.shiftKey) { e.preventDefault(); complete(suggestions.value[0]) }
+  else if (e.key === 'Tab' && projectSuggestions.value.length && !e.shiftKey) { e.preventDefault(); completeProject(projectSuggestions.value[0].token) }
   else if (e.key === 'Escape') { if (query.value) { e.stopPropagation(); query.value = '' } else input.value?.blur() }
 }
 
@@ -80,7 +90,7 @@ watch(() => props.selectedId, id => nextTick(() => list.value?.querySelector(`[d
       <div class="flex items-center gap-1.5">
         <label class="relative min-w-0 flex-1">
           <Search class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-faint" />
-          <input ref="input" v-model="query" placeholder="Search or #tag…" aria-label="Search notes" spellcheck="false"
+          <input ref="input" v-model="query" placeholder="Search, #tag or @project…" aria-label="Search notes" spellcheck="false"
             class="h-7 w-full rounded-md border bg-transparent pr-7 pl-7 text-xs outline-none placeholder:text-faint focus:border-ring" @keydown="onKeydown" />
           <Loader2 v-if="searching" class="absolute top-1/2 right-2 size-3.5 -translate-y-1/2 animate-spin text-faint" />
           <button v-else-if="query" class="absolute top-1/2 right-1.5 grid size-4 -translate-y-1/2 place-items-center rounded text-faint hover:text-foreground" aria-label="Clear search" @click="query = ''">
@@ -91,6 +101,13 @@ watch(() => props.selectedId, id => nextTick(() => list.value?.querySelector(`[d
       <div v-if="suggestions.length" class="flex flex-wrap items-center gap-1">
         <button v-for="(tag, i) in suggestions" :key="tag" class="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[11px] font-medium" :style="tagChipStyle(tag, i === 0)" @mousedown.prevent="complete(tag)">
           #{{ tag }}<span v-if="i === 0" class="kbd h-3.5 min-w-0 px-0.5 text-[9px]">Tab</span>
+        </button>
+      </div>
+      <div v-if="projectSuggestions.length" class="flex flex-wrap items-center gap-1">
+        <button v-for="(s, i) in projectSuggestions" :key="s.project.id" :title="s.project.name"
+          :class="cn('inline-flex h-5 max-w-full items-center gap-1 rounded px-1.5 text-[11px] font-medium text-muted-foreground', i === 0 ? 'bg-accent text-foreground ring-1 ring-border' : 'bg-muted hover:text-foreground')"
+          @mousedown.prevent="completeProject(s.token)">
+          <ProjectIcon :project="s.project" :size="11" /><span class="truncate">@{{ s.token }}</span><span v-if="i === 0" class="kbd h-3.5 min-w-0 px-0.5 text-[9px]">Tab</span>
         </button>
       </div>
     </div>
