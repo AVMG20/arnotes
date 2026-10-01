@@ -15,6 +15,9 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-10-01 — Review fixes for today's work
+- [fix] Task panel history: `stepTask()` with the task that is already open (j / ↓ past the end of the Inbox) left the "stepping" flag set, so the next open (a sub-task, the parent) replaced the history entry and Back skipped it; a typed / pasted task link (`#/p/3?task=12`, the `taskUrl` form without a view) got a canonical entry pushed on top, so closing the panel went back to the link and reopened it (the panel could not be closed). `popstate` now rewrites a non-canonical hash in place while a task is open (other hashes such as `#/login` are left alone). — `stores/workspace.ts`; MCP `properties` stored a whole number given as text as `3.0` (app: `3`), giving "3.0" in the activity and a spurious change on the next edit — `mcp/tools.rs` (+ `mcp_tests.rs`); Home column filters read inherited `Object.prototype` members for columns named e.g. "Constructor" (always shown, marked custom) — `columnOverride` in `lib/homeFilters.ts` (+ test); the "Columns:" pill showed lower-case keys while the filter panel's search narrowed the rows — `HomeFilterMenu.vue`. Search test also covers deleting a property (values go by `ON DELETE CASCADE`, triggers fire) — `search/integration_tests.rs`.
+
 ### 2026-10-01 — MCP: custom properties
 - [mcp] `create_task` / `update_task` take `properties: {name: value}` (names case-insensitive or field ids; values in the human form `get_task` shows: option labels, people by name / email / `me`, booleans, numbers, dates; `null` clears; unnamed properties untouched), converted to stored values by `properties_arg` and validated by the usual `tasks::validate_field_value` / `require_new_person`. `list_projects` lists each project's properties (name, kind, options). Unknown properties / options answer with the available ones. — `mcp/tools.rs`, `mcp_tests.rs`, `docs/MCP.md`
 
