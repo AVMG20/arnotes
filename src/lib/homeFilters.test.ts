@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activeFilterCount, emptyHomeFilters, matchesHomeFilters, parseHomeFilters, readHomeFilters, writeHomeFilters } from './homeFilters'
+import { activeFilterCount, columnVisible, emptyHomeFilters, matchesHomeFilters, parseHomeFilters, readHomeFilters, writeHomeFilters } from './homeFilters'
 import type { Priority } from './types'
 
 const today = '2026-09-30'
@@ -29,6 +29,29 @@ describe('matchesHomeFilters', () => {
     expect(matchesHomeFilters(task({ project_id: 2, priority: 'high' }), f, today)).toBe(true)
     expect(matchesHomeFilters(task({ project_id: 1, priority: 'high' }), f, today)).toBe(false)
     expect(matchesHomeFilters(task({ project_id: 2, priority: 'low' }), f, today)).toBe(false)
+  })
+})
+
+describe('start dates and columns', () => {
+  it('hides tasks without a start date, or starting later', () => {
+    expect(matchesHomeFilters({ ...task(), start_date: null }, { ...emptyHomeFilters(), hideNoStart: true }, today)).toBe(false)
+    expect(matchesHomeFilters({ ...task(), start_date: '2026-09-01' }, { ...emptyHomeFilters(), hideNoStart: true }, today)).toBe(true)
+    const later = { ...emptyHomeFilters(), hideNotStarted: true }
+    expect(matchesHomeFilters({ ...task(), start_date: '2026-10-05' }, later, today)).toBe(false)
+    expect(matchesHomeFilters({ ...task(), start_date: '2026-09-30' }, later, today)).toBe(true)
+    expect(matchesHomeFilters({ ...task(), start_date: null }, later, today)).toBe(true)
+  })
+  it('open columns show by default, done / cancelled do not; overrides go by column name', () => {
+    const f = emptyHomeFilters()
+    expect(columnVisible(f, { name: 'Todo', category: 'unstarted' }, 'todo')).toBe(true)
+    expect(columnVisible(f, { name: 'Done', category: 'completed' }, 'done')).toBe(false)
+    expect(columnVisible(f, undefined, 'cancelled')).toBe(false)
+    const custom = { ...f, columns: { done: true, backlog: false } }
+    expect(columnVisible(custom, { name: 'Done', category: 'completed' }, 'done')).toBe(true)
+    expect(columnVisible(custom, { name: ' Backlog ', category: 'backlog' }, 'backlog')).toBe(false)
+    expect(matchesHomeFilters({ ...task(), status: 'done' }, custom, today, { name: 'Done', category: 'completed' })).toBe(true)
+    expect(activeFilterCount(custom)).toBe(2)
+    expect(parseHomeFilters({ columns: { 'In Review': false, x: 'yes', '': true } }).columns).toEqual({ 'in review': false })
   })
 })
 

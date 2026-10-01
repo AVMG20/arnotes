@@ -15,6 +15,9 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-10-01 — Home "My work" filters: start dates and columns
+- [home] The filter popover is a wider panel with sections: Dates (switches: hide overdue, no due date, no start date, starting later), Columns, Priority (chips), Labels (Only / Hide), Projects (checkboxes), plus search and "Reset all". **Columns** decide which board columns show up in My work, by column name across projects (`HomeFilters.columns`, lower-cased name → shown): open columns are on by default, Done / Cancelled off; toggling back to the default removes the override. My work now starts from everything assigned to me and applies the column rule (`columnVisible`); shown done / cancelled tasks get their own "Done & cancelled" section and never count as overdue. — `lib/homeFilters.ts` (+ tests), `HomeFilterMenu.vue`, `HomePage.vue`
+
 ### 2026-10-01 — API & MCP settings reworked, MCP can trash tasks
 - [api] Cross-origin API-key clients (userscripts, e.g. an Asana → Arnotes importer): `/api` answers CORS preflights and adds `Access-Control-Allow-Origin: *` to keyed responses (`security::api_cors`, outermost layer); keyed requests skip `api_guard`'s Origin check (no ambient credentials: cookies are ignored for them). Credentials are never allowed, so cookie sessions stay same-origin only. `POST /tasks` accepts `description_markdown` (converted like MCP input, no tables). — `security.rs`, `main.rs`, `tasks.rs`, `agents_tests.rs`
 - [security] Audit follow-ups: `restore_task` checks visibility before the trash state (no probing which ids are trashed); `PUT /agents/{id}` without `kind`/`client` keeps the stored ones; `kind` / `client` columns migrate separately (existing agents get their client guessed from the name); keyed CORS responses expose `Retry-After` / `Content-Disposition`; the Codex setup shows a valid TOML block plus a separate `export` step; "New API key" no longer inherits the MCP name preset.

@@ -13,8 +13,9 @@ import type { InboxNotification } from '@/lib/types'
 import { isClosed, taskKey, todayISO } from '@/lib/meta'
 import { BUCKETS, bucketOf, compareByDue, type Bucket } from '@/lib/taskBuckets'
 import { groupByTask, needsYou, type TaskGroup } from '@/lib/inboxGroups'
-import { emptyHomeFilters, HOME_FILTERS_KEY, matchesHomeFilters, readHomeFilters, writeHomeFilters, type HomeFilters } from '@/lib/homeFilters'
+import { emptyHomeFilters, HOME_FILTERS_KEY, matchesHomeFilters, readHomeFilters, writeHomeFilters, type ColumnRef, type HomeFilters } from '@/lib/homeFilters'
 import { data, me, peekTaskId, project, taskById } from '@/stores/workspace'
+import { stateById } from '@/stores/states'
 import { inboxFilter, liveTask, loadInbox, markRead, notifications, openInbox, showArchived } from '@/stores/inbox'
 import { recentTasks } from '@/stores/recentTasks'
 
@@ -43,14 +44,24 @@ function setFilters(f: HomeFilters) {
   try { localStorage.setItem(HOME_FILTERS_KEY, writeHomeFilters(localStorage.getItem(HOME_FILTERS_KEY), data.value.group.id, f)) } catch { /* private mode */ }
 }
 
-const mine = computed(() => data.value.tasks.filter(t => t.assignee_id === me.value?.id && !isClosed(t.status)))
-const filtered = computed(() => { const today = todayISO(); return mine.value.filter(t => matchesHomeFilters(t, homeFilters.value, today)) })
-const hidden = computed(() => mine.value.length - filtered.value.length)
+// Everything assigned to me; which columns count (open ones by default) is part of the filters.
+const assigned = computed(() => data.value.tasks.filter(t => t.assignee_id === me.value?.id))
+const columnOf = (t: { state_id?: number | null }): ColumnRef | undefined => (t.state_id != null ? stateById.value.get(t.state_id) : undefined)
+const visibleWith = (f: HomeFilters) => { const today = todayISO(); return assigned.value.filter(t => matchesHomeFilters(t, f, today, columnOf(t))) }
+/** My open work (default columns): the base the filters narrow down, and the menu's options. */
+const mine = computed(() => visibleWith(emptyHomeFilters()))
+const filtered = computed(() => visibleWith(homeFilters.value))
+const hidden = computed(() => { const shown = new Set(filtered.value.map(t => t.id)); return mine.value.filter(t => !shown.has(t.id)).length })
 const sections = computed(() => {
   const today = todayISO()
   const sorted = [...filtered.value].sort(compareByDue)
-  return BUCKETS.map(b => ({ id: b.id, label: LABELS[b.id] ?? b.label, tasks: sorted.filter(t => bucketOf(t, today, 1) === b.id) }))
-    .filter(s => s.tasks.length)
+  const open = sorted.filter(t => !isClosed(t.status))
+  // Done / cancelled columns (when shown via the filters) are never "overdue": they get their own section.
+  const closed = sorted.filter(t => isClosed(t.status))
+  return [
+    ...BUCKETS.map(b => ({ id: b.id as string, label: LABELS[b.id] ?? b.label, tasks: open.filter(t => bucketOf(t, today, 1) === b.id) })),
+    { id: 'closed', label: 'Done & cancelled', tasks: closed },
+  ].filter(s => s.tasks.length)
 })
 const { options: projectOptions, projectId: addProjectId, title: addTitle, add: addTask } = useQuickAdd()
 
@@ -81,8 +92,8 @@ const reviewShown = computed(() => (reviewExpanded.value ? inReview.value : inRe
       <!-- ============ My work ============ -->
       <section>
         <header class="mb-1.5 flex min-h-7 flex-wrap items-center gap-1.5">
-          <h2 class="mr-1 text-sm font-semibold">My work <span class="ml-1.5 font-normal text-faint">· {{ filtered.length }} open</span></h2>
-          <HomeFilterMenu :model-value="homeFilters" :tasks="mine" @update:model-value="setFilters" />
+          <h2 class="mr-1 text-sm font-semibold">My work <span class="ml-1.5 font-normal text-faint">· {{ filtered.length }}</span></h2>
+          <HomeFilterMenu :model-value="homeFilters" :tasks="mine" :assigned="assigned" @update:model-value="setFilters" />
         </header>
 
         <div v-for="s in sections" :key="s.id" class="mt-3 first:mt-0">
