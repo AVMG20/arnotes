@@ -106,11 +106,11 @@ const TextIcon = computed(() =>({ number: Hash, url: Link2 } as Record<string, t
   <!-- text / number / url -->
   <Popover v-else :open="editing" @update:open="startEdit">
     <PopoverTrigger as-child :disabled="disabled" @click.stop>
-      <button type="button" :class="trigger" :disabled="disabled" :title="field.kind === 'url' && value ? String(value) : field.name">
-        <TextIcon v-if="variant === 'chip'" class="size-3.5" />
+      <button type="button" :class="[trigger, 'min-w-0']" :disabled="disabled" :title="field.kind !== 'number' && value ? String(value) : field.name">
+        <TextIcon v-if="variant === 'chip'" class="size-3.5 shrink-0" />
         <span v-if="display" :class="['truncate text-foreground', field.kind === 'number' && variant === 'cell' && 'ml-auto tabular-nums']">{{ display }}</span>
         <span v-else-if="variant === 'chip'">{{ field.name }}</span>
-        <a v-if="field.kind === 'url' && display && safeHref" :href="safeHref" target="_blank" rel="noopener noreferrer" class="text-faint hover:text-primary" @click.stop><ExternalLink class="size-3" /></a>
+        <a v-if="field.kind === 'url' && display && safeHref" :href="safeHref" target="_blank" rel="noopener noreferrer" class="shrink-0 text-faint hover:text-primary" @click.stop><ExternalLink class="size-3" /></a>
       </button>
     </PopoverTrigger>
     <PopoverContent align="start" class="w-64 p-1.5 shadow-pop" @click.stop>
