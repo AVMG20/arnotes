@@ -91,7 +91,7 @@ are limited to http/https/mailto, `#tags` stay plain text, mentions come out as 
 | `get_board {project, assignee?, state?, label?, query?, include_closed?, limit_per_state?}` | – | Tasks grouped by state in board order |
 | `list_tasks {project?, assignee?, state?, label?, due_before?, query?, include_closed?, limit?}` | – | Tasks across projects, by due date |
 | `get_task {task}` | – | Full task: description (Markdown), subtasks, comments, relations, custom properties |
-| `search {query, types?, project?, tags?, limit?}` | – | Global typo-tolerant search (tasks, comments, notes, projects), token scope applied |
+| `search {query, types?, project?, tags?, limit?}` | – | Global typo-tolerant search (tasks, comments, notes, projects; `"quoted words"` = exact phrase), token scope applied |
 | `create_task {project, title, description_markdown?, state?, assignee?, priority?, due_date?, start_date?, labels?, parent?, estimate?, properties?}` | changes | Create a task (or subtask) |
 | `update_task {task, title?, description_markdown?, state?, assignee?, priority?, due_date?, start_date?, labels?, estimate?, properties?}` | changes | Edit fields; `null` clears |
 | `move_task {task, state?, project?, position?: top\|bottom, before?, after?}` | changes | Change column / order, or move to another project |

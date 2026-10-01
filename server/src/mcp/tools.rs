@@ -66,7 +66,7 @@ const TOOLS: &[ToolDef] = &[
         description: "Full task: fields, description (Markdown), subtasks, comments (Markdown), relations and custom properties.",
         schema: || obj(json!({"task": s_ref("Task key like WEB-12, or the numeric id")}), &["task"]) },
     ToolDef { name: "search", title: "Search", needs: Needs::Read,
-        description: "Full-text search (typo tolerant) over tasks, comments, notes and projects visible to this token. Returns keys/ids to open with get_task / get_note.",
+        description: "Full-text search (typo tolerant; \"quoted words\" must appear together in that order) over tasks, comments, notes and projects visible to this token. Returns keys/ids to open with get_task / get_note.",
         schema: || obj(json!({
             "query": s_str("Search text"),
             "types": {"type": "array", "items": {"type": "string", "enum": ["task", "comment", "note", "project"]}, "description": "Limit to these kinds (default all)"},

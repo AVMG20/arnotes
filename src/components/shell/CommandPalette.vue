@@ -301,7 +301,7 @@ function revealComment(id: number) {
         </template>
       </div>
       <div class="hidden items-center gap-3 border-t px-3 py-1.5 text-[11px] text-faint sm:flex">
-        <span>↑↓ navigate</span><span>↵ open</span><span># tag filter</span><span>esc close</span>
+        <span>↑↓ navigate</span><span>↵ open</span><span># tag filter</span><span>"…" phrase</span><span>esc close</span>
         <span v-if="result && searching" class="ml-auto tabular-nums">{{ result.total }} {{ result.total === 1 ? 'result' : 'results' }} · {{ result.took_ms }} ms</span>
       </div>
     </DialogContent>

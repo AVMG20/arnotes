@@ -2,6 +2,7 @@
 //! highlight segments. Pure data structure: no SQL, no auth — the caller passes a `visible`
 //! predicate (see `search/mod.rs`).
 use serde::Serialize;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::text::{self, bounded_levenshtein, max_typos};
@@ -34,6 +35,11 @@ const K1: f64 = 1.2;
 const B: f64 = 0.7;
 const MAX_WORDS: usize = 10;
 const MAX_PREFIX_TERMS: usize = 64;
+/// Score multiplier for matched words sitting side by side: up to `1 + PROXIMITY_BOOST`.
+const PROXIMITY_BOOST: f64 = 2.0;
+/// Proximity walks a document's token sequence, so it is only worked out for the documents that can
+/// still reach this many top places; the rest keep their plain score.
+const PROXIMITY_TOP: usize = 200;
 
 /// What gets indexed for one document (also kept for highlighting and authorization).
 #[derive(Clone, Debug)]
@@ -58,18 +64,23 @@ pub struct DocInput {
 }
 
 impl DocInput {
-    fn fields(&self) -> [String; NF] {
-        let mut f: [String; NF] = Default::default();
-        f[TITLE] = self.title.clone();
-        f[KEY] = self.key.clone();
-        f[TAGS] = self.tags.join(" ");
-        f[META] = self.meta.clone();
-        f[BODY] = self.body.clone();
-        f
+    /// One indexed field's text (tags joined by spaces).
+    fn field(&self, f: usize) -> Cow<'_, str> {
+        match f {
+            TITLE => Cow::Borrowed(&self.title),
+            KEY => Cow::Borrowed(&self.key),
+            TAGS => Cow::Owned(self.tags.join(" ")),
+            META => Cow::Borrowed(&self.meta),
+            BODY => Cow::Borrowed(&self.body),
+            _ => Cow::Borrowed(""),
+        }
     }
+
+    fn fields(&self) -> [String; NF] { std::array::from_fn(|f| self.field(f).into_owned()) }
 }
 
-struct Doc { input: DocInput, lens: [u32; NF], terms: Vec<String>, days: i64 }
+/// `seq`: each field as term ids in token order (phrase and proximity checks).
+struct Doc { input: DocInput, lens: [u32; NF], terms: Vec<String>, days: i64, seq: [Vec<u32>; NF] }
 
 #[derive(Default)]
 pub struct Engine {
@@ -80,6 +91,9 @@ pub struct Engine {
     total_len: [u64; NF],
     live: usize,
     keys: HashMap<String, u32>,
+    /// Id of every term in `vocab` (dropped together with its last posting).
+    term_ids: HashMap<String, u32>,
+    next_term: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -110,6 +124,93 @@ pub struct Segment { pub text: String, #[serde(rename = "match")] pub hit: bool 
 
 struct Expansion<'a> { term: &'a str, typos: u8, weight: f64 }
 
+/// One distinct query word and how it may expand: quoted words match exactly (no typos), only the
+/// last word of the query gets prefix matching (inside quotes: only while the quote is still open).
+#[derive(Debug, PartialEq)]
+struct QWord { norm: String, prefix: bool, fuzzy: bool }
+
+/// A quoted phrase: its words must appear consecutively and in order in one field; while the
+/// closing quote is missing, the last word matches as a prefix.
+#[derive(Debug, PartialEq)]
+struct Phrase { words: Vec<String>, open: bool }
+
+/// Splits the query into words and `"quoted phrases"` (curly quotes count too).
+fn parse_query(text: &str) -> (Vec<QWord>, Vec<Phrase>) {
+    let text = text.replace(['\u{201c}', '\u{201d}', '\u{201e}'], "\"");
+    let parts: Vec<&str> = text.split('"').collect();
+    // Odd parts are quoted; with an odd number of quotes the last part is an unclosed phrase.
+    let open = |i: usize| i % 2 == 1 && i + 1 == parts.len();
+    let mut seq: Vec<(String, bool, usize)> = Vec::new(); // (word, quoted, part)
+    let mut phrases = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        let quoted = i % 2 == 1;
+        let toks: Vec<String> = text::tokenize(part).into_iter().map(|t| t.norm).collect();
+        if quoted && toks.len() >= 2 { phrases.push(Phrase { words: toks.clone(), open: open(i) }); }
+        seq.extend(toks.into_iter().map(|t| (t, quoted, i)));
+    }
+    let n = seq.len();
+    let mut words: Vec<QWord> = Vec::new();
+    for (k, (norm, quoted, part)) in seq.into_iter().enumerate() {
+        let prefix = k + 1 == n && (!quoted || open(part));
+        match words.iter_mut().find(|w| w.norm == norm) {
+            Some(w) => { w.prefix |= prefix; w.fuzzy |= !quoted; }
+            None => words.push(QWord { norm, prefix, fuzzy: !quoted }),
+        }
+    }
+    // Quoted words are kept first; a phrase that still lost words to the cap is dropped (its kept
+    // words stay as exact words) rather than enforced on candidates that never looked for it.
+    words.sort_by_key(|w| w.fuzzy);
+    words.truncate(MAX_WORDS);
+    phrases.retain(|p: &Phrase| p.words.iter().all(|w| words.iter().any(|q| q.norm == *w)));
+    (words, phrases)
+}
+
+/// How close together a document's matched query words sit, 0..=1 (1 = side by side), from its
+/// best field: the smallest window holding every matched word found in that field, scaled down
+/// when the field holds only some of them. `term_words`: term id → the query words it stands for.
+fn closeness(seq: &[Vec<u32>; NF], term_words: &HashMap<u32, Vec<usize>>, matched: &[bool]) -> f64 {
+    let m = matched.iter().filter(|&&b| b).count();
+    if m < 2 { return 0.0; }
+    let mut best: f64 = 0.0;
+    for ids in seq {
+        // (position, query word) for every token that is one of the word's matched terms.
+        let mut hits: Vec<(usize, usize)> = Vec::new();
+        for (pos, t) in ids.iter().enumerate() {
+            if let Some(ws) = term_words.get(t) { hits.extend(ws.iter().filter(|&&i| matched[i]).map(|&i| (pos, i))); }
+        }
+        let mut counts = vec![0usize; matched.len()];
+        for &(_, i) in &hits { counts[i] += 1; }
+        let need = counts.iter().filter(|&&c| c > 0).count();
+        if need < 2 { continue; }
+        counts.iter_mut().for_each(|c| *c = 0);
+        let (mut have, mut left, mut span) = (0, 0, usize::MAX);
+        for right in 0..hits.len() {
+            let i = hits[right].1;
+            if counts[i] == 0 { have += 1; }
+            counts[i] += 1;
+            while have == need {
+                span = span.min(hits[right].0 - hits[left].0 + 1);
+                let j = hits[left].1;
+                counts[j] -= 1;
+                if counts[j] == 0 { have -= 1; }
+                left += 1;
+            }
+        }
+        // One token can stand for two query words (`mail` for `mail` and `mailbox`).
+        let span = span.max(need);
+        let c = (need - 1) as f64 / (m - 1) as f64 * (need - 1) as f64 / (span - 1) as f64;
+        best = best.max(c);
+    }
+    best
+}
+
+/// Whether some field holds the phrase: per position the sorted term ids that may stand there.
+fn has_phrase(seq: &[Vec<u32>; NF], phrase: &[Vec<u32>]) -> bool {
+    let fits = |set: &Vec<u32>, t: &u32| if set.len() == 1 { set[0] == *t } else { set.binary_search(t).is_ok() };
+    !phrase.iter().any(Vec::is_empty)
+        && seq.iter().any(|ids| ids.windows(phrase.len()).any(|w| w.iter().zip(phrase).all(|(t, set)| fits(set, t))))
+}
+
 impl Engine {
     pub fn len(&self) -> usize { self.live }
 
@@ -121,6 +222,22 @@ impl Engine {
         self.docs.get(d as usize).and_then(|o| o.as_ref()).map(|d| &d.input)
     }
 
+    /// Term ids a phrase allows at each position (an open phrase's last word: every term with that
+    /// prefix); an empty position means no document can match.
+    fn resolve(&self, p: &Phrase) -> Vec<Vec<u32>> {
+        let n = p.words.len();
+        p.words.iter().enumerate().map(|(j, w)| {
+            let mut ids: Vec<u32> = if p.open && j + 1 == n {
+                self.vocab.range::<str, _>((std::ops::Bound::Included(w.as_str()), std::ops::Bound::Unbounded))
+                    .map(|(t, _)| t).take_while(|t| t.starts_with(w.as_str())).filter_map(|t| self.term_ids.get(t).copied()).collect()
+            } else {
+                self.term_ids.get(w).copied().into_iter().collect()
+            };
+            ids.sort_unstable();
+            ids
+        }).collect()
+    }
+
     #[cfg(test)]
     pub fn has_title(&self, title: &str) -> bool { self.docs.iter().flatten().any(|d| d.input.title == title) }
 
@@ -128,10 +245,21 @@ impl Engine {
         self.remove(input.kind, input.id);
         let slot = match self.free.pop() { Some(s) => s, None => { self.docs.push(None); (self.docs.len() - 1) as u32 } };
         let mut lens = [0u32; NF];
+        let mut seq: [Vec<u32>; NF] = Default::default();
         let mut tf: HashMap<String, [u16; NF]> = HashMap::new();
         for (f, value) in input.fields().iter().enumerate() {
             for tok in text::tokenize(value) {
                 lens[f] += 1;
+                let id = match self.term_ids.get(&tok.norm) {
+                    Some(&id) => id,
+                    None => {
+                        let id = self.next_term;
+                        self.next_term += 1;
+                        self.term_ids.insert(tok.norm.clone(), id);
+                        id
+                    }
+                };
+                seq[f].push(id);
                 let e = tf.entry(tok.norm).or_insert([0; NF]);
                 e[f] = e[f].saturating_add(1);
             }
@@ -142,7 +270,7 @@ impl Engine {
         if input.kind == Kind::Task && !input.key.is_empty() { self.keys.insert(input.key.to_lowercase(), slot); }
         self.by_ref.insert((input.kind, input.id), slot);
         let days = days_of(&input.updated_at);
-        self.docs[slot as usize] = Some(Doc { input, lens, terms, days });
+        self.docs[slot as usize] = Some(Doc { input, lens, terms, days, seq });
         self.live += 1;
     }
 
@@ -152,7 +280,7 @@ impl Engine {
         for term in &doc.terms {
             if let Some(p) = self.vocab.get_mut(term) {
                 p.remove(&slot);
-                if p.is_empty() { self.vocab.remove(term); }
+                if p.is_empty() { self.vocab.remove(term); self.term_ids.remove(term); }
             }
         }
         for (f, len) in doc.lens.iter().enumerate() { self.total_len[f] -= u64::from(*len); }
@@ -162,11 +290,11 @@ impl Engine {
     }
 
     /// Candidate terms for one query word: exact, prefix (last word only) and fuzzy.
-    fn expand<'a>(&'a self, word: &str, last: bool, fuzzy: bool) -> Vec<Expansion<'a>> {
+    fn expand<'a>(&'a self, word: &str, prefix: bool, fuzzy: bool) -> Vec<Expansion<'a>> {
         let mut out: Vec<Expansion<'a>> = Vec::new();
         if let Some((t, _)) = self.vocab.get_key_value(word) { out.push(Expansion { term: t, typos: 0, weight: 1.0 }); }
         let wlen = word.chars().count();
-        if last {
+        if prefix {
             let mut prefixed: Vec<&'a String> = self.vocab.range::<str, _>((std::ops::Bound::Excluded(word), std::ops::Bound::Unbounded))
                 .map(|(t, _)| t).take_while(|t| t.starts_with(word)).take(4096).collect();
             prefixed.sort_by_key(|t| t.len());
@@ -183,16 +311,19 @@ impl Engine {
         for term in self.vocab.keys() {
             if seen.contains(term.as_str()) { continue; }
             let tlen = term.len(); // bytes ≥ chars: cheap lower-bound pruning
-            if tlen + max < wlen || (!last && tlen > (wlen + max) * 4) { continue; }
+            if tlen + max < wlen || (!prefix && tlen > (wlen + max) * 4) { continue; }
             let t: Vec<char> = term.chars().collect();
-            let mut best = bounded_levenshtein(&w, &t, max);
-            if last {
+            // People rarely get the first letter wrong, so a typo there costs two (`gmail` ≠ `mail`).
+            let lead = usize::from(w.first() != t.first());
+            let budget = max - lead;
+            let mut best = bounded_levenshtein(&w, &t, budget);
+            if prefix {
                 // Typo in a word still being typed: compare with the term's prefixes too.
-                for l in wlen.saturating_sub(max).max(1)..=(wlen + max).min(t.len()) {
-                    if let Some(d) = bounded_levenshtein(&w, &t[..l], max) { best = Some(best.map_or(d, |b| b.min(d))); }
+                for l in wlen.saturating_sub(budget).max(1)..=(wlen + budget).min(t.len()) {
+                    if let Some(d) = bounded_levenshtein(&w, &t[..l], budget) { best = Some(best.map_or(d, |b| b.min(d))); }
                 }
             }
-            if let Some(d) = best.filter(|d| *d > 0) {
+            if let Some(d) = best.map(|d| d + lead).filter(|d| *d > 0) {
                 fuzzy_hits.push(Expansion { term, typos: d as u8, weight: 0.45 / d as f64 });
             }
         }
@@ -215,9 +346,7 @@ impl Engine {
     /// Ranked search. `visible` applies authorization + project/tag filters; `q.types` is applied
     /// after counting so the per-type counts stay meaningful.
     pub fn search(&self, q: &Query, visible: &dyn Fn(&DocInput) -> bool, browse: bool) -> Results {
-        let mut words: Vec<String> = Vec::new();
-        for t in text::tokenize(&q.text) { if !words.contains(&t.norm) { words.push(t.norm); } }
-        words.truncate(MAX_WORDS);
+        let (words, phrases) = parse_query(&q.text);
         let today = today_days();
         let mut res = Results::default();
         // (doc, score, typos, matched-word count)
@@ -232,9 +361,12 @@ impl Engine {
         } else {
             let n = words.len();
             let mut acc: HashMap<u32, Vec<Option<(f64, u8)>>> = HashMap::new();
+            let mut term_words: HashMap<u32, Vec<usize>> = HashMap::new();
             for (i, word) in words.iter().enumerate() {
-                for e in self.expand(word, i + 1 == n, q.fuzzy) {
+                for e in self.expand(&word.norm, word.prefix, q.fuzzy && word.fuzzy) {
                     res.terms.insert(e.term.to_string());
+                    let ws = term_words.entry(self.term_ids[e.term]).or_default();
+                    if !ws.contains(&i) { ws.push(i); }
                     let postings = &self.vocab[e.term];
                     let idf = (1.0 + (self.live as f64 - postings.len() as f64 + 0.5) / (postings.len() as f64 + 0.5)).ln();
                     for (&slot, tf) in postings {
@@ -248,23 +380,50 @@ impl Engine {
                     }
                 }
             }
-            let mut best_matched = 0;
+            // (doc, score, typos, matched-word count, which words matched)
+            let mut found: Vec<(u32, f64, u32, u32, Vec<bool>)> = Vec::new();
             for (slot, per_word) in acc {
                 let Some(doc) = self.docs[slot as usize].as_ref() else { continue };
                 if !visible(&doc.input) { continue; }
-                let matched = per_word.iter().filter(|w| w.is_some()).count() as u32;
+                let mask: Vec<bool> = per_word.iter().map(Option::is_some).collect();
+                let matched = mask.iter().filter(|&&b| b).count() as u32;
                 let score: f64 = per_word.iter().flatten().map(|(s, _)| s).sum();
                 let typos: u32 = per_word.iter().flatten().map(|(_, t)| u32::from(*t)).sum();
                 let factor = if doc.input.kind == Kind::Comment { COMMENT_FACTOR } else { 1.0 };
                 let recency = 1.0 / (1.0 + (today - doc.days).max(0) as f64 / 30.0);
-                best_matched = best_matched.max(matched);
-                candidates.push((slot, score * factor * (1.0 + 0.15 * recency), typos, matched));
+                found.push((slot, score * factor * (1.0 + 0.15 * recency), typos, matched, mask));
             }
             // Meilisearch-like: documents matching every word; when none do, the best partial ones.
-            candidates.retain(|c| c.3 == best_matched);
+            // Quoted phrases are never relaxed. Documents whose words sit close together rank higher.
+            let mut levels: Vec<u32> = found.iter().map(|f| f.3).collect();
+            levels.sort_unstable_by(|a, b| b.cmp(a));
+            levels.dedup();
+            let phrases: Vec<Vec<Vec<u32>>> = phrases.iter().map(|p| self.resolve(p)).collect();
+            let seq = |slot: u32| self.docs[slot as usize].as_ref().map(|d| &d.seq);
+            for level in levels {
+                let mut entries: Vec<&(u32, f64, u32, u32, Vec<bool>)> = found.iter()
+                    .filter(|f| f.3 == level)
+                    .filter(|f| seq(f.0).is_some_and(|s| phrases.iter().all(|p| has_phrase(s, p))))
+                    .collect();
+                if level >= 2 {
+                    // Final order is typos, then score, and proximity multiplies a score by at most
+                    // 1 + PROXIMITY_BOOST: a document behind the PROXIMITY_TOP-th that can't catch it
+                    // up keeps its plain score (it stays behind either way).
+                    entries.sort_by(|a, b| a.2.cmp(&b.2).then(b.1.total_cmp(&a.1)));
+                    let bar = entries.get(PROXIMITY_TOP).map(|e| (e.2, e.1));
+                    for (k, &&(slot, score, typos, matched, ref mask)) in entries.iter().enumerate() {
+                        let behind = bar.is_some_and(|(bt, bs)| k >= PROXIMITY_TOP && (typos > bt || score * (1.0 + PROXIMITY_BOOST) < bs));
+                        let close = match seq(slot) { Some(s) if !behind => closeness(s, &term_words, mask), _ => 0.0 };
+                        candidates.push((slot, score * (1.0 + PROXIMITY_BOOST * close), typos, matched));
+                    }
+                } else {
+                    candidates.extend(entries.iter().map(|f| (f.0, f.1, f.2, f.3)));
+                }
+                if !candidates.is_empty() { break; }
+            }
             // A task key (`WR-12`) jumps straight to that task; a leading number (`105`, `105 login`) is
             // usually a task number too, so the tasks numbered 105 (any project) go first.
-            let text = q.text.trim().to_lowercase();
+            let text = q.text.trim().trim_matches(['"', '\u{201c}', '\u{201d}', '\u{201e}']).to_lowercase();
             let first = text.split_whitespace().next().unwrap_or_default();
             let pinned: Vec<u32> = match self.keys.get(&text) {
                 Some(&slot) => vec![slot],
@@ -340,14 +499,17 @@ pub fn segments(text: &str, terms: &HashSet<String>) -> Vec<Segment> { mark_rang
 pub fn snippet(text: &str, terms: &HashSet<String>, width: usize) -> Vec<Segment> {
     let text = text.trim();
     if text.is_empty() { return Vec::new(); }
-    let hits: Vec<usize> = text::tokenize(text).into_iter().filter(|t| terms.contains(&t.norm)).map(|t| t.start).collect();
+    let hits: Vec<(usize, String)> = text::tokenize(text).into_iter().filter(|t| terms.contains(&t.norm)).map(|t| (t.start, t.norm)).collect();
     let span = width * 2; // bytes, generous for non-ASCII
     let mut anchor = 0;
     if !hits.is_empty() {
-        let mut best = (0, 0);
-        for (i, &h) in hits.iter().enumerate() {
-            let count = hits[i..].iter().take_while(|&&x| x - h < span / 2).count();
-            if count > best.0 { best = (count, h); }
+        // The window with the most different matched words (then the most matches), so a phrase
+        // wins over a pile of repeats of one common word.
+        let mut best = ((0, 0), 0);
+        for (i, (h, _)) in hits.iter().enumerate() {
+            let window: Vec<&str> = hits[i..].iter().take_while(|(x, _)| x - h < span / 2).map(|(_, n)| n.as_str()).collect();
+            let distinct = window.iter().collect::<HashSet<_>>().len();
+            if (distinct, window.len()) > best.0 { best = ((distinct, window.len()), *h); }
         }
         anchor = best.1;
     }
@@ -482,6 +644,176 @@ mod tests {
     }
 
     #[test]
+    fn query_parsing() {
+        let (w, p) = parse_query(r#"fix "direct vanuit Gmail" sink"#);
+        assert_eq!(w.iter().map(|w| (w.norm.as_str(), w.prefix, w.fuzzy)).collect::<Vec<_>>(),
+            [("direct", false, false), ("vanuit", false, false), ("gmail", false, false), ("fix", false, true), ("sink", true, true)]);
+        assert_eq!(p, [Phrase { words: vec!["direct".into(), "vanuit".into(), "gmail".into()], open: false }]);
+        // Unclosed quote while typing: the last word is a prefix; curly quotes count.
+        let (w, p) = parse_query("\u{201c}direct van");
+        assert!(w[1].prefix && !w[1].fuzzy);
+        assert!(p[0].open);
+        // A closed quote ends prefix matching; one quoted word is just an exact word.
+        let (w, p) = parse_query(r#""plumb""#);
+        assert!(!w[0].prefix && !w[0].fuzzy && p.is_empty());
+        // Opening a new quote doesn't reopen the closed one before it.
+        let (w, _) = parse_query(r#""plumb" ""#);
+        assert!(!w[0].prefix);
+        let (w, p) = parse_query(r#""direct vanuit" ""#);
+        assert!(!w[1].prefix && !p[0].open);
+        // Repeated words merge: loose anywhere = fuzzy; quoted words survive the word cap first.
+        let (w, p) = parse_query(r#"gmail "direct gmail""#);
+        assert_eq!(w.iter().map(|w| (w.norm.as_str(), w.fuzzy)).collect::<Vec<_>>(), [("direct", false), ("gmail", true)]);
+        assert_eq!(p.len(), 1);
+        let (w, p) = parse_query(r#"a1 b1 c1 d1 e1 f1 g1 h1 i1 j1 "direct vanuit""#);
+        assert_eq!(w.len(), MAX_WORDS);
+        assert!(w[..2].iter().all(|w| !w.fuzzy) && p.len() == 1);
+        // A phrase longer than the cap is dropped instead of enforced half-looked-up.
+        let long = format!("\"{}\"", (0..12).map(|i| format!("w{i}")).collect::<Vec<_>>().join(" "));
+        assert!(parse_query(&long).1.is_empty());
+        for junk in ["\"", "\"\"", "\" \"", "\u{201c}", "\"\"\"", "\u{201e}\u{201c}", "\"-\""] {
+            let (w, p) = parse_query(junk);
+            assert!(w.is_empty() && p.is_empty(), "{junk}");
+        }
+    }
+
+    #[test]
+    fn quoted_phrase_must_match_in_order() {
+        let mut e = Engine::default();
+        e.upsert(doc(Kind::Note, 1, "FAQ", "Wat als een agent direct vanuit Gmail antwoordt?"));
+        e.upsert(doc(Kind::Note, 2, "Gmail", "Direct mailen vanuit de app"));
+        e.upsert(doc(Kind::Note, 3, "Other", "vanuit direct gmail"));
+        assert_eq!(ids(&e, &e.search(&q(r#""direct vanuit gmail""#), &all, false)), [1]);
+        assert_eq!(ids(&e, &e.search(&q(r#""direct vanuit gm"#), &all, false)), [1], "open quote: prefix");
+        assert_eq!(e.search(&q(r#""direct vanuit gmial""#), &all, false).total, 0, "no typos inside quotes");
+        // No partial fallback for phrases, while loose words next to them still fall back.
+        assert_eq!(e.search(&q(r#""gmail direct""#), &all, false).total, 0);
+        assert_eq!(ids(&e, &e.search(&q(r#""agent direct" zebra"#), &all, false)), [1]);
+    }
+
+    #[test]
+    fn phrase_edge_cases() {
+        let mut e = Engine::default();
+        e.upsert(DocInput { tags: vec!["direct".into(), "vanuit".into()], ..doc(Kind::Note, 1, "Mail direct", "vanuit huis") });
+        e.upsert(doc(Kind::Note, 2, "Direct vanuit Gmail", ""));
+        e.upsert(doc(Kind::Note, 3, "Zebra", "direct agent zebra"));
+        e.upsert(doc(Kind::Note, 4, "Agent", "agent direct"));
+        e.upsert(doc(Kind::Note, 5, "Plumbing", ""));
+        // Fields are separate: title "… direct" + body "vanuit …" is no phrase; tags and titles count.
+        assert_eq!(ids(&e, &e.search(&q(r#""mail direct vanuit""#), &all, false)), Vec::<i64>::new());
+        let mut r = ids(&e, &e.search(&q(r#""direct vanuit""#), &all, false));
+        r.sort();
+        assert_eq!(r, [1, 2]);
+        // The top level (all words) has no phrase match: fall back to the level that has one.
+        assert_eq!(ids(&e, &e.search(&q(r#""agent direct" zebra"#), &all, false)), [4]);
+        // A quoted single word is exact, even with fuzzy on; a closed quote is no prefix.
+        assert_eq!(e.search(&q(r#""plumbng""#), &all, false).total, 0);
+        assert_eq!(e.search(&q("plumbng"), &all, false).total, 1);
+        assert_eq!(e.search(&q(r#""plumb" ""#), &all, false).total, 0);
+        // Many loose words before the phrase: it is still looked up.
+        let r = e.search(&q(r#"a1 b1 c1 d1 e1 f1 g1 h1 i1 j1 "direct vanuit gmail""#), &all, false);
+        assert_eq!(ids(&e, &r), [2]);
+        // Quote-only queries: nothing, no panic; with filters they still browse.
+        for junk in ["\"", "\"\"", "\" \"", "\u{201c}", "\"-\""] {
+            assert_eq!(e.search(&q(junk), &all, false).total, 0, "{junk}");
+            assert_eq!(e.search(&q(junk), &all, true).total, 5, "{junk}");
+        }
+        // Hidden documents are neither returned nor counted.
+        let r = e.search(&q(r#""direct vanuit""#), &|d: &DocInput| d.id != 2, false);
+        assert_eq!((ids(&e, &r), r.counts.get("note")), (vec![1], Some(&1)));
+    }
+
+    #[test]
+    fn quoted_task_key_still_pins() {
+        let mut e = sample();
+        for i in 20..30 { e.upsert(doc(Kind::Task, i, &format!("WR {i} wr 12"), "wr 12 wr 12")); }
+        for text in ["WR-12", "\"WR-12\"", "\u{201c}WR-12\u{201d}"] {
+            assert_eq!(ids(&e, &e.search(&q(text), &all, false))[0], 12, "{text}");
+        }
+    }
+
+    #[test]
+    fn words_close_together_rank_first() {
+        let mut e = Engine::default();
+        let filler = "lorem ipsum ".repeat(40);
+        e.upsert(doc(Kind::Note, 1, "Direct", &format!("gmail {filler} vanuit {filler}")));
+        e.upsert(doc(Kind::Note, 2, "Notes", &format!("{filler} een agent antwoordt direct vanuit Gmail {filler}")));
+        e.upsert(doc(Kind::Note, 3, "Plan", &format!("direct {filler} vanuit {filler} gmail")));
+        assert_eq!(ids(&e, &e.search(&q("direct vanuit gmail"), &all, false)), [2, 1, 3]);
+        // The snippet shows the phrase, not the first lone match.
+        let r = e.search(&q("direct vanuit gmail"), &all, false);
+        let snip: String = snippet(&e.doc(r.hits[0].doc).unwrap().body, &r.terms, 80).iter().map(|s| s.text.as_str()).collect();
+        assert!(snip.contains("direct vanuit Gmail"), "{snip}");
+        // Fewer typos still win over closeness.
+        let mut e = Engine::default();
+        e.upsert(doc(Kind::Note, 1, "Near", "plumbng leak"));
+        e.upsert(doc(Kind::Note, 2, "Far", &format!("plumbing {filler} leak")));
+        assert_eq!(ids(&e, &e.search(&q("plumbing leak"), &all, false)), [2, 1]);
+    }
+
+    #[test]
+    fn closeness_scoring() {
+        let mut e = Engine::default();
+        e.upsert(doc(Kind::Note, 1, "x", "mail mailbox"));
+        e.upsert(DocInput { title: "alpha".into(), ..doc(Kind::Note, 2, "", "beta gamma") });
+        e.upsert(DocInput { title: "alpha".into(), ..doc(Kind::Note, 3, "", "beta") });
+        e.upsert(doc(Kind::Note, 4, "", "alpha x beta x x x gamma"));
+        let close = |id: i64, words: &[(&str, &[usize])], matched: &[bool]| {
+            let tw: HashMap<u32, Vec<usize>> = words.iter().map(|(t, ws)| (e.term_ids[*t], ws.to_vec())).collect();
+            closeness(&e.docs[e.by_ref[&(Kind::Note, id)] as usize].as_ref().unwrap().seq, &tw, matched)
+        };
+        assert_eq!(close(1, &[("mail", &[0]), ("mailbox", &[0])], &[true]), 0.0, "one word: no proximity");
+        // One token standing for two words never goes past 1.
+        assert_eq!(close(1, &[("mail", &[0, 1]), ("mailbox", &[1])], &[true, true]), 1.0);
+        // Per field, not across fields; a field with only some of the words counts less.
+        let abc: &[(&str, &[usize])] = &[("alpha", &[0]), ("beta", &[1]), ("gamma", &[2])];
+        assert_eq!(close(2, abc, &[true, true, true]), 0.5);
+        assert_eq!(close(3, abc, &[true, true, false]), 0.0);
+        assert_eq!(close(4, abc, &[true, true, true]), 2.0 / 6.0);
+    }
+
+    #[test]
+    fn term_ids_follow_the_vocabulary() {
+        let mut e = Engine::default();
+        e.upsert(doc(Kind::Note, 1, "Direct vanuit Gmail", ""));
+        e.upsert(doc(Kind::Note, 1, "Something else", ""));
+        assert!(!e.term_ids.contains_key("gmail"), "dropped with its last posting");
+        assert_eq!(e.term_ids.len(), e.vocab.len());
+        e.upsert(doc(Kind::Note, 2, "Gmail direct vanuit", ""));
+        assert_eq!(ids(&e, &e.search(&q(r#""gmail direct""#), &all, false)), [2]);
+        assert_eq!(e.search(&q(r#""direct vanuit gmail""#), &all, false).total, 0);
+    }
+
+    #[test]
+    fn proximity_reaches_documents_past_the_top_cut() {
+        // Hundreds of documents with the words far apart score a little higher than the one with
+        // them side by side; it is still checked (it can catch up) and comes first.
+        let mut e = Engine::default();
+        let filler = "lorem ".repeat(30);
+        for i in 0..(PROXIMITY_TOP as i64 + 50) { e.upsert(doc(Kind::Note, i, "x", &format!("alpha {filler} beta"))); }
+        e.upsert(doc(Kind::Note, 9999, "x", &format!("{filler} alpha beta {filler}")));
+        let r = e.search(&q("alpha beta"), &all, false);
+        assert_eq!(r.total, PROXIMITY_TOP + 51);
+        assert_eq!(ids(&e, &r)[0], 9999);
+    }
+
+    #[test]
+    fn first_letter_typo_costs_two() {
+        let mut e = Engine::default();
+        e.upsert(doc(Kind::Note, 1, "Mailboxen", "mail"));
+        e.upsert(doc(Kind::Note, 2, "Gmail", ""));
+        assert_eq!(ids(&e, &e.search(&q("gmail"), &all, false)), [2]);
+        assert_eq!(ids(&e, &e.search(&q("gmsil"), &all, false)), [2], "later typos still match");
+        // Long words (2 typos allowed) still forgive the first letter.
+        e.upsert(doc(Kind::Note, 3, "Plumbing", ""));
+        assert_eq!(ids(&e, &e.search(&q("blumbing"), &all, false)), [3]);
+        assert_eq!(e.search(&q("blumbinh"), &all, false).total, 0, "first letter + one more = 3 typos");
+        // Prefix path too: `gmai` is no typo-start of `mailbox`.
+        e.upsert(doc(Kind::Note, 4, "Mailbox", ""));
+        assert!(!ids(&e, &e.search(&q("gmai"), &all, false)).contains(&4));
+    }
+
+    #[test]
     fn visibility_types_and_counts() {
         let mut e = sample();
         e.upsert(doc(Kind::Note, 7, "Plumbing contacts", ""));
@@ -509,6 +841,11 @@ mod tests {
         assert!(snip.last().unwrap().text.ends_with('…'));
         assert!(!snip.iter().any(|s| s.text.contains('\n')));
         assert_eq!(snippet("short text", &terms, 80), vec![Segment { text: "short text".into(), hit: false }]);
+        // Different words beat repeats of one word; multibyte text is cut on char boundaries.
+        let terms: HashSet<String> = ["een".to_string(), "gmail".to_string(), "ete".to_string()].into();
+        let text = format!("een een een een een {} été gmail een {}", "word ".repeat(60), "tail ".repeat(60));
+        let snip: String = snippet(&text, &terms, 40).iter().map(|s| s.text.as_str()).collect();
+        assert!(snip.contains("été gmail"), "{snip}");
     }
 
     #[test]

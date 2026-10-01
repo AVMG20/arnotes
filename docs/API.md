@@ -636,9 +636,13 @@ interface SearchResponse { hits: SearchHit[]; total: number; counts: Partial<Rec
 - **Matching**: lowercase + diacritics folding (`é`→`e`, `ß`→`ss`), split on non letters/digits. Every word must match
   (when no document matches all words, the documents matching the most words are returned). The last word also matches as a
   prefix; with `fuzzy=auto` (default) words of ≥ 4 chars allow 1 typo, ≥ 8 chars 2 typos (the last word also against term
-  prefixes: `plumbn` → `plumbing`). `fuzzy=off` = exact/prefix only. A query that is a task key (`WR-12`) puts that task first; a query starting with a number (`105`, `105 login`) puts the tasks numbered 105 (any project, still matching the other words) first.
+  prefixes: `plumbn` → `plumbing`); a typo in the first letter counts as two (`gmail` does not match `mail`). `fuzzy=off` =
+  exact/prefix only. `"quoted words"` must appear side by side in that order in one field, exactly (no typos, never relaxed
+  by the partial fallback; while the closing quote is missing the last word is a prefix); curly quotes work too. A query that is a task key (`WR-12`) puts that task first; a query starting with a number (`105`, `105 login`) puts the tasks numbered 105 (any project, still matching the other words) first.
 - **Ranking**: fewer typos first, then BM25 with field boosts (title 3 · key 2.5 · tags 2 · body 1 · state/assignee/author
-  0.5; comments ×0.8), a small recency boost, then `updated_at`.
+  0.5; comments ×0.8) times a proximity boost (up to ×3 when the matched words sit side by side in one field, less the
+  further apart they are), a small recency boost, then `updated_at`. Body snippets centre on the passage with the most
+  different matched words.
 - **Filters**: `types` (default all), `project_id` (everything outside that project is dropped, incl. workspace/private
   notes), `tags` (`#` optional; applies to notes and task labels, comments/projects are dropped; prefix-expanding like the
   Notes page: `sani` matches `#sanitairkamer`, `work` matches `#work/client`; all tags must match). `tags` without `q` lists the
