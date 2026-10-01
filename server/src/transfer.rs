@@ -218,14 +218,17 @@ fn copy_task(db: &Connection, group_id: i64, actor_id: i64, src: &Task, target: 
         Some(s) => s,
         None => states::state_for_category(db, target, states::category_for(&src.status))?,
     };
-    let fields = map_field_values(db, group_id, src.project_id, target, &src.fields)?;
+    // A copy is a new assignment: hidden agents (agents.rs) only stay on copies they make themselves.
+    let hidden = |m: i64| m != actor_id && crate::agents::is_hidden(db, group_id, m).unwrap_or(true);
+    let mut fields = map_field_values(db, group_id, src.project_id, target, &src.fields)?;
+    fields.retain(|(fid, v)| !v.as_i64().is_some_and(hidden) || tasks::get_field(db, *fid).is_ok_and(|f| f.kind != "person"));
     let same_project = target == src.project_id;
     let estimate = if same_project { src.estimate } else { crate::cycles::carry_estimate(db, target, src.estimate)? };
     let cycle_id = src.cycle_id.filter(|c| same_project && crate::cycles::assignable_cycle(db, *c, group_id, target).is_ok());
     insert_task(db, &NewTask {
         project_id: target, parent_id, title, description: src.description.clone(), state,
         priority: src.priority.clone(),
-        assignee_id: src.assignee_id.filter(|m| has_access(db, *m, group_id, target)),
+        assignee_id: src.assignee_id.filter(|m| has_access(db, *m, group_id, target) && !hidden(*m)),
         start_date: src.start_date.clone(), due_date: src.due_date.clone(),
         label_ids: src.label_ids.clone(), fields, created_by: actor_id, estimate, cycle_id,
     })
