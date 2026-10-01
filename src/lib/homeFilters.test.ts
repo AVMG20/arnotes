@@ -79,4 +79,27 @@ describe('home filter storage', () => {
     expect(JSON.parse(raw)).not.toHaveProperty('7')
     expect(readHomeFilters('garbage', 7)).toEqual(emptyHomeFilters())
   })
+  it('survives hostile or stale stored values', () => {
+    for (const raw of ['null', '[]', '[1,2]', '"x"', '7', '{"7":null}', '{"7":[1]}', '{"7":"str"}', '{"7":{"columns":[true]}}']) {
+      expect(readHomeFilters(raw, 7), raw).toEqual(emptyHomeFilters())
+    }
+    // Column overrides: booleans only, keys normalised, blank names dropped, capped.
+    const cols = parseHomeFilters({ columns: { '   ': true, ' Done ': true, 'In review': 1, Backlog: null, DONE: false } }).columns
+    expect(cols).toEqual({ done: false })
+    const many = Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`c${i}`, true]))
+    expect(Object.keys(parseHomeFilters({ columns: many }).columns)).toHaveLength(200)
+    expect(Object.keys(parseHomeFilters({ columns: { [`${'x'.repeat(101)}`]: true } }).columns)).toHaveLength(0)
+    // A stored "__proto__" key is data, not a prototype: nothing inherited shows up as an override.
+    const proto = parseHomeFilters(JSON.parse('{"columns":{"__proto__":{"done":true}}}'))
+    expect(columnVisible(proto, { name: 'Done', category: 'completed' }, 'done')).toBe(false)
+    // Wrong types never switch a filter on.
+    expect(parseHomeFilters({ hideOverdue: 1, hideNoStart: 'true', hideNotStarted: {}, includeLabels: '1,2', priorities: 'high' })).toEqual(emptyHomeFilters())
+    expect(parseHomeFilters({ includeLabels: [1.5, NaN, 3, 2, 2] }).includeLabels).toEqual([3, 2])
+  })
+  it('start-date filters ignore a missing "today" and closed tasks are never overdue', () => {
+    const f = { ...emptyHomeFilters(), hideNotStarted: true, hideOverdue: true }
+    expect(matchesHomeFilters({ due_date: null, start_date: '2999-01-01', label_ids: [], project_id: 1, priority: 'none' }, f)).toBe(true)
+    expect(matchesHomeFilters({ due_date: '2000-01-01', label_ids: [], project_id: 1, priority: 'none', status: 'done' },
+      { ...f, columns: { done: true } }, '2026-09-30', { name: 'Done', category: 'completed' })).toBe(true)
+  })
 })

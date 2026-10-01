@@ -72,7 +72,7 @@ const ids = (v: unknown) => (Array.isArray(v) ? [...new Set(v.filter((x): x is n
 function columns(v: unknown): Record<string, boolean> {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return {}
   return Object.fromEntries(Object.entries(v as Record<string, unknown>)
-    .filter(([k, on]) => typeof on === 'boolean' && k.length > 0 && k.length <= 100).slice(0, 200)
+    .filter(([k, on]) => typeof on === 'boolean' && columnKey(k).length > 0 && k.length <= 100).slice(0, 200)
     .map(([k, on]) => [columnKey(k), on as boolean]))
 }
 
