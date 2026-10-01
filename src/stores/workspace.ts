@@ -91,7 +91,11 @@ export function navigate(r: Route) {
 const peekDepth = () => (history.state as { peek?: number } | null)?.peek ?? 0
 let peekStepping = false
 /** Swaps the open task without a history entry (prev/next and j/k stepping through a list). */
-export function stepTask(id: number) { peekStepping = true; peekTaskId.value = id }
+export function stepTask(id: number) {
+  if (peekTaskId.value === id) return // no change, no watcher run: the flag would leak into the next open
+  peekStepping = true
+  peekTaskId.value = id
+}
 watch(peekTaskId, (id, old) => {
   const stepping = peekStepping
   peekStepping = false
@@ -109,7 +113,14 @@ if (peekTaskId.value != null && history.state == null) {
   history.replaceState({ peek: 0 }, '', routeHash(route.value))
   history.pushState({ peek: 1 }, '', fullHash(route.value))
 }
-window.addEventListener('popstate', () => { route.value = parseHash(); peekTaskId.value = hashTask() })
+window.addEventListener('popstate', () => {
+  route.value = parseHash()
+  peekTaskId.value = hashTask()
+  // A typed / pasted link (`#/p/3?task=12`, no view) gets its canonical hash in place: otherwise the
+  // watcher pushes a second entry, and closing the panel goes back to the link, which reopens it.
+  // (Only with a task open: other hashes, e.g. #/login, are left alone.)
+  if (peekTaskId.value != null && location.hash !== fullHash(route.value)) history.replaceState(history.state, '', fullHash(route.value))
+})
 /** Shareable URL for a task: opens its panel over its project, in the reader's own preferred view (no view in the link). */
 export const taskUrl = (task: { id: number; project_id: number }) => `${location.origin}/#/p/${task.project_id}?task=${task.id}`
 /** Opens a task's project (in my preferred view) with the task panel on top. */
