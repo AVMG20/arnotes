@@ -205,3 +205,63 @@ async fn search_finds_custom_property_values() {
     assert_eq!(t.call("DELETE", &format!("/api/fields/{team_id}"), Some(admin), None).await.status, StatusCode::NO_CONTENT);
     assert!(!has(&t.search(admin, "q=growth").await, "task", task));
 }
+
+#[tokio::test]
+async fn custom_property_search_edge_cases() {
+    let t = &TestApp::new(210);
+    let (_, _, admin, project) = t.workspace("search-props-edge").await;
+    let admin = &admin;
+    let field = |p: i64, body: Value| async move {
+        let res = t.call("POST", &format!("/api/projects/{p}/fields"), Some(admin), Some(body)).await;
+        assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+        res.body
+    };
+    let patch = |task: i64, body: Value| async move {
+        let res = t.call("PATCH", &format!("/api/tasks/{task}"), Some(admin), Some(body)).await;
+        assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    };
+    let found = |q: &'static str, task: i64| async move { has(&t.search(admin, &format!("q={q}")).await, "task", task) };
+    let task = t.task(admin, project, "Quarterly report").await["id"].as_i64().unwrap();
+    let other = t.task(admin, project, "Unrelated chore").await["id"].as_i64().unwrap();
+
+    // Multi-select: every chosen label is indexed; renaming one option reindexes.
+    let tags = field(project, json!({"name": "Channels", "kind": "multi_select", "options": [
+        {"label": "Newsletter", "color": "#ff0000"}, {"label": "Podcast", "color": "#00ff00"}, {"label": "Billboard", "color": "#0000ff"}]})).await;
+    let (tags_id, opt) = (tags["id"].as_i64().unwrap(), |i: usize| tags["options"][i]["id"].as_str().unwrap().to_string());
+    patch(task, json!({"fields": {tags_id.to_string(): [opt(0), opt(1)]}})).await;
+    assert!(found("newsletter", task).await && found("podcast", task).await && !found("billboard", task).await);
+    let renamed = json!({"options": [{"id": opt(0), "label": "Mailing", "color": "#ff0000"}, {"id": opt(1), "label": "Podcast", "color": "#00ff00"}, {"id": opt(2), "label": "Billboard", "color": "#0000ff"}]});
+    assert_eq!(t.call("PUT", &format!("/api/fields/{tags_id}"), Some(admin), Some(renamed)).await.status, StatusCode::OK);
+    assert!(found("mailing", task).await && !found("newsletter", task).await);
+
+    // Numbers are words; person, date and checkbox values are not indexed.
+    let budget = field(project, json!({"name": "Budget", "kind": "number"})).await["id"].as_i64().unwrap();
+    let launch = field(project, json!({"name": "Launch", "kind": "date"})).await["id"].as_i64().unwrap();
+    let done = field(project, json!({"name": "Signed off", "kind": "checkbox"})).await["id"].as_i64().unwrap();
+    patch(task, json!({"fields": {budget.to_string(): 734912, launch.to_string(): "2031-07-19", done.to_string(): true}})).await;
+    assert!(found("734912", task).await);
+    assert!(!found("2031", task).await && !found("true", task).await);
+
+    // Trashed tasks drop out with their values; a restore brings them back.
+    assert_eq!(t.call("DELETE", &format!("/api/tasks/{task}"), Some(admin), None).await.status, StatusCode::NO_CONTENT);
+    assert!(!found("734912", task).await);
+    assert_eq!(t.call("POST", &format!("/api/tasks/{task}/restore"), Some(admin), None).await.status, StatusCode::OK);
+    assert!(found("734912", task).await);
+
+    // Moving to a project without a matching property drops its values from the task (and the index);
+    // a matching property (same name + kind) carries them over.
+    let target = t.call("POST", "/api/projects", Some(admin), Some(json!({"name":"Archive box","description":"","color":"#ff6600","icon":"globe"}))).await.body["id"].as_i64().unwrap();
+    field(target, json!({"name": "budget", "kind": "number"})).await;
+    patch(task, json!({"project_id": target})).await;
+    assert!(found("734912", task).await, "carried over by name");
+    assert!(!found("podcast", task).await, "no Channels property in the target");
+
+    // A corrupt stored value or option list (written outside the API) never breaks indexing.
+    t.exec(|db| {
+        db.execute("INSERT INTO task_field_values(task_id, field_id, value) VALUES(?, ?, 'not json {')", params![other, budget]).unwrap();
+        db.execute("UPDATE fields SET options='[{broken' WHERE id=?", [tags_id]).unwrap();
+        db.execute("UPDATE tasks SET title='Unrelated chore again' WHERE id=?", [other]).unwrap();
+    });
+    assert!(found("again", other).await);
+    assert!(found("734912", task).await);
+}
