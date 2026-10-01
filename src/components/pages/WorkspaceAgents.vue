@@ -28,7 +28,7 @@ type Kind = 'mcp' | 'api'
 type Client = 'claude' | 'codex' | 'other'
 interface Connection {
   id: number; name: string; color: string; kind: Kind; client: Client | ''; listed: boolean
-  all_projects: boolean; project_ids: number[]; access: Access; notes: 'none' | 'all'; notes_access: Access
+  all_projects: boolean; project_ids: number[]; access: Access; notes: 'none' | 'all'; notes_access: Access; manage_properties: boolean
   key: { prefix: string; created_at: string; last_used_at: string | null } | null
   created_at: string
 }
@@ -58,7 +58,7 @@ const projectName = (id: number) => data.value.projects.find(p => p.id === id)?.
 function summary(c: Connection) {
   const projects = c.all_projects ? 'All projects' : c.project_ids.length === 1 ? (projectName(c.project_ids[0]) ?? '1 project') : `${c.project_ids.length} projects`
   const notes = c.notes === 'none' ? 'no notes' : c.notes_access === 'write' ? 'notes (edit)' : 'notes (read)'
-  return `${projects} · ${c.access === 'write' ? 'can edit' : 'read only'} · ${notes}`
+  return `${projects} · ${c.access === 'write' ? `can edit${c.manage_properties ? ' + properties' : ''}` : 'read only'} · ${notes}`
 }
 
 // ---------- create / edit ----------
@@ -71,7 +71,7 @@ watch(open, v => { if (!v) setTimeout(() => { if (!open.value) revealed.value = 
 const form = reactive({
   kind: 'mcp' as Kind, client: 'claude' as Client, name: '', color: PALETTE[0], listed: true,
   projectMode: 'all' as 'all' | 'some', projectIds: [] as number[],
-  write: true, notes: false, notesWrite: false,
+  write: true, manageProperties: false, notes: false, notesWrite: false,
 })
 // Picking a client fills in its name and colour until the name was typed by hand.
 const nameTouched = ref(false)
@@ -87,7 +87,7 @@ function startCreate(kind: Kind) {
   nameTouched.value = false
   Object.assign(form, {
     kind, client: 'claude', name: kind === 'mcp' ? 'Claude' : '', color: kind === 'mcp' ? CLIENTS[0].color : API_COLOR, listed: kind === 'mcp',
-    projectMode: 'all', projectIds: [], write: true, notes: false, notesWrite: false,
+    projectMode: 'all', projectIds: [], write: true, manageProperties: false, notes: false, notesWrite: false,
   })
   open.value = true
 }
@@ -98,7 +98,7 @@ function startEdit(c: Connection) {
   Object.assign(form, {
     kind: c.kind, client: c.client || 'other', name: c.name, color: c.color, listed: c.listed,
     projectMode: c.all_projects ? 'all' : 'some', projectIds: [...c.project_ids],
-    write: c.access === 'write', notes: c.notes === 'all', notesWrite: c.notes_access === 'write',
+    write: c.access === 'write', manageProperties: c.manage_properties, notes: c.notes === 'all', notesWrite: c.notes_access === 'write',
   })
   open.value = true
 }
@@ -111,7 +111,8 @@ const body = () => ({
   kind: form.kind, client: form.kind === 'mcp' ? form.client : '', name: form.name.trim(), color: form.kind === 'mcp' ? form.color : API_COLOR,
   listed: form.kind === 'mcp' && form.listed,
   projects: form.projectMode === 'all' ? 'all' : [...form.projectIds],
-  access: form.write ? 'write' : 'read', notes: form.notes ? 'all' : 'none', notes_access: form.notes && form.notesWrite ? 'write' : 'read',
+  access: form.write ? 'write' : 'read', manage_properties: form.write && form.manageProperties,
+  notes: form.notes ? 'all' : 'none', notes_access: form.notes && form.notesWrite ? 'write' : 'read',
 })
 const revealFor = (c: Connection, token: string) => ({ token, name: c.name, client: (c.kind === 'api' ? 'rest' : c.client || 'other') as KeyClient })
 async function save() {
@@ -140,7 +141,7 @@ async function setListed(c: Connection, listed: boolean) {
   try {
     upsert(await put<Connection>(`/agents/${c.id}`, {
       kind: c.kind, client: c.client, name: c.name, color: c.color, listed, projects: c.all_projects ? 'all' : c.project_ids,
-      access: c.access, notes: c.notes, notes_access: c.notes_access,
+      access: c.access, notes: c.notes, notes_access: c.notes_access, manage_properties: c.manage_properties,
     }))
   } catch (e) { fail(e) }
 }
@@ -303,6 +304,7 @@ const box = 'size-3.5 rounded accent-[var(--primary)]'
                 @click="form.write = o.v">{{ o.l }}</button>
             </div>
             <p class="text-faint">{{ form.write ? 'Create, move, edit and delete tasks, and comment, in its projects.' : 'Read boards, tasks and comments; no changes.' }}</p>
+            <label v-if="form.write" class="flex items-center gap-2 pt-1"><input v-model="form.manageProperties" type="checkbox" :class="box" /> <span>Allow creating custom properties <span class="text-faint">(add / rename properties and options; deleting stays in the app)</span></span></label>
             <label class="flex items-center gap-2 pt-1"><input v-model="form.notes" type="checkbox" :class="box" /> Access notes <span class="text-faint">(workspace notes and notes of its projects)</span></label>
             <label v-if="form.notes" class="ml-5 flex items-center gap-2"><input v-model="form.notesWrite" type="checkbox" :class="box" /> Allow creating and editing notes</label>
           </fieldset>

@@ -98,6 +98,7 @@ are limited to http/https/mailto, `#tags` stay plain text, mentions come out as 
 | `add_comment {task, markdown}` | changes | Comment (notifies watchers) |
 | `delete_task {task}` | changes | Move a task and its sub-tasks to the trash (restorable) |
 | `restore_task {task}` | changes | Bring a trashed task back, with the sub-tasks trashed together with it |
+| `create_property {project, name, kind, options?}` | changes + custom properties | Add a custom property (text, number, select, multi_select, date, checkbox, url, person) to a project |
 | `create_project {name, description?, key?, color?, icon?}` | changes + all projects | New project with the default states; you become its admin (Admins/Members only) |
 | `list_notes {query?, tags?, limit?}` | notes | Notes, newest first (full-text `query`) |
 | `get_note {note}` | notes | Note as Markdown |

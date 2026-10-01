@@ -24,7 +24,7 @@ const MAX_LIMIT: usize = 200;
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq)]
-enum Needs { Read, TaskWrite, ProjectCreate, NoteRead, NoteWrite, NoteCreate }
+enum Needs { Read, TaskWrite, ProjectCreate, PropertyCreate, NoteRead, NoteWrite, NoteCreate }
 
 struct ToolDef { name: &'static str, title: &'static str, needs: Needs, description: &'static str, schema: fn() -> Value }
 
@@ -124,6 +124,14 @@ const TOOLS: &[ToolDef] = &[
     ToolDef { name: "restore_task", title: "Restore task", needs: Needs::TaskWrite,
         description: "Bring a task back from the trash, with the sub-tasks that were deleted together with it.",
         schema: || obj(json!({"task": s_ref("Key or id of the trashed task")}), &["task"]) },
+    ToolDef { name: "create_property", title: "Create custom property", needs: Needs::PropertyCreate,
+        description: "Add a custom property (a field every task in the project can have) to a project. Check list_projects first: a property with that name may exist already. Set values with create_task / update_task `properties`.",
+        schema: || obj(json!({
+            "project": s_ref("Project key (e.g. WEB), name or id"),
+            "name": s_str("Property name, e.g. \"Branch\""),
+            "kind": {"type": "string", "enum": ["text", "number", "select", "multi_select", "date", "checkbox", "url", "person"], "description": "Value type"},
+            "options": {"type": "array", "items": {"type": "string"}, "description": "Option labels for select / multi_select"},
+        }), &["project", "name", "kind"]) },
     ToolDef { name: "create_project", title: "Create project", needs: Needs::ProjectCreate,
         description: "Create a project (you become its admin). It gets the default workflow states; the key (task prefix) is derived from the name unless given.",
         schema: || obj(json!({
@@ -183,6 +191,7 @@ impl Ctx {
             Needs::TaskWrite if !s.project_write() => Err("This token is read-only for projects: it cannot create, move, edit or comment on tasks."),
             Needs::ProjectCreate if !s.project_write() => Err("This token is read-only for projects: it cannot create projects."),
             Needs::ProjectCreate if !s.projects_all() => Err("This token is limited to specific projects, so it cannot create new ones."),
+            Needs::PropertyCreate if !s.properties_write() => Err("This token may not create custom properties (enable it in the token's settings)."),
             Needs::NoteRead if !s.notes_any() => Err("This token has no access to notes."),
             Needs::NoteWrite | Needs::NoteCreate if !s.notes_write() => Err("This token cannot edit notes."),
             Needs::NoteCreate if !s.notes_all() => Err("This token is limited to specific notes, so it cannot create new ones."),
@@ -234,6 +243,7 @@ impl Ctx {
             "move_task" => self.move_task(args).await,
             "add_comment" => self.add_comment(args).await,
             "delete_task" => self.delete_task(args).await,
+            "create_property" => self.create_property(args).await,
             "restore_task" => self.restore_task(args).await,
             "create_project" => self.create_project(args).await,
             "list_notes" => self.state.read(move |db| list_notes(db, &a, &args)).await,
@@ -953,6 +963,34 @@ impl Ctx {
         }).await?;
         let comment = crate::comments::create_as(&self.state, a.member_id, a.group_id, a.role.clone(), task.id, crate::comments::CreateInput { content, parent_id: None }).await?;
         Ok(json!({"id": comment.id, "task_id": task.id, "created_at": comment.created_at}))
+    }
+
+    async fn create_property(&self, args: Args) -> Result<Value, ApiError> {
+        let a = self.auth.clone();
+        let a2 = a.clone();
+        let name = opt_str(&args, "name")?.ok_or_else(|| fail("`name` is required"))?.to_string();
+        let kind = opt_str(&args, "kind")?.ok_or_else(|| fail("`kind` is required"))?.to_string();
+        let labels = str_list(&args, "options")?.unwrap_or_default();
+        if matches!(kind.as_str(), "select" | "multi_select") && labels.is_empty() { return Err(fail("A select property needs `options`")); }
+        let check = name.clone();
+        let project = self.state.read(move |db| {
+            let project = project_ref(db, &a2, &req_ref(&args, "project")?)?;
+            require_writable(db, &a2, project.id)?;
+            if crate::transfer::project_fields(db, project.id)?.iter().any(|f| norm(&f.name) == norm(&check)) {
+                return Err(fail(format!("\"{check}\" already exists in {}", project.key)));
+            }
+            Ok(project)
+        }).await?;
+        // Option colours cycle through the app palette, like options added in the UI.
+        const COLORS: [&str; 8] = ["#3b82f6", "#10b981", "#f59e0b", "#a855f7", "#ef4444", "#06b6d4", "#ec4899", "#84cc16"];
+        let options = labels.into_iter().enumerate()
+            .map(|(i, label)| tasks::FieldOptionInput { id: None, label, color: COLORS[i % COLORS.len()].into() }).collect::<Vec<_>>();
+        let input = tasks::FieldInput { name, kind, options: (!options.is_empty()).then_some(options) };
+        let field = tasks::create_field_as(&self.state, a.member_id, a.group_id, a.role.clone(), project.id, input).await?;
+        Ok(compact(json!({
+            "project": project.key, "property": field.name, "kind": field.kind,
+            "options": (!field.options.is_empty()).then(|| field.options.iter().map(|o| o.label.clone()).collect::<Vec<_>>()),
+        })))
     }
 
     async fn delete_task(&self, args: Args) -> Result<Value, ApiError> {

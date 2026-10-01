@@ -395,3 +395,27 @@ async fn mcp_sets_custom_properties_by_name() {
     let (err, msg) = tool(t, &token, "update_task", json!({"task": task, "properties": {"Blocked": "yes"}})).await;
     assert!(err && msg.to_string().contains("true or false"), "{msg}");
 }
+
+#[tokio::test]
+async fn mcp_create_property_needs_the_permission() {
+    let t = &TestApp::new(99);
+    let (_, _, admin, project) = t.workspace("mcpnewprop").await;
+    let key: String = t.exec(|db| db.query_row("SELECT identifier FROM projects WHERE id=?", [project], |r| r.get(0)).unwrap());
+    let (_, plain) = make_token(t, &admin, full()).await;
+    assert!(!tool_names(t, &plain).await.contains(&"create_property".to_string()));
+    let mut scopes = full();
+    scopes["manage_properties"] = json!(true);
+    let (_, token) = make_token(t, &admin, scopes).await;
+    assert!(tool_names(t, &token).await.contains(&"create_property".to_string()));
+
+    let (err, out) = tool(t, &token, "create_property", json!({"project": key, "name": "Team", "kind": "select", "options": ["Design", "Engineering"]})).await;
+    assert!(!err, "{out}");
+    assert_eq!(out["options"], json!(["Design", "Engineering"]));
+    let (err, msg) = tool(t, &token, "create_property", json!({"project": key, "name": "team", "kind": "text"})).await;
+    assert!(err && msg.to_string().contains("already exists"), "{msg}");
+    let (err, msg) = tool(t, &token, "create_property", json!({"project": key, "name": "Kind", "kind": "select"})).await;
+    assert!(err && msg.to_string().contains("options"), "{msg}");
+    // The new property can be set right away.
+    let (err, created) = tool(t, &token, "create_task", json!({"project": key, "title": "x", "properties": {"Team": "Design"}})).await;
+    assert!(!err, "{created}");
+}

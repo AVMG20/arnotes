@@ -15,6 +15,9 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-10-01 — Keys may create custom properties (opt-in)
+- [api/mcp] New key permission "Allow creating custom properties" (`Scopes.manage_properties`, serialized only when on; forced off for read-only keys) on personal keys (Profile) and connections (`agents.manage_properties`, kept when an update leaves it out). With it, `POST /projects/{id}/fields` / `PUT /fields/{id}` work with a key and MCP offers `create_property {project, name, kind, options?}` (`tasks::create_field_as`, option colours from the palette, duplicate names refused). Without it keyed field changes are `403` (before, an admin's personal key could change fields); `DELETE /fields/{id}` is app-only. Field changes still need project admin, except agents with the permission, which need editor (`tasks::require_property_admin`). — `mcp/tokens.rs`, `mcp/tools.rs`, `tasks.rs`, `agents.rs`, `McpTokens.vue`, `WorkspaceAgents.vue`, tests in `agents_tests.rs` / `mcp_tests.rs`
+
 ### 2026-10-01 — MCP: custom properties
 - [mcp] `create_task` / `update_task` take `properties: {name: value}` (names case-insensitive or field ids; values in the human form `get_task` shows: option labels, people by name / email / `me`, booleans, numbers, dates; `null` clears; unnamed properties untouched), converted to stored values by `properties_arg` and validated by the usual `tasks::validate_field_value` / `require_new_person`. `list_projects` lists each project's properties (name, kind, options). Unknown properties / options answer with the available ones. — `mcp/tools.rs`, `mcp_tests.rs`, `docs/MCP.md`
 

@@ -21,6 +21,8 @@ interface Scopes {
   project_access: 'read' | 'write'
   notes: 'none' | 'all' | number[]
   notes_access: 'read' | 'write'
+  /** May create / edit custom properties (off unless set). */
+  manage_properties?: boolean
 }
 interface McpToken {
   id: number; name: string; prefix: string; scopes: Scopes; group_id: number; group_name: string
@@ -41,7 +43,7 @@ const date = (v: string | null) => (v ? new Intl.DateTimeFormat('en', { month: '
 function summary(s: Scopes) {
   const projects = s.projects === 'all' ? 'All projects' : `${s.projects.length} project${s.projects.length === 1 ? '' : 's'}`
   const notes = s.notes === 'none' ? 'no notes' : s.notes === 'all' ? 'all notes' : `${s.notes.length} note${s.notes.length === 1 ? '' : 's'}`
-  return `${projects} (${s.project_access === 'write' ? 'edit' : 'read'}) · ${notes}${s.notes !== 'none' ? ` (${s.notes_access === 'write' ? 'edit' : 'read'})` : ''}`
+  return `${projects} (${s.project_access === 'write' ? 'edit' : 'read'}${s.manage_properties ? ', properties' : ''}) · ${notes}${s.notes !== 'none' ? ` (${s.notes_access === 'write' ? 'edit' : 'read'})` : ''}`
 }
 
 async function revoke(t: McpToken) {
@@ -61,6 +63,7 @@ const form = reactive({
   projectMode: 'all' as 'all' | 'some',
   projectIds: [] as number[],
   projectWrite: true,
+  manageProperties: false,
   noteMode: 'all' as 'none' | 'all' | 'some',
   noteIds: [] as number[],
   noteWrite: true,
@@ -79,7 +82,7 @@ watch(() => form.noteMode, async mode => {
   }
 })
 function startCreate() {
-  Object.assign(form, { name: 'Claude Code', projectMode: 'all', projectIds: [], projectWrite: true, noteMode: 'all', noteIds: [], noteWrite: true, expiry: 'never' })
+  Object.assign(form, { name: 'Claude Code', projectMode: 'all', projectIds: [], projectWrite: true, manageProperties: false, noteMode: 'all', noteIds: [], noteWrite: true, expiry: 'never' })
   created.value = null
   open.value = true
 }
@@ -96,6 +99,7 @@ async function create() {
   const scopes: Scopes = {
     projects: form.projectMode === 'all' ? 'all' : [...form.projectIds],
     project_access: form.projectWrite ? 'write' : 'read',
+    manage_properties: form.projectWrite && form.manageProperties,
     notes: form.noteMode === 'some' ? [...form.noteIds] : form.noteMode,
     notes_access: form.noteWrite ? 'write' : 'read',
   }
@@ -191,6 +195,10 @@ const box = 'size-3.5 rounded accent-[var(--primary)]'
               <p v-if="!data.projects.length" class="text-faint">No projects</p>
             </div>
             <label class="flex items-center gap-2 pt-1"><input v-model="form.projectWrite" type="checkbox" :class="box" /> Allow changes (create, move and edit tasks, comment)</label>
+            <label class="ml-5 flex items-center gap-2" :class="!form.projectWrite && 'opacity-50'">
+              <input v-model="form.manageProperties" type="checkbox" :class="box" :disabled="!form.projectWrite" />
+              <span>Allow creating custom properties <span class="text-faint">(in projects you admin; deleting stays in the app)</span></span>
+            </label>
           </fieldset>
 
           <fieldset v-if="isEmployee" class="space-y-1.5">

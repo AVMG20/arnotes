@@ -71,6 +71,10 @@ pub struct Scopes {
     pub project_access: Access,
     pub notes: NoteScope,
     pub notes_access: Access,
+    /// May create and edit custom properties (fields) of its projects; off unless asked for, and
+    /// only with project write access. Deleting properties stays in the app.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manage_properties: bool,
 }
 
 impl Scopes {
@@ -78,6 +82,7 @@ impl Scopes {
         match &self.projects { ProjectScope::Named(AllWord::All) => true, ProjectScope::Ids(ids) => ids.contains(&project_id) }
     }
     pub fn project_write(&self) -> bool { self.project_access == Access::Write }
+    pub fn properties_write(&self) -> bool { self.project_write() && self.manage_properties }
     pub fn projects_all(&self) -> bool { self.projects == ProjectScope::Named(AllWord::All) }
     pub fn notes_any(&self) -> bool { self.notes != NoteScope::Named(NoteWord::None) }
     pub fn notes_all(&self) -> bool { self.notes == NoteScope::Named(NoteWord::All) }
@@ -231,6 +236,13 @@ pub fn rest_gate(state: &AppState, method: &Method, path: &str, headers: &Header
     if !auth.scopes.projects_all() {
         return Err(key_forbidden("This key is limited to specific projects, which only works over MCP. Use a key with all projects (or an agent) for the REST API."));
     }
+    // Custom property definitions (`POST /projects/{id}/fields`, `PUT|DELETE /fields/{id}`) need the
+    // key's "custom properties" permission; deleting one (and every value it holds) is app-only.
+    let first = path.trim_start_matches('/').split('/').next().unwrap_or("");
+    if !read && (first == "fields" || (first == "projects" && path.ends_with("/fields"))) {
+        if *method == Method::DELETE { return Err(key_forbidden("Custom properties can only be deleted in the app")); }
+        if !auth.scopes.properties_write() { return Err(key_forbidden("This key may not create or change custom properties (enable it in the key's settings)")); }
+    }
     match area {
         Area::Projects => if !read && !auth.scopes.project_write() { return Err(key_forbidden("This API key is read-only")); },
         Area::Notes => {
@@ -280,7 +292,7 @@ fn token_info(r: &rusqlite::Row) -> rusqlite::Result<TokenInfo> {
     let scopes: String = r.get(3)?;
     Ok(TokenInfo {
         id: r.get(0)?, name: r.get(1)?, prefix: r.get(2)?,
-        scopes: serde_json::from_str(&scopes).unwrap_or(Scopes { projects: ProjectScope::Ids(Vec::new()), project_access: Access::Read, notes: NoteScope::Named(NoteWord::None), notes_access: Access::Read }),
+        scopes: serde_json::from_str(&scopes).unwrap_or(Scopes { projects: ProjectScope::Ids(Vec::new()), project_access: Access::Read, notes: NoteScope::Named(NoteWord::None), notes_access: Access::Read, manage_properties: false }),
         created_at: r.get(4)?, last_used_at: r.get(5)?, expires_at: r.get(6)?, expired: r.get(7)?,
         group_id: r.get(8)?, group_name: r.get(9)?,
     })
@@ -336,6 +348,7 @@ fn parse_scopes(raw: Value) -> Result<Scopes, ApiError> {
     Ok(Scopes {
         projects: match &scopes.projects { ProjectScope::Ids(ids) => ProjectScope::Ids(dedupe(ids)?), s => s.clone() },
         notes: match &scopes.notes { NoteScope::Ids(ids) => NoteScope::Ids(dedupe(ids)?), s => s.clone() },
+        manage_properties: scopes.manage_properties && scopes.project_access == Access::Write,
         ..scopes
     })
 }

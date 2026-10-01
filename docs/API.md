@@ -14,6 +14,10 @@ you) or Workspace settings → API & MCP (acts as the agent, e.g. "Claude"; see 
   "all notes" `/notes…`, `/note-attachments…`, `/note-comments…` and `GET /search`. Everything else
   (sign-in, workspaces, invites, members, keys, agents, AI, system, profile writes, `/ws`) → `403`.
 - Read-only keys may only `GET`; keys limited to specific projects or notes are MCP-only (`403`).
+- Custom property definitions (`POST /projects/{id}/fields`, `PUT /fields/{id}`) need the key's
+  "custom properties" permission (`scopes.manage_properties`, off by default, write keys only); deleting
+  a property is app-only (`403` with any key). Personal keys still need the owner to be project admin;
+  agents with `manage_properties` may do it in projects they can edit.
 - Invalid, expired or revoked key (or owner no longer in the workspace) → `401`. Limit: 300 requests
   burst / 5 per second per key (`429`), on top of the per-member write limit below.
 

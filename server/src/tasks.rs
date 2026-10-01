@@ -737,26 +737,43 @@ fn resolve_options(options: Vec<FieldOptionInput>) -> Result<Vec<FieldOption>, A
 /// Loads a field and requires project admin on its project (custom properties are project settings).
 fn field_admin(db: &Connection, field_id: i64, member_id: i64, group_id: i64, role: &str) -> Result<Field, ApiError> {
     let field = get_field(db, field_id)?;
-    access::require_project(db, member_id, group_id, role, field.project_id, ProjectRole::Admin)?;
+    require_property_admin(db, member_id, group_id, role, field.project_id)?;
     Ok(field)
+}
+
+/// Project admins manage custom properties; an agent allowed to (agents.rs `manage_properties`)
+/// may too in projects it can edit.
+fn require_property_admin(db: &Connection, actor_id: i64, group_id: i64, role: &str, project_id: i64) -> Result<(), ApiError> {
+    if crate::agents::manages_properties(db, group_id, actor_id)? {
+        access::require_project(db, actor_id, group_id, role, project_id, ProjectRole::Editor)?;
+        return Ok(());
+    }
+    access::require_project(db, actor_id, group_id, role, project_id, ProjectRole::Admin)?;
+    Ok(())
 }
 
 pub async fn create_field(State(state): State<AppState>, headers: HeaderMap, Path(project_id): Path<i64>, Json(input): Json<FieldInput>) -> ApiResult<Field> {
     let (actor, group_id, role) = active_group(&state, &headers)?;
+    create_field_as(&state, actor.id, group_id, role, project_id, input).await.map(Json)
+}
+
+/// `create_field` for an already authenticated member (also the MCP `create_property` tool).
+pub async fn create_field_as(state: &AppState, actor_id: i64, group_id: i64, role: String, project_id: i64, input: FieldInput) -> Result<Field, ApiError> {
+    let state = state.clone();
     if input.name.trim().is_empty() { return Err(bad_request("Field name is required")); }
     crate::security::clean_line(&input.name, "Field name", 1, 100)?;
     if !FIELD_KINDS.contains(&input.kind.as_str()) { return Err(bad_request("Invalid field kind")); }
     let options = resolve_options(input.options.unwrap_or_default())?;
     state.clone().write(move |db| {
-        access::require_project(&db, actor.id, group_id, &role, project_id, ProjectRole::Admin)?;
+        require_property_admin(&db, actor_id, group_id, &role, project_id)?;
         let count: i64 = db.query_row("SELECT COUNT(*) FROM fields WHERE project_id=?", [project_id], |r| r.get(0))?;
         if count >= 100 { return Err(bad_request("Too many properties in this project")); }
         let position: i64 = db.query_row("SELECT COALESCE(MAX(position),0)+1 FROM fields WHERE project_id=?", [project_id], |r| r.get(0))?;
         db.execute("INSERT INTO fields(project_id,name,kind,options,position) VALUES(?,?,?,?,?)",
             params![project_id, input.name.trim(), input.kind, serde_json::to_string(&options).unwrap(), position])?;
         let field = get_field(&db, db.last_insert_rowid())?;
-        state.emit(serde_json::json!({"type":"field_changed","group_id":group_id,"project_id":project_id,"field_id":field.id,"actor_id":actor.id}));
-        Ok(Json(field))
+        state.emit(serde_json::json!({"type":"field_changed","group_id":group_id,"project_id":project_id,"field_id":field.id,"actor_id":actor_id}));
+        Ok(field)
     }).await
 }
 pub async fn update_field(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<FieldUpdateInput>) -> ApiResult<Field> {

@@ -270,3 +270,43 @@ async fn api_keys_work_cross_origin_but_cookies_do_not() {
     assert_eq!(res.status, StatusCode::FORBIDDEN);
     assert!(res.headers.get("access-control-allow-origin").is_none());
 }
+
+#[tokio::test]
+async fn creating_custom_properties_needs_the_key_permission() {
+    let t = &TestApp::new(145);
+    let (_, _, admin, project) = t.workspace("props").await;
+    let field = json!({"name": "Branch", "kind": "text"});
+    let fields_url = format!("/api/projects/{project}/fields");
+
+    // Personal keys: off by default; with the permission the owner's admin rights apply.
+    let plain = personal_key(t, &admin, json!({"projects":"all","project_access":"write","notes":"none","notes_access":"read"})).await;
+    assert_eq!(with_key(t, "POST", &fields_url, &plain, None, Some(field.clone())).await.status, StatusCode::FORBIDDEN);
+    let props = personal_key(t, &admin, json!({"projects":"all","project_access":"write","notes":"none","notes_access":"read","manage_properties":true})).await;
+    let res = with_key(t, "POST", &fields_url, &props, None, Some(field.clone())).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    let id = res.body["id"].as_i64().unwrap();
+    assert_eq!(with_key(t, "PUT", &format!("/api/fields/{id}"), &props, None, Some(json!({"name": "Git branch"}))).await.status, StatusCode::OK);
+    assert_eq!(with_key(t, "DELETE", &format!("/api/fields/{id}"), &props, None, None).await.status, StatusCode::FORBIDDEN, "deleting is app-only");
+    // Read-only keys can't hold the permission.
+    let ro = personal_key(t, &admin, json!({"projects":"all","project_access":"read","notes":"none","notes_access":"read","manage_properties":true})).await;
+    let list = t.call("GET", "/api/mcp/tokens", Some(&admin), None).await;
+    assert!(list.body.as_array().unwrap().iter().all(|k| k["scopes"]["project_access"] == "write" || k["scopes"].get("manage_properties").is_none()));
+    assert_eq!(with_key(t, "POST", &fields_url, &ro, None, Some(json!({"name": "X", "kind": "text"}))).await.status, StatusCode::FORBIDDEN);
+
+    // Agents are project editors: only the permission lets them add properties.
+    let (_, without) = make_agent(t, &admin, agent_body("Claude", json!("all"), "write", true)).await;
+    assert_eq!(with_key(t, "POST", &fields_url, &without, None, Some(json!({"name": "A", "kind": "text"}))).await.status, StatusCode::FORBIDDEN);
+    let mut body = agent_body("Codex", json!("all"), "write", true);
+    body["manage_properties"] = json!(true);
+    let res = t.call("POST", "/api/agents", Some(&admin), Some(body)).await;
+    assert_eq!(res.body["manage_properties"], true);
+    let (agent, with) = (res.body["id"].as_i64().unwrap(), res.body["token"].as_str().unwrap().to_string());
+    let res = with_key(t, "POST", &fields_url, &with, None, Some(json!({"name": "Asana", "kind": "url"}))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    // An update without the flag keeps it; read-only turns it off.
+    let res = t.call("PUT", &format!("/api/agents/{agent}"), Some(&admin), Some(agent_body("Codex", json!("all"), "write", true))).await;
+    assert_eq!(res.body["manage_properties"], true);
+    let res = t.call("PUT", &format!("/api/agents/{agent}"), Some(&admin), Some(agent_body("Codex", json!("all"), "read", true))).await;
+    assert_eq!(res.body["manage_properties"], false);
+    assert_eq!(with_key(t, "POST", &fields_url, &with, None, Some(json!({"name": "B", "kind": "text"}))).await.status, StatusCode::FORBIDDEN);
+}
