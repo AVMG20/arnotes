@@ -15,6 +15,9 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-10-01 — MCP: custom properties
+- [mcp] `create_task` / `update_task` take `properties: {name: value}` (names case-insensitive or field ids; values in the human form `get_task` shows: option labels, people by name / email / `me`, booleans, numbers, dates; `null` clears; unnamed properties untouched), converted to stored values by `properties_arg` and validated by the usual `tasks::validate_field_value` / `require_new_person`. `list_projects` lists each project's properties (name, kind, options). Unknown properties / options answer with the available ones. — `mcp/tools.rs`, `mcp_tests.rs`, `docs/MCP.md`
+
 ### 2026-10-01 — Home "My work" filters: start dates and columns
 - [home] The filter popover is a wider panel with sections: Dates (switches: hide overdue, no due date, no start date, starting later), Columns, Priority (chips), Labels (Only / Hide), Projects (checkboxes), plus search and "Reset all". **Columns** decide which board columns show up in My work, by column name across projects (`HomeFilters.columns`, lower-cased name → shown): open columns are on by default, Done / Cancelled off; toggling back to the default removes the override. My work now starts from everything assigned to me and applies the column rule (`columnVisible`); shown done / cancelled tasks get their own "Done & cancelled" section and never count as overdue. — `lib/homeFilters.ts` (+ tests), `HomeFilterMenu.vue`, `HomePage.vue`
 

@@ -92,8 +92,8 @@ are limited to http/https/mailto, `#tags` stay plain text, mentions come out as 
 | `list_tasks {project?, assignee?, state?, label?, due_before?, query?, include_closed?, limit?}` | – | Tasks across projects, by due date |
 | `get_task {task}` | – | Full task: description (Markdown), subtasks, comments, relations, custom properties |
 | `search {query, types?, project?, tags?, limit?}` | – | Global typo-tolerant search (tasks, comments, notes, projects), token scope applied |
-| `create_task {project, title, description_markdown?, state?, assignee?, priority?, due_date?, start_date?, labels?, parent?, estimate?}` | changes | Create a task (or subtask) |
-| `update_task {task, title?, description_markdown?, state?, assignee?, priority?, due_date?, start_date?, labels?, estimate?}` | changes | Edit fields; `null` clears |
+| `create_task {project, title, description_markdown?, state?, assignee?, priority?, due_date?, start_date?, labels?, parent?, estimate?, properties?}` | changes | Create a task (or subtask) |
+| `update_task {task, title?, description_markdown?, state?, assignee?, priority?, due_date?, start_date?, labels?, estimate?, properties?}` | changes | Edit fields; `null` clears |
 | `move_task {task, state?, project?, position?: top\|bottom, before?, after?}` | changes | Change column / order, or move to another project |
 | `add_comment {task, markdown}` | changes | Comment (notifies watchers) |
 | `delete_task {task}` | changes | Move a task and its sub-tasks to the trash (restorable) |
@@ -103,6 +103,11 @@ are limited to http/https/mailto, `#tags` stay plain text, mentions come out as 
 | `get_note {note}` | notes | Note as Markdown |
 | `create_note {title, markdown?, visibility?, project?}` | all notes + edit | New note (private by default) |
 | `update_note {note, title?, markdown?, append_markdown?, visibility?, project?}` | notes + edit | Replace or append content; the author can change who it is shared with |
+
+Custom properties: `properties: {"Asana": "https://…", "Branch": "ASANA-123", "Team": "Design", "Reviewer": "me", "Blocked": true, "Hours": null}` —
+keys are property names (case-insensitive) or ids, values the human form `get_task` shows (select / multi-select by
+option label, person by name / email / `me`, dates `YYYY-MM-DD`); `null` clears, properties not named stay as they
+are. `list_projects` lists each project's properties with their kind and options.
 
 Every change runs through the same code as the app (validation, activity log, inbox notifications, realtime
 updates) and is attributed to the token's owner.

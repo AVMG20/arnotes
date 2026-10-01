@@ -75,7 +75,7 @@ const TOOLS: &[ToolDef] = &[
             "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Default 20"},
         }), &["query"]) },
     ToolDef { name: "create_task", title: "Create task", needs: Needs::TaskWrite,
-        description: "Create a task in a project. Defaults: first 'unstarted' state (Todo), no assignee, priority none.",
+        description: "Create a task in a project. Defaults: first 'unstarted' state (Todo), no assignee, priority none. Custom properties go in `properties` by name (list_projects shows each project's properties).",
         schema: || obj(json!({
             "project": s_ref("Project key (e.g. WEB), name or id"),
             "title": s_str("Task title"),
@@ -88,9 +88,10 @@ const TOOLS: &[ToolDef] = &[
             "labels": {"type": "array", "items": {"type": "string"}, "description": "Existing label names"},
             "parent": s_ref("Parent task key/id (same project) to create a subtask"),
             "estimate": {"type": "integer", "description": "Estimate on the project's scale"},
+            "properties": {"type": "object", "description": "Custom properties by name (see list_projects): text/url as a string, number, checkbox true/false, date YYYY-MM-DD, select option label, multi-select list of labels, person \"me\"/name/email; null clears", "additionalProperties": true},
         }), &["project", "title"]) },
     ToolDef { name: "update_task", title: "Update task", needs: Needs::TaskWrite,
-        description: "Change task fields. Only the given fields change; null clears assignee/dates/estimate. labels replaces the whole label set.",
+        description: "Change task fields. Only the given fields change; null clears assignee/dates/estimate. labels replaces the whole label set. properties only touches the custom properties it names.",
         schema: || obj(json!({
             "task": s_ref("Task key like WEB-12, or id"),
             "title": s_str("New title"),
@@ -102,6 +103,7 @@ const TOOLS: &[ToolDef] = &[
             "start_date": s_nullable("YYYY-MM-DD, or null to clear"),
             "labels": {"type": "array", "items": {"type": "string"}, "description": "The complete new set of label names"},
             "estimate": {"type": ["integer", "null"], "description": "Estimate on the project's scale, null to clear"},
+            "properties": {"type": "object", "description": "Custom properties by name (see list_projects): text/url as a string, number, checkbox true/false, date YYYY-MM-DD, select option label, multi-select list of labels, person \"me\"/name/email; null clears", "additionalProperties": true},
         }), &["task"]) },
     ToolDef { name: "move_task", title: "Move task", needs: Needs::TaskWrite,
         description: "Move a task to another board column and/or position, or to another project (sub-tasks move along; state, custom properties and estimate are mapped like in the UI). Without a position the task goes to the bottom of the new column.",
@@ -510,6 +512,10 @@ fn list_projects(db: &Connection, a: &TokenAuth) -> Result<Value, ApiError> {
             "can_edit": can_edit,
             "states": states_of(db, p.id)?.iter().map(|s| json!({"id": s.id, "name": s.name, "category": s.category})).collect::<Vec<_>>(),
             "members": members,
+            "properties": crate::transfer::project_fields(db, p.id)?.iter().map(|f| compact(json!({
+                "name": f.name, "kind": f.kind,
+                "options": (!f.options.is_empty()).then(|| f.options.iter().map(|o| o.label.clone()).collect::<Vec<_>>()),
+            }))).collect::<Vec<_>>(),
         })));
     }
     let s = &a.scopes;
@@ -764,6 +770,46 @@ fn require_writable(db: &Connection, a: &TokenAuth, project_id: i64) -> Result<(
     Ok(())
 }
 
+/// `properties: {name: value}` → task field values keyed by field id (None when absent). Names
+/// match case-insensitively (or by id); values are the human form shown by get_task and are
+/// converted to what the app stores (option ids, member ids). null clears a property.
+fn properties_arg(db: &Connection, a: &TokenAuth, project_id: i64, args: &Args) -> Result<Option<Map<String, Value>>, ApiError> {
+    let Some(raw) = args.get("properties").filter(|v| !v.is_null()) else { return Ok(None) };
+    let given = raw.as_object().ok_or_else(|| fail("`properties` must be an object of {property name: value}"))?;
+    let fields = crate::transfer::project_fields(db, project_id)?;
+    let names = || fields.iter().map(|f| format!("{} ({})", f.name, f.kind)).collect::<Vec<_>>().join(", ");
+    let mut out = Map::new();
+    for (key, value) in given {
+        let f = fields.iter().find(|f| norm(&f.name) == norm(key) || f.id.to_string() == key.trim())
+            .ok_or_else(|| fail(format!("Property \"{key}\" does not exist in this project. Available: {}", if fields.is_empty() { "none".into() } else { names() })))?;
+        if value.is_null() { out.insert(f.id.to_string(), Value::Null); continue; }
+        let bad = |want: &str| fail(format!("Property \"{}\" is a {} property: pass {want}", f.name, f.kind));
+        let option = |v: &Value| -> Result<String, ApiError> {
+            let s = v.as_str().ok_or_else(|| bad("an option label"))?;
+            f.options.iter().find(|o| norm(&o.label) == norm(s) || o.id == s).map(|o| o.id.clone()).ok_or_else(|| fail(format!(
+                "\"{s}\" is not an option of \"{}\". Options: {}", f.name, f.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>().join(", "))))
+        };
+        let converted = match f.kind.as_str() {
+            "text" | "url" | "date" => json!(value.as_str().ok_or_else(|| bad("a string"))?.trim()),
+            "number" => match value {
+                Value::Number(_) => value.clone(),
+                Value::String(s) => json!(s.trim().parse::<f64>().map_err(|_| bad("a number"))?),
+                _ => return Err(bad("a number")),
+            },
+            "checkbox" => json!(value.as_bool().ok_or_else(|| bad("true or false"))?),
+            "select" => json!(option(value)?),
+            "multi_select" => {
+                let list = match value { Value::Array(items) => items.clone(), v => vec![v.clone()] };
+                json!(list.iter().map(option).collect::<Result<Vec<_>, _>>()?)
+            }
+            "person" => json!(member_ref(db, a, value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string()).as_str())?),
+            _ => value.clone(),
+        };
+        out.insert(f.id.to_string(), converted);
+    }
+    Ok(Some(out))
+}
+
 /// `WEB-12` for a task.
 fn task_key(db: &Connection, task: &Task) -> Result<String, ApiError> {
     let prefix: String = db.query_row("SELECT identifier FROM projects WHERE id = ?", [task.project_id], |r| r.get(0))?;
@@ -796,6 +842,7 @@ impl Ctx {
                 label_ids: str_list(&args, "labels")?.map(|l| label_ids(db, &a2, &l)).transpose()?,
                 parent_id: opt_ref(&args, "parent")?.map(|p| task_ref(db, &a2, &p).map(|t| t.id)).transpose()?,
                 estimate: args.get("estimate").filter(|v| !v.is_null()).cloned(),
+                fields: properties_arg(db, &a2, project.id, &args)?,
                 ..Default::default()
             })
         }).await?;
@@ -827,6 +874,7 @@ impl Ctx {
             }
             if let Some(l) = str_list(&args, "labels")? { p.insert("label_ids".into(), json!(label_ids(db, &a2, &l)?)); }
             if let Some(e) = args.get("estimate") { p.insert("estimate".into(), e.clone()); }
+            if let Some(fields) = properties_arg(db, &a2, task.project_id, &args)? { p.insert("fields".into(), Value::Object(fields)); }
             if p.is_empty() { return Err(fail("Nothing to change: pass at least one field")); }
             Ok((task.id, p))
         }).await?;

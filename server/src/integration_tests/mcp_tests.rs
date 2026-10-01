@@ -345,3 +345,53 @@ async fn mcp_delete_task_moves_it_to_the_trash() {
     let (err, _) = tool(t, &ro, "delete_task", json!({"task": parent})).await;
     assert!(err && !deleted(parent));
 }
+
+#[tokio::test]
+async fn mcp_sets_custom_properties_by_name() {
+    let t = &TestApp::new(98);
+    let (_, _, admin, project) = t.workspace("mcpprops").await;
+    let admin = &admin;
+    let field = |body: Value| async move {
+        let res = t.call("POST", &format!("/api/projects/{project}/fields"), Some(admin), Some(body)).await;
+        assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    };
+    field(json!({"name": "Asana", "kind": "url"})).await;
+    field(json!({"name": "Branch", "kind": "text"})).await;
+    field(json!({"name": "Team", "kind": "select", "options": [{"label": "Design", "color": "#ff0000"}, {"label": "Engineering", "color": "#00ff00"}]})).await;
+    field(json!({"name": "Hours", "kind": "number"})).await;
+    field(json!({"name": "Reviewer", "kind": "person"})).await;
+    field(json!({"name": "Blocked", "kind": "checkbox"})).await;
+    let (_, token) = make_token(t, admin, full()).await;
+
+    // list_projects tells the agent which properties exist.
+    let (_, projects) = tool(t, &token, "list_projects", json!({})).await;
+    let props = projects["projects"][0]["properties"].to_string();
+    assert!(props.contains("Asana") && props.contains("Engineering"), "{props}");
+
+    let key: String = t.exec(|db| db.query_row("SELECT identifier FROM projects WHERE id=?", [project], |r| r.get(0)).unwrap());
+    let (err, created) = tool(t, &token, "create_task", json!({"project": key, "title": "Example", "properties": {
+        "asana": "https://app.asana.com/0/0/123", "Branch": "ASANA-123", "Team": "engineering", "Hours": "2.5", "Reviewer": "me", "Blocked": true,
+    }})).await;
+    assert!(!err, "{created}");
+    let task = created["key"].as_str().unwrap().to_string();
+    let (_, full_task) = tool(t, &token, "get_task", json!({"task": task})).await;
+    let p = &full_task["properties"];
+    assert_eq!((p["Asana"].as_str(), p["Branch"].as_str(), p["Team"].as_str(), p["Hours"].as_f64(), p["Blocked"].as_bool()),
+        (Some("https://app.asana.com/0/0/123"), Some("ASANA-123"), Some("Engineering"), Some(2.5), Some(true)), "{full_task}");
+    assert_eq!(p["Reviewer"].as_str(), Some("Admin"));
+
+    // update_task touches only the named properties; null clears one.
+    let (err, out) = tool(t, &token, "update_task", json!({"task": task, "properties": {"Branch": "ASANA-456", "Hours": null}})).await;
+    assert!(!err, "{out}");
+    let (_, after) = tool(t, &token, "get_task", json!({"task": task})).await;
+    assert_eq!((after["properties"]["Branch"].as_str(), after["properties"].get("Hours"), after["properties"]["Team"].as_str()),
+        (Some("ASANA-456"), None, Some("Engineering")), "{after}");
+
+    // Helpful errors.
+    let (err, msg) = tool(t, &token, "update_task", json!({"task": task, "properties": {"Sprint": "1"}})).await;
+    assert!(err && msg.to_string().contains("Available"), "{msg}");
+    let (err, msg) = tool(t, &token, "update_task", json!({"task": task, "properties": {"Team": "Marketing"}})).await;
+    assert!(err && msg.to_string().contains("Options: Design, Engineering"), "{msg}");
+    let (err, msg) = tool(t, &token, "update_task", json!({"task": task, "properties": {"Blocked": "yes"}})).await;
+    assert!(err && msg.to_string().contains("true or false"), "{msg}");
+}
