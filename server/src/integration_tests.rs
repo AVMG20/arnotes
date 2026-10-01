@@ -1189,3 +1189,6 @@ mod due_sweep_tests;
 
 // Workspace agents and API keys on the REST API (agents.rs, mcp/tokens.rs rest_gate).
 mod agents_tests;
+
+// Adversarial security suite: attacks on API keys, agents, MCP, CORS/CSRF, IDOR and search.
+mod adversarial_tests;

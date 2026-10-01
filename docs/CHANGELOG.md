@@ -15,6 +15,10 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-10-01 — Adversarial security test suite
+- [test] `integration_tests/adversarial_tests.rs` (18 tests) attacks the API-key / agent / MCP surface and asserts the safe outcome plus an unchanged DB fingerprint: keys against every admin / account / session / AI / system endpoint (with and without a victim cookie, path tricks: `//`, trailing slash, case, `..`, `%2e%2e`, method-override headers); non-admins and agents changing agents or promoting themselves; read-only keys through REST, MCP and batches; project- and note-scoped tokens leaving their scope (REST, MCP, search); custom-property permissions for keys and agents; project-limited agents changing workspace-wide things; dead / malformed / revoked / expired / foreign keys; agent sign-in / claim attempts; cross-workspace ids as existence oracles (error bodies compared with the ids masked); cross-origin cookie writes and credentialed CORS; hostile property names / values; search leaking property values; hidden agents; keys following their owner's current role; rate limits across keys, cookies and batches; MCP protocol abuse. Unmatched `/api/...` paths fall through to the static SPA shell (no handler, no data) — asserted as such.
+- [security] Found by the suite: an agent limited to specific projects could still create workspace-wide labels through the CSV import's "create missing labels" (dry run and real). `import` now applies `agents::require_workspace_wide` when `create_labels` is set. — `transfer.rs`
+
 ### 2026-10-01 — Claude Code setup uses `--scope user`
 - [ui] The suggested `claude mcp add` command includes `--scope user`, so the Arnotes MCP works in every project on the machine right away (key reveal, Profile how-to, docs/MCP.md).
 

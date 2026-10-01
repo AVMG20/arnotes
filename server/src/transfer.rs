@@ -766,6 +766,8 @@ async fn import(State(state): State<AppState>, headers: HeaderMap, Path(project_
     }
     state.clone().write_tx(move |db| {
         access::require_project(&db, actor.id, group_id, &role, project_id, ProjectRole::Editor)?;
+        // Creating missing labels changes the workspace's label set (labels are workspace-wide).
+        if input.create_labels { crate::agents::require_workspace_wide(&db, group_id, actor.id)?; }
         let fields = project_fields(&db, project_id)?;
         let mut report = ImportReport {
             sample: rows.iter().take(5).cloned().collect(), suggested: suggest_mapping(&columns, &fields), total: rows.len(),
