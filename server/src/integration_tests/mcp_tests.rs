@@ -387,6 +387,12 @@ async fn mcp_sets_custom_properties_by_name() {
     assert_eq!((after["properties"]["Branch"].as_str(), after["properties"].get("Hours"), after["properties"]["Team"].as_str()),
         (Some("ASANA-456"), None, Some("Engineering")), "{after}");
 
+    // A whole number given as text is stored like the app stores it (3, not 3.0).
+    let (err, out) = tool(t, &token, "update_task", json!({"task": task, "properties": {"Hours": "3"}})).await;
+    assert!(!err, "{out}");
+    let stored: String = t.exec(|db| db.query_row("SELECT v.value FROM task_field_values v JOIN fields f ON f.id=v.field_id WHERE f.name='Hours'", [], |r| r.get(0)).unwrap());
+    assert_eq!(stored, "3");
+
     // Helpful errors.
     let (err, msg) = tool(t, &token, "update_task", json!({"task": task, "properties": {"Sprint": "1"}})).await;
     assert!(err && msg.to_string().contains("Available"), "{msg}");

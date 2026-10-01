@@ -201,4 +201,7 @@ async fn search_finds_custom_property_values() {
     assert!(has(&t.search(admin, "q=99887766").await, "task", task));
     patch(json!({asana.to_string(): null})).await;
     assert!(!has(&t.search(admin, "q=99887766").await, "task", task));
+    // Deleting the property (its values go by ON DELETE CASCADE) drops them from the index too.
+    assert_eq!(t.call("DELETE", &format!("/api/fields/{team_id}"), Some(admin), None).await.status, StatusCode::NO_CONTENT);
+    assert!(!has(&t.search(admin, "q=growth").await, "task", task));
 }

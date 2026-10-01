@@ -793,7 +793,11 @@ fn properties_arg(db: &Connection, a: &TokenAuth, project_id: i64, args: &Args) 
             "text" | "url" | "date" => json!(value.as_str().ok_or_else(|| bad("a string"))?.trim()),
             "number" => match value {
                 Value::Number(_) => value.clone(),
-                Value::String(s) => json!(s.trim().parse::<f64>().map_err(|_| bad("a number"))?),
+                // Whole numbers stay integers (3, not 3.0), like the app stores them.
+                Value::String(s) => match s.trim().parse::<i64>() {
+                    Ok(n) => json!(n),
+                    Err(_) => json!(s.trim().parse::<f64>().map_err(|_| bad("a number"))?),
+                },
                 _ => return Err(bad("a number")),
             },
             "checkbox" => json!(value.as_bool().ok_or_else(|| bad("true or false"))?),
