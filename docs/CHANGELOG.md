@@ -15,6 +15,9 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-10-01 — Claude Code setup uses `--scope user`
+- [ui] The suggested `claude mcp add` command includes `--scope user`, so the Arnotes MCP works in every project on the machine right away (key reveal, Profile how-to, docs/MCP.md).
+
 ### 2026-10-01 — Keys may create custom properties (opt-in)
 - [fix] Property names are unique per project, case-insensitively (`tasks::require_unique_field_name`, `409`), checked inside the create / rename write so concurrent creates can't both pass (MCP `create_property` checked only in a separate read before). Options are stored for select / multi-select only. Test: `property_names_are_unique_per_project_everywhere` (incl. a concurrent create).
 - [api/mcp] New key permission "Allow creating custom properties" (`Scopes.manage_properties`, serialized only when on; forced off for read-only keys) on personal keys (Profile) and connections (`agents.manage_properties`, kept when an update leaves it out). With it, `POST /projects/{id}/fields` / `PUT /fields/{id}` work with a key and MCP offers `create_property {project, name, kind, options?}` (`tasks::create_field_as`, option colours from the palette, duplicate names refused). Without it keyed field changes are `403` (before, an admin's personal key could change fields); `DELETE /fields/{id}` is app-only. Field changes still need project admin, except agents with the permission, which need editor (`tasks::require_property_admin`). — `mcp/tokens.rs`, `mcp/tools.rs`, `tasks.rs`, `agents.rs`, `McpTokens.vue`, `WorkspaceAgents.vue`, tests in `agents_tests.rs` / `mcp_tests.rs`

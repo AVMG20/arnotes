@@ -37,12 +37,12 @@ was active when you created them.
 ## 2. Connect Claude Code
 
 ```sh
-claude mcp add --transport http arnotes https://arnotes.example.com/mcp \
+claude mcp add --scope user --transport http arnotes https://arnotes.example.com/mcp \
   --header "Authorization: Bearer arnotes_mcp_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
 ```
 
-- `--scope local` (default): only you, only the current directory. `--scope user`: every project on this
-  machine. `--scope project`: written to `.mcp.json` for the whole repo — never commit a token there; use
+- `--scope user` (what the app suggests): every project on this machine. `--scope local` (Claude Code's
+  default when left out): only you, only the current directory. `--scope project`: written to `.mcp.json` for the whole repo — never commit a token there; use
   `"Authorization": "Bearer ${ARNOTES_MCP_TOKEN}"` and set the env var instead.
 - Verify: `claude mcp list` in a terminal (should show `arnotes … ✓ Connected`), or `/mcp` inside Claude Code.
 - Remove: `claude mcp remove arnotes`, and revoke the token in Arnotes.
