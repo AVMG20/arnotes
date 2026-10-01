@@ -796,7 +796,8 @@ fn properties_arg(db: &Connection, a: &TokenAuth, project_id: i64, args: &Args) 
                 // Whole numbers stay integers (3, not 3.0), like the app stores them.
                 Value::String(s) => match s.trim().parse::<i64>() {
                     Ok(n) => json!(n),
-                    Err(_) => json!(s.trim().parse::<f64>().map_err(|_| bad("a number"))?),
+                    // from_f64 refuses inf / NaN ("1e400", "NaN"), which json! would turn into null = clear.
+                    Err(_) => s.trim().parse::<f64>().ok().and_then(serde_json::Number::from_f64).map(Value::Number).ok_or_else(|| bad("a number"))?,
                 },
                 _ => return Err(bad("a number")),
             },
