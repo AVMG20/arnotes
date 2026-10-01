@@ -37,8 +37,8 @@ const MAX_WORDS: usize = 10;
 const MAX_PREFIX_TERMS: usize = 64;
 /// Score multiplier for matched words sitting side by side: up to `1 + PROXIMITY_BOOST`.
 const PROXIMITY_BOOST: f64 = 2.0;
-/// Proximity walks a document's token sequence, so it is only worked out for the documents that can
-/// still reach this many top places; the rest keep their plain score.
+/// Proximity walks a document's token sequence, so it is only worked out for this many best
+/// documents (fewest typos, then score): its cost stays flat however many notes match.
 const PROXIMITY_TOP: usize = 200;
 
 /// What gets indexed for one document (also kept for highlighting and authorization).
@@ -406,14 +406,13 @@ impl Engine {
                     .filter(|f| seq(f.0).is_some_and(|s| phrases.iter().all(|p| has_phrase(s, p))))
                     .collect();
                 if level >= 2 {
-                    // Final order is typos, then score, and proximity multiplies a score by at most
-                    // 1 + PROXIMITY_BOOST: a document behind the PROXIMITY_TOP-th that can't catch it
-                    // up keeps its plain score (it stays behind either way).
-                    entries.sort_by(|a, b| a.2.cmp(&b.2).then(b.1.total_cmp(&a.1)));
-                    let bar = entries.get(PROXIMITY_TOP).map(|e| (e.2, e.1));
+                    // Only the PROXIMITY_TOP best get the proximity boost; the boost only raises scores,
+                    // so the rest stay behind them, in plain score order.
+                    if entries.len() > PROXIMITY_TOP {
+                        entries.select_nth_unstable_by(PROXIMITY_TOP, |a, b| a.2.cmp(&b.2).then(b.1.total_cmp(&a.1)));
+                    }
                     for (k, &&(slot, score, typos, matched, ref mask)) in entries.iter().enumerate() {
-                        let behind = bar.is_some_and(|(bt, bs)| k >= PROXIMITY_TOP && (typos > bt || score * (1.0 + PROXIMITY_BOOST) < bs));
-                        let close = match seq(slot) { Some(s) if !behind => closeness(s, &term_words, mask), _ => 0.0 };
+                        let close = match seq(slot) { Some(s) if k < PROXIMITY_TOP => closeness(s, &term_words, mask), _ => 0.0 };
                         candidates.push((slot, score * (1.0 + PROXIMITY_BOOST * close), typos, matched));
                     }
                 } else {
@@ -785,16 +784,21 @@ mod tests {
     }
 
     #[test]
-    fn proximity_reaches_documents_past_the_top_cut() {
-        // Hundreds of documents with the words far apart score a little higher than the one with
-        // them side by side; it is still checked (it can catch up) and comes first.
+    fn proximity_only_for_the_top_documents() {
+        // Past the cut a document keeps its plain score, even with the words side by side: it stays
+        // behind the boosted top (common-word queries matching every note stay cheap).
         let mut e = Engine::default();
         let filler = "lorem ".repeat(30);
         for i in 0..(PROXIMITY_TOP as i64 + 50) { e.upsert(doc(Kind::Note, i, "x", &format!("alpha {filler} beta"))); }
         e.upsert(doc(Kind::Note, 9999, "x", &format!("{filler} alpha beta {filler}")));
         let r = e.search(&q("alpha beta"), &all, false);
         assert_eq!(r.total, PROXIMITY_TOP + 51);
-        assert_eq!(ids(&e, &r)[0], 9999);
+        let mut all_hits = q("alpha beta");
+        all_hits.limit = 300;
+        assert_eq!(*ids(&e, &e.search(&all_hits, &all, false)).last().unwrap(), 9999);
+        // Within the cut it is lifted to the top.
+        for i in 100..(PROXIMITY_TOP as i64 + 50) { e.remove(Kind::Note, i); }
+        assert_eq!(ids(&e, &e.search(&q("alpha beta"), &all, false))[0], 9999);
     }
 
     #[test]
