@@ -83,7 +83,32 @@ export function navigate(r: Route) {
   if (r.name === 'project') writePref('arnotes-view', r.view)
   if (location.hash !== fullHash(r)) history.pushState(null, '', fullHash(r))
 }
-watch(peekTaskId, () => { if (location.hash !== fullHash(route.value)) history.replaceState(null, '', fullHash(route.value)) })
+/*
+ * Task panel ↔ history: opening a task pushes an entry, so Back closes the panel (or returns to the parent
+ * after opening a sub-task); closing unwinds the entries the panel pushed, so Back then leaves the page.
+ * `history.state.peek` counts the panel entries stacked on a task-less entry (0 = nothing to unwind).
+ */
+const peekDepth = () => (history.state as { peek?: number } | null)?.peek ?? 0
+let peekStepping = false
+/** Swaps the open task without a history entry (prev/next and j/k stepping through a list). */
+export function stepTask(id: number) { peekStepping = true; peekTaskId.value = id }
+watch(peekTaskId, (id, old) => {
+  const stepping = peekStepping
+  peekStepping = false
+  const hash = fullHash(route.value)
+  if (location.hash === hash) return // navigate() or popstate already wrote it
+  const depth = peekDepth()
+  if (id == null) {
+    if (depth > 0) history.go(-depth)
+    else history.replaceState({ peek: 0 }, '', hash)
+  } else if (stepping && old != null) history.replaceState(history.state, '', hash)
+  else history.pushState({ peek: old == null ? 1 : depth > 0 ? depth + 1 : 0 }, '', hash)
+})
+// A fresh landing on a task link gets a task-less entry underneath, so Back closes the panel first.
+if (peekTaskId.value != null && history.state == null) {
+  history.replaceState({ peek: 0 }, '', routeHash(route.value))
+  history.pushState({ peek: 1 }, '', fullHash(route.value))
+}
 window.addEventListener('popstate', () => { route.value = parseHash(); peekTaskId.value = hashTask() })
 /** Shareable URL for a task: opens its panel over its project, in the reader's own preferred view (no view in the link). */
 export const taskUrl = (task: { id: number; project_id: number }) => `${location.origin}/#/p/${task.project_id}?task=${task.id}`

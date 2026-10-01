@@ -16,7 +16,7 @@ import { blockedTaskIds } from '@/stores/states'
 import { isNarrow } from '@/lib/viewport'
 import type { Member } from '@/lib/types'
 import {
-  canEditTask, deleteTask, editableProjects, member, openTaskInProject, peekTaskId, project, taskById, taskUrl, viewTasks,
+  canEditTask, deleteTask, editableProjects, member, openTaskInProject, peekTaskId, project, stepTask, taskById, taskUrl, viewTasks,
 } from '@/stores/workspace'
 import { duplicateTask, requestMove, requestSaveTemplate } from '@/stores/transfer'
 import { viewersOf } from '@/stores/realtime'
@@ -70,7 +70,7 @@ const hasSiblings = computed(() => siblingIndex.value !== -1)
 function step(delta: number) {
   const list = viewTasks.value
   const next = list[siblingIndex.value + delta]
-  if (next) peekTaskId.value = next.id
+  if (next) stepTask(next.id)
 }
 
 function copyLink() {

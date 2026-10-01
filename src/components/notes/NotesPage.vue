@@ -95,7 +95,7 @@ watch([notesLoaded, () => rows.value[0]?.note.id, noteId, inTrash, isDesktop], (
   const first = rows.value[0]?.note.id
   if (first == null) return
   route.value = { name: 'notes', noteId: first }
-  history.replaceState(null, '', `#/notes/${first}${peekTaskId.value ? `?task=${peekTaskId.value}` : ''}`)
+  history.replaceState(history.state, '', `#/notes/${first}${peekTaskId.value ? `?task=${peekTaskId.value}` : ''}`)
 }, { immediate: true })
 
 let lastIndex = 0

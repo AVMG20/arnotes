@@ -7,7 +7,7 @@ import type { InboxNotification } from '@/lib/types'
 import { groupByTask, type TaskGroup } from '@/lib/inboxGroups'
 import { addDays, todayISO } from '@/lib/meta'
 import { cn } from '@/lib/utils'
-import { filters, peekTaskId } from '@/stores/workspace'
+import { filters, peekTaskId, stepTask } from '@/stores/workspace'
 import {
   archive, inboxFilter, inboxLoading, liveTask, loadInbox, markAllRead, markRead, markUnread, notifications, saveInboxFilter,
   savedInboxFilter, showArchived, unarchive, unreadCount, type InboxFilter,
@@ -69,9 +69,10 @@ function toggleEvents(taskId: number) {
   expanded.value = next
 }
 
-function open(g: TaskGroup<InboxNotification>) {
+function open(g: TaskGroup<InboxNotification>, stepping = false) {
   selected.value = g.taskId
-  peekTaskId.value = g.taskId
+  if (stepping) stepTask(g.taskId)
+  else peekTaskId.value = g.taskId
   if (g.unread) markRead(g.unreadIds)
 }
 function toggleRead(g: TaskGroup<InboxNotification>) { return g.unread ? markRead(g.unreadIds) : markUnread(g.ids) }
@@ -83,7 +84,7 @@ function toggleArchive(g: TaskGroup<InboxNotification>) {
   selected.value = next
   // With the task panel open, it moves on to the next row too.
   const n = next == null ? undefined : groupOf.value.get(next)
-  if (n && peekTaskId.value != null) open(n)
+  if (n && peekTaskId.value != null) open(n, true)
 }
 
 // ---------------------------------------------------------------- keyboard
@@ -99,7 +100,7 @@ function move(delta: number) {
   selected.value = id
   // With the task panel open, the panel follows the selection (that opens, so it reads); otherwise only the highlight moves.
   const g = groupOf.value.get(id)
-  if (g && peekTaskId.value != null) open(g)
+  if (g && peekTaskId.value != null) open(g, true)
   nextTick(() => document.querySelector(`[data-inbox-task="${id}"]`)?.scrollIntoView({ block: 'nearest' }))
 }
 function onKey(e: KeyboardEvent) {
