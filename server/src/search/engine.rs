@@ -338,9 +338,11 @@ impl Engine {
             // Every candidate holds all of the word's trigrams: walk the shortest list, confirm with `contains`.
             let lists: Option<Vec<&Vec<u32>>> = digit_grams(word).into_iter().map(|g| self.digit_grams.get(&g)).collect();
             if let Some(shortest) = lists.and_then(|l| l.into_iter().min_by_key(|l| l.len())) {
+                // Skip only the prefix terms actually taken: those past `MAX_PREFIX_TERMS` are still substrings.
+                let taken: HashSet<&str> = out.iter().map(|e| e.term).collect();
                 let mut found: Vec<(usize, &'a String)> = shortest.iter()
                     .filter_map(|id| self.digit_terms.get(id))
-                    .filter(|t| t.as_str() != word && !(prefix && t.starts_with(word)) && (wlen == 3 || t.contains(word)))
+                    .filter(|t| t.as_str() != word && !(prefix && t.starts_with(word) && taken.contains(t.as_str())) && (wlen == 3 || t.contains(word)))
                     .filter_map(|t| self.vocab.get_key_value(t).map(|(t, p)| (p.len(), t)))
                     .collect();
                 found.sort_unstable_by_key(|&(docs, t)| (docs, t.len(), t.as_str()));
@@ -349,7 +351,7 @@ impl Engine {
                     if docs > budget { break; }
                     budget -= docs;
                     // Below a prefix match of the same length: the start of a word is the likelier intent.
-                    out.push(Expansion { term: t, typos: 0, weight: 0.45 + 0.35 * wlen as f64 / t.len() as f64 });
+                    out.push(Expansion { term: t, typos: 0, weight: 0.45 + 0.35 * wlen as f64 / t.chars().count() as f64 });
                 }
             }
         }
@@ -728,6 +730,29 @@ mod tests {
         assert!(!e.digit_terms.values().any(|t| t.contains("9999")));
         assert!(e.digit_grams.values().flatten().all(|id| e.digit_terms.contains_key(id)));
         assert_eq!(e.digit_grams.values().map(Vec::len).sum::<usize>(), 2 + 3 + 1 + 7, "1500, ord99123, 678, 678123456");
+    }
+
+    #[test]
+    fn digit_substrings_cover_prefix_terms_past_the_cap() {
+        // More numbers start with `123` than prefix expansion takes: the rest are still substrings,
+        // not dropped while a number merely holding `123` in the middle is found.
+        let mut e = Engine::default();
+        for i in 0..100 { e.upsert(doc(Kind::Task, i, "Order", &format!("{}", 1_230_000 + i))); }
+        e.upsert(doc(Kind::Task, 500, "Other", "9912399"));
+        let mut all_hits = q("123");
+        all_hits.limit = 200;
+        let r = ids(&e, &e.search(&all_hits, &all, false));
+        assert_eq!(r.len(), 101);
+        assert!(r.contains(&99) && r.contains(&500));
+    }
+
+    #[test]
+    fn digit_substring_weight_counts_chars() {
+        // Term length in chars, like the prefix weight: `яяя1234` (7 chars, 10 bytes) is the closer fit.
+        let mut e = Engine::default();
+        e.upsert(doc(Kind::Task, 1, "Code", "abcde1234"));
+        e.upsert(doc(Kind::Task, 2, "Code", "яяя1234"));
+        assert_eq!(ids(&e, &e.search(&q("1234"), &all, false)), [2, 1]);
     }
 
     #[test]
