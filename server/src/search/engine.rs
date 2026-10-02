@@ -319,11 +319,12 @@ impl Engine {
     }
 
     /// Candidate terms for one query word: exact, prefix (last word only), digit substring (unquoted
-    /// words only) and fuzzy.
+    /// words only) and fuzzy (not for numbers).
     fn expand<'a>(&'a self, word: &str, prefix: bool, substring: bool, fuzzy: bool) -> Vec<Expansion<'a>> {
         let mut out: Vec<Expansion<'a>> = Vec::new();
         if let Some((t, _)) = self.vocab.get_key_value(word) { out.push(Expansion { term: t, typos: 0, weight: 1.0 }); }
         let wlen = word.chars().count();
+        let digits = word.bytes().all(|b| b.is_ascii_digit());
         if prefix {
             let mut prefixed: Vec<&'a String> = self.vocab.range::<str, _>((std::ops::Bound::Excluded(word), std::ops::Bound::Unbounded))
                 .map(|(t, _)| t).take_while(|t| t.starts_with(word)).take(4096).collect();
@@ -333,7 +334,7 @@ impl Engine {
                 out.push(Expansion { term: t, typos: 0, weight: 0.55 + 0.35 * ratio });
             }
         }
-        if substring && wlen >= SUBSTRING_MIN_DIGITS && word.bytes().all(|b| b.is_ascii_digit()) {
+        if substring && wlen >= SUBSTRING_MIN_DIGITS && digits {
             // Every candidate holds all of the word's trigrams: walk the shortest list, confirm with `contains`.
             let lists: Option<Vec<&Vec<u32>>> = digit_grams(word).into_iter().map(|g| self.digit_grams.get(&g)).collect();
             if let Some(shortest) = lists.and_then(|l| l.into_iter().min_by_key(|l| l.len())) {
@@ -352,7 +353,8 @@ impl Engine {
                 }
             }
         }
-        let max = if fuzzy { max_typos(wlen) } else { 0 };
+        // Numbers get no typos: `1500` is not `1501` or `2500`.
+        let max = if fuzzy && !digits { max_typos(wlen) } else { 0 };
         if max == 0 { return out; }
         let seen: HashSet<&str> = out.iter().map(|e| e.term).collect();
         let w: Vec<char> = word.chars().collect();
@@ -726,6 +728,18 @@ mod tests {
         assert!(!e.digit_terms.values().any(|t| t.contains("9999")));
         assert!(e.digit_grams.values().flatten().all(|id| e.digit_terms.contains_key(id)));
         assert_eq!(e.digit_grams.values().map(Vec::len).sum::<usize>(), 2 + 3 + 1 + 7, "1500, ord99123, 678, 678123456");
+    }
+
+    #[test]
+    fn numbers_get_no_typos() {
+        let mut e = Engine::default();
+        e.upsert(doc(Kind::Task, 1, "Quote", "€1500 for 12345678"));
+        e.upsert(doc(Kind::Task, 2, "Plumbing 2026", ""));
+        assert_eq!(e.search(&q("1501"), &all, false).total, 0);
+        assert_eq!(e.search(&q("12345679"), &all, false).total, 0);
+        assert_eq!(e.search(&q("2025"), &all, false).total, 0);
+        // Words with letters keep theirs.
+        assert_eq!(ids(&e, &e.search(&q("plumbng"), &all, false)), [2]);
     }
 
     #[test]

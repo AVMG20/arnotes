@@ -151,7 +151,9 @@ fn search_benchmark() {
     println!("sum of means: {:.0} µs", total_mean);
 
     // Precision: search 100 property values by part of their digits — how many hits, where the task lands.
-    println!("\n{:<22} {:>9} {:>8} {:>8} {:>9}", "search by", "avg hits", "rank 1", "top 20", "mean µs");
+    // Precision: of the top 20, the share that really holds the typed digits.
+    println!("\n{:<22} {:>9} {:>8} {:>8} {:>10} {:>9}", "search by", "avg hits", "rank 1", "top 20", "precision", "mean µs");
+    let text_of = |d: &DocInput| format!("{} {} {} {}", d.key, d.title, d.tags.join(" "), d.body).to_lowercase();
     type Part = fn(&str) -> String;
     let cases: [(&str, &Vec<String>, Part); 8] = [
         ("branch, last 3", &data.branches, |b: &str| b[b.len() - 3..].to_string()),
@@ -164,18 +166,22 @@ fn search_benchmark() {
         ("order, last 4", &data.orders, |o: &str| o[5..].to_string()),
     ];
     for (label, values, part) in &cases {
-        let (mut hits, mut first, mut top, mut us) = (0, 0, 0, 0.0);
+        let (mut hits, mut first, mut top, mut us, mut rel, mut shown) = (0, 0, 0, 0.0, 0, 0);
         for v in values.iter().step_by(values.len() / 100).take(100) {
-            let q = Query { text: part(v), fuzzy: true, types: Kind::ALL.into_iter().collect(), limit: 20, offset: 0 };
+            let typed = part(v);
+            let q = Query { text: typed.clone(), fuzzy: true, types: Kind::ALL.into_iter().collect(), limit: 20, offset: 0 };
             let t = Instant::now();
             let r = e.search(&q, &all, false);
             us += t.elapsed().as_secs_f64() * 1e6;
             hits += r.total;
+            shown += r.hits.len();
+            rel += r.hits.iter().filter(|h| e.doc(h.doc).is_some_and(|d| text_of(d).contains(typed.as_str()))).count();
             let pos = r.hits.iter().position(|h| e.doc(h.doc).is_some_and(|d| d.body.contains(v.as_str())));
             if pos == Some(0) { first += 1; }
             if pos.is_some() { top += 1; }
         }
-        println!("{:<22} {:>9} {:>7}% {:>7}% {:>9.0}", label, hits / 100, first, top, us / 100.0);
+        println!("{:<22} {:>9} {:>7}% {:>7}% {:>9.0}% {:>9.0}", label, hits / 100, first, top, 100.0 * rel as f64 / shown.max(1) as f64, us / 100.0);
     }
 }
+
 

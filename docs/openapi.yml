@@ -2198,7 +2198,7 @@ paths:
         - **Matching**: lowercase + diacritics folding (`é`→`e`, `ß`→`ss`), split on non letters/digits. Every word
           must match (when no document matches all words, the documents matching the most words are returned). The
           last word also matches as a prefix; with `fuzzy=auto` (default) words of ≥ 4 chars allow 1 typo, ≥ 8 chars
-          2 typos (the last word also against term prefixes: `plumbn` → `plumbing`); a typo in the first letter
+          2 typos, numbers (words of only digits) none (the last word also against term prefixes: `plumbn` → `plumbing`); a typo in the first letter
           counts as two (`gmail` does not match `mail`). A word of ≥ 3 digits also matches terms holding those digits
           anywhere (`5678` / `4567` → `ASANA-12345678`, `123456` → `ORD123456`; any unquoted word, ranked below exact
           and prefix matches); rarest numbers first, adding at most 200 documents per word, so a number on many
