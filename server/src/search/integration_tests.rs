@@ -191,7 +191,8 @@ async fn search_finds_custom_property_values() {
     assert!(has(&res, "task", task), "{:?}", res.body);
     assert!(res.body["hits"][0]["snippet_segments"].to_string().contains("1214087720644885"));
     assert!(has(&t.search(admin, "q=marketing").await, "task", task));
-    // The tail of a long number finds it too (and highlights the whole number).
+    // Digits from the end or the middle of the value find it too (the whole number is highlighted).
+    assert!(has(&t.search(admin, "q=0877").await, "task", task));
     let res = t.search(admin, "q=4885").await;
     assert!(has(&res, "task", task), "{:?}", res.body);
     assert!(res.body["hits"][0]["snippet_segments"].to_string().contains(r#"{"match":true,"text":"1214087720644885"}"#), "{:?}", res.body);

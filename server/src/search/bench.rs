@@ -68,13 +68,14 @@ fn sentence(rng: &mut Rng, w: &Words, min: u64, spread: u64) -> String {
     out.join(" ")
 }
 
-pub struct Data { pub engine: Engine, pub branches: Vec<String>, pub build_ms: u128, pub docs: usize }
+pub struct Data { pub engine: Engine, pub branches: Vec<String>, pub orders: Vec<String>, pub build_ms: u128, pub docs: usize }
 
 pub fn build() -> Data {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let w = Words::new(&mut rng);
     let mut docs = Vec::new();
     let mut branches = Vec::new();
+    let mut orders = Vec::new();
     let ts = |rng: &mut Rng| format!("2026-{:02}-{:02} 10:00:00", 1 + rng.below(9), 1 + rng.below(28));
     for id in 1..=40_000i64 {
         let project = 1 + id % 40;
@@ -82,6 +83,7 @@ pub fn build() -> Data {
         // Custom properties, joined after the description like `task_row` does.
         let mut props = Vec::new();
         if rng.chance(50) { let b = format!("ASANA-{}", rng.digits(8)); branches.push(b.clone()); props.push(b); }
+        if rng.chance(20) { let o = format!("ORD{}", rng.digits(6)); orders.push(o.clone()); props.push(o); }
         if rng.chance(30) { props.push(format!("{}", [1, 2, 3, 5, 8, 13][rng.below(6) as usize])); }
         if rng.chance(20) { props.push(format!("{}", 100 * (1 + rng.below(50)))); }
         if rng.chance(15) { props.push(format!("https://github.com/acme/app/pull/{}", rng.digits(4))); }
@@ -111,7 +113,7 @@ pub fn build() -> Data {
     let started = Instant::now();
     let mut engine = Engine::default();
     for d in docs { engine.upsert(d); }
-    Data { engine, branches, build_ms: started.elapsed().as_millis(), docs: n }
+    Data { engine, branches, orders, build_ms: started.elapsed().as_millis(), docs: n }
 }
 
 #[test]
@@ -148,20 +150,32 @@ fn search_benchmark() {
     }
     println!("sum of means: {:.0} µs", total_mean);
 
-    // Precision: search 100 branches by their last n digits — how many hits, where the task lands.
-    println!("\n{:<8} {:>10} {:>10} {:>10} {:>10}", "tail", "avg hits", "rank 1", "top 20", "mean µs");
-    for n in 3..=6 {
+    // Precision: search 100 property values by part of their digits — how many hits, where the task lands.
+    println!("\n{:<22} {:>9} {:>8} {:>8} {:>9}", "search by", "avg hits", "rank 1", "top 20", "mean µs");
+    type Part = fn(&str) -> String;
+    let cases: [(&str, &Vec<String>, Part); 8] = [
+        ("branch, last 3", &data.branches, |b: &str| b[b.len() - 3..].to_string()),
+        ("branch, last 4", &data.branches, |b: &str| b[b.len() - 4..].to_string()),
+        ("branch, last 5", &data.branches, |b: &str| b[b.len() - 5..].to_string()),
+        ("branch, middle 4", &data.branches, |b: &str| b[8..12].to_string()),
+        ("branch, middle 5", &data.branches, |b: &str| b[8..13].to_string()),
+        ("branch, all 8", &data.branches, |b: &str| b[6..].to_string()),
+        ("order, digits 6", &data.orders, |o: &str| o[3..].to_string()),
+        ("order, last 4", &data.orders, |o: &str| o[5..].to_string()),
+    ];
+    for (label, values, part) in &cases {
         let (mut hits, mut first, mut top, mut us) = (0, 0, 0, 0.0);
-        for b in data.branches.iter().step_by(data.branches.len() / 100).take(100) {
-            let q = Query { text: b[b.len() - n..].to_string(), fuzzy: true, types: Kind::ALL.into_iter().collect(), limit: 20, offset: 0 };
+        for v in values.iter().step_by(values.len() / 100).take(100) {
+            let q = Query { text: part(v), fuzzy: true, types: Kind::ALL.into_iter().collect(), limit: 20, offset: 0 };
             let t = Instant::now();
             let r = e.search(&q, &all, false);
             us += t.elapsed().as_secs_f64() * 1e6;
             hits += r.total;
-            let pos = r.hits.iter().position(|h| e.doc(h.doc).is_some_and(|d| d.body.contains(b.as_str())));
+            let pos = r.hits.iter().position(|h| e.doc(h.doc).is_some_and(|d| d.body.contains(v.as_str())));
             if pos == Some(0) { first += 1; }
             if pos.is_some() { top += 1; }
         }
-        println!("{:<8} {:>10} {:>9}% {:>9}% {:>10.0}", format!("{n} digits"), hits / 100, first, top, us / 100.0);
+        println!("{:<22} {:>9} {:>7}% {:>7}% {:>9.0}", label, hits / 100, first, top, us / 100.0);
     }
 }
+
