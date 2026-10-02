@@ -23,7 +23,7 @@ const steps = computed(() => ({
   claude: { title: 'Run in a terminal', hint: '--scope user makes it available in every project on this machine. Then check it with claude mcp list, or /mcp inside Claude Code.' },
   codex: { title: 'Add to ~/.codex/config.toml', hint: 'Codex reads the key from the ARNOTES_TOKEN environment variable (below), then restart Codex.' },
   other: { title: 'Add a remote MCP server (Streamable HTTP)', hint: 'Any MCP client that supports custom headers works; Claude Desktop can use mcp-remote (docs/MCP.md).' },
-  rest: { title: 'Call the API', hint: 'Send the header with every request to the endpoints in docs/API.md → API keys (projects, tasks, comments, labels, inbox, notes if allowed).' },
+  rest: { title: 'Call the API', hint: 'Send the header with every request to the endpoints in docs/openapi.yml → API keys (projects, tasks, comments, labels, inbox, notes if allowed).' },
 }[client.value]))
 const snippet = computed(() => ({
   claude: `claude mcp add --scope user --transport http arnotes ${endpoint} --header "Authorization: Bearer ${props.token}"`,

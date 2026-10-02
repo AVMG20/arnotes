@@ -30,7 +30,7 @@ created_at, updated_at, deleted_at NULL)`; FTS5 index over title + plain text (+
 Edit rights: author always; workspace notes: any Admin/Member; project notes: project editor+. Workspace Admins can delete any non-private note.
 `pinned` is per note (simple). Tags are recomputed server-side from title + content on every write.
 
-Endpoints (all JSON, same auth/CSRF as the rest; see `docs/API.md` once written):
+Endpoints (all JSON, same auth/CSRF as the rest; see `docs/openapi.yml`):
 - `GET /api/notes` → `NoteSummary[]` visible to me, not deleted, newest `updated_at` first
   `NoteSummary = {id, title, excerpt (≤200 chars plain text), tags: string[], pinned, visibility, project_id, author_id, created_at, updated_at}`
 - `GET /api/notes/tags` → `{tag, count}[]` over visible notes
@@ -43,7 +43,7 @@ Endpoints (all JSON, same auth/CSRF as the rest; see `docs/API.md` once written)
 - Realtime event `note` `{note: NoteSummary}` / `{id, deleted: true}` to everyone who can see it; live draft events like task descriptions are optional.
 
 AI (`server/src/ai.rs`), OpenAI-compatible chat completions. **Since 2026-09-30 configured per workspace**: an Admin's
-OpenRouter key + model + "Improve" prompt (Workspace settings → AI, `server/src/ai_settings.rs`, API in `docs/API.md` →
+OpenRouter key + model + "Improve" prompt (Workspace settings → AI, `server/src/ai_settings.rs`, API in `docs/openapi.yml` →
 "Workspace AI settings"); no key = AI off for that workspace (the server-wide `ARNOTES_AI_*` fallback was removed
 on 2026-09-30). The UI only uses `improve` (system prompt = the workspace's improve prompt,
 user message = the selected text as Markdown); the other actions below remain server-side for API clients / tests:
@@ -55,7 +55,7 @@ user message = the selected text as Markdown); the other actions below remain se
 - `POST /api/ai/json {action: 'suggest-tags'|'extract-tasks'|'title', context}` → `{tags: string[]}` / `{tasks: {title, description}[]}` / `{title}`.
 Context/text capped server-side (e.g. 24k chars). Never log prompts or keys.
 
-Backend clarifications (implemented in `notes.rs`/`ai.rs`, details in `docs/API.md`):
+Backend clarifications (implemented in `notes.rs`/`ai.rs`, details in `docs/openapi.yml`):
 - Delete / restore / permanent delete **and visibility changes**: the author, or a workspace Admin for non-private notes.
   Clients can't create notes at all; `project` needs project editor+.
 - `project_id` is only kept for `project` notes; a non-null `project_id` without `visibility` implies `project`.

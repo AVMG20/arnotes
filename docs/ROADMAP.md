@@ -52,7 +52,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 - [x] Browser push / desktop notifications (opt-in) — Profile → Notifications; live inbox events while the tab is hidden, no service worker (so no push when the browser is closed)
 - [ ] Presence everywhere: online dots in sidebar members, cursors/avatars on board cards being viewed
 - [ ] Activity log per project (who changed what), filterable
-- [~] Webhooks + public REST API tokens (personal access tokens) for integrations/agents — personal API keys + MCP server done (`server/src/mcp/`, docs/MCP.md); keys also work on the REST API (`rest_gate`, docs/API.md); workspace agents (Claude / Codex / scripts with their own identity and key, Workspace settings → API & MCP, `server/src/agents.rs`) (U); MCP inbox (`list_inbox`, `mark_read`), activity, task links, cycles and note comments (U); webhooks todo (U: "not needed yet" — next step for agents that react on their own to an assignment / mention)
+- [~] Webhooks + public REST API tokens (personal access tokens) for integrations/agents — personal API keys + MCP server done (`server/src/mcp/`, docs/MCP.md); keys also work on the REST API (`rest_gate`, docs/openapi.yml); workspace agents (Claude / Codex / scripts with their own identity and key, Workspace settings → API & MCP, `server/src/agents.rs`) (U); MCP inbox (`list_inbox`, `mark_read`), activity, task links, cycles and note comments (U); webhooks todo (U: "not needed yet" — next step for agents that react on their own to an assignment / mention)
 - [ ] GitHub integration (link PRs/commits by task key `WR-12`)
 
 ## 4. Accounts, workspaces & admin (L)
@@ -113,5 +113,5 @@ Contract: `docs/NOTES_SPEC.md`.
 - [ ] Editor AI: undo history for edits made inside the rewritten range *before* an Improve can't be undone past it (unhistoried streaming steps collapse their mapping) (L)
 - [x] Notes: live "X is editing" presence (`note_editing` socket message, note audience only); live content drafts intentionally not broadcast (autosave + `note` events reload)
 - [ ] Editor: block drag handle inside task descriptions (simple preset, document variant) (L)
-- [ ] Docs: add `draft-description` + `note_editing` to `docs/API.md` (documented in CHANGELOG / NOTES_SPEC for now)
+- [ ] Docs: add `draft-description` + `note_editing` to `docs/openapi.yml` (documented in CHANGELOG / NOTES_SPEC for now)
 - [x] Notes: inline comments (U) — select text → Comment (bubble / Mod+Alt+M), `commentAnchor` mark + `note_comments` table, comments rail (xl) / sheet with resolve · reopen · edit · delete, realtime `note_comment`; viewers comment with a quote only — follow-ups: replies/threads, @mentions + inbox notifications for comments, cards aligned with their anchor's height; MCP tools for comments done (`add_note_comment`, `resolve_note_comment`, comments in `get_note`)

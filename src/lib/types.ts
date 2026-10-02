@@ -1,4 +1,4 @@
-// Mirrors docs/API.md — keep both in sync.
+// Mirrors docs/openapi.yml — keep both in sync.
 export type Status = 'backlog' | 'todo' | 'in_progress' | 'in_review' | 'done' | 'cancelled'
 export type Priority = 'urgent' | 'high' | 'medium' | 'low' | 'none'
 export type FieldKind = 'text' | 'number' | 'select' | 'multi_select' | 'date' | 'checkbox' | 'url' | 'person'

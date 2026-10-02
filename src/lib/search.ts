@@ -1,4 +1,4 @@
-// Global search (`GET /api/search`, docs/API.md → "Search"): types + pure helpers used by the
+// Global search (`GET /api/search`, docs/openapi.yml → "Search"): types + pure helpers used by the
 // command palette (CommandPalette.vue) and the Notes page. Highlights arrive as segments and are
 // rendered as <mark> by Vue — never as HTML.
 import { api } from '@/lib/api'

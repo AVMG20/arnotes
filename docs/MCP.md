@@ -12,7 +12,7 @@ read your boards and notes and create, move and edit tasks **as you**. Code: `se
 
 ## 1. Create a token
 
-Two kinds of keys, both `arnotes_mcp_…`, both usable on `/mcp` and on the REST API (docs/API.md):
+Two kinds of keys, both `arnotes_mcp_…`, both usable on `/mcp` and on the REST API (docs/openapi.yml):
 
 - **MCP connections** (Workspace settings → **API & MCP** → *Connect assistant*, Admins; pick Claude Code, Codex
   or another client and the dialog shows that client's setup): a named identity such as *Claude* or *Codex* with its

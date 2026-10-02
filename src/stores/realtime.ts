@@ -6,7 +6,7 @@ import {
 } from '@/stores/workspace'
 
 /*
- * Realtime collaboration over /api/ws (protocol: docs/API.md → Realtime).
+ * Realtime collaboration over /api/ws (protocol: docs/openapi.yml → Realtime).
  * Persisted mutation events patch the store (task_changed carries the full task) or coalesce a
  * snapshot refetch; ephemeral signals (presence, typing, live drafts) live only here.
  *

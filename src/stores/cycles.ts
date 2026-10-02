@@ -5,7 +5,7 @@ import type { Cycle, EstimateScale } from '@/lib/types'
 import { activeProjectId, data, filters, refresh } from './workspace'
 
 /*
- * Cycles (sprints) + estimate scales per project (server: cycles.rs, docs/API.md → Cycles).
+ * Cycles (sprints) + estimate scales per project (server: cycles.rs, docs/openapi.yml → "Cycles & estimates").
  * `cycle_changed` / `project_changed` events refetch the snapshot (stores/realtime.ts default case).
  */
 

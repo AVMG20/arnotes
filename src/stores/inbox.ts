@@ -8,7 +8,7 @@ import type { Task } from '@/lib/types'
 import { onServerEvent } from '@/stores/realtime'
 
 /*
- * Personal inbox (notifications) — backend: inbox.rs, contract: docs/API.md → Inbox.
+ * Personal inbox (notifications) — backend: inbox.rs, contract: docs/openapi.yml → Inbox.
  * `unreadCount` is kept fresh for the sidebar badge (on workspace load, reconnect and every
  * targeted `notification` websocket event). The list itself loads lazily (InboxPage).
  */

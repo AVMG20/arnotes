@@ -8,7 +8,7 @@ import { clearSelection } from '@/components/views/selection'
 import { canEditProject, canEditTask, peekTaskId, project, refresh, taskById, updateTask } from '@/stores/workspace'
 
 /*
- * Move / duplicate tasks, task templates, CSV/JSON export + CSV import (docs/API.md → "Move, duplicate,
+ * Move / duplicate tasks, task templates, CSV/JSON export + CSV import (docs/openapi.yml → "Move, duplicate,
  * templates, import / export"). Kept out of stores/workspace.ts on purpose; it only builds on its exports.
  */
 const fail = (e: unknown) => toast.error(e instanceof Error ? e.message : String(e))

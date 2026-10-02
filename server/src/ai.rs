@@ -1,5 +1,5 @@
 //! AI writing assistant: a thin proxy to an OpenAI-compatible chat-completions API
-//! (`docs/NOTES_SPEC.md` §2, API in `docs/API.md` → "AI").
+//! (`docs/NOTES_SPEC.md` §2, API in `docs/openapi.yml` → "AI").
 //!
 //! * Config is resolved **per request and per workspace**: the workspace's OpenRouter key (+ model,
 //!   default `openai/gpt-4o-mini`), stored by Admins through `ai_settings.rs` (`/workspace/ai`).

@@ -1,4 +1,4 @@
-//! Inline note comments (API in `docs/API.md` → "Note comments").
+//! Inline note comments (API in `docs/openapi.yml` → "Note comments").
 //!
 //! * A comment belongs to a note and usually to an **anchor**: the id of a `commentAnchor` mark
 //!   (`<span data-comment-id>`) that wraps the commented text inside the note's TipTap JSON. The
