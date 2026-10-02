@@ -700,6 +700,37 @@ mod tests {
     }
 
     #[test]
+    fn task_number_beats_digit_substrings() {
+        // From 3 digits on a number also matches by prefix and inside other numbers: none of those
+        // (nor title, note or comment mentions) may outrank the tasks numbered exactly that.
+        let mut e = Engine::default();
+        e.upsert(doc(Kind::Task, 678, "Unrelated", ""));
+        e.upsert(DocInput { key: "HOME-678".into(), project_id: Some(2), ..doc(Kind::Task, 900, "Garden", "") });
+        e.upsert(doc(Kind::Task, 1, "Order 678 tiles 678", "678 678 678"));
+        e.upsert(doc(Kind::Task, 2, "Login bug", "Branch: ASANA-12345678"));
+        e.upsert(doc(Kind::Task, 6781, "Prefix", ""));
+        e.upsert(doc(Kind::Task, 3, "Build", "678123456 ORD99678"));
+        e.upsert(doc(Kind::Note, 4, "678", "678 678"));
+        e.upsert(doc(Kind::Comment, 5, "", "see 678 678 678"));
+        let mut exact = q("678");
+        exact.fuzzy = false;
+        for query in [q("678"), q(r#""678""#), exact] {
+            let r = ids(&e, &e.search(&query, &all, false));
+            assert_eq!(r[..2].iter().copied().collect::<HashSet<_>>(), HashSet::from([678, 900]), "{}: {r:?}", query.text);
+            assert!(r.contains(&1), "{}: {r:?}", query.text);
+        }
+        assert_eq!(ids(&e, &e.search(&q("WR-678"), &all, false))[0], 678);
+        assert_eq!(ids(&e, &e.search(&q("home-678"), &all, false)), [900]);
+        // Part of a task number is no task number: `781` finds WR-6781 by substring, not pinned.
+        assert_eq!(ids(&e, &e.search(&q("781"), &all, false)), [6781, 3]);
+        // Long numbers, and with a further word.
+        e.upsert(doc(Kind::Task, 12345, "Login form", ""));
+        e.upsert(doc(Kind::Task, 7, "Login 12345 login", "ref 12345, 912345 and 123456"));
+        assert_eq!(ids(&e, &e.search(&q("12345"), &all, false))[0], 12345);
+        assert_eq!(ids(&e, &e.search(&q("12345 login"), &all, false))[0], 12345);
+    }
+
+    #[test]
     fn digits_match_inside_numbers() {
         let mut e = Engine::default();
         e.upsert(doc(Kind::Task, 1, "Login bug", "Branch: ASANA-12345678"));
