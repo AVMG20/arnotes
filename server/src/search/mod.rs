@@ -15,6 +15,8 @@
 //!   Comments inherit the visibility of their (live) parent task. Trashed tasks and notes are not
 //!   indexed. Private task descriptions are never read. Custom property values (text, url,
 //!   number, select labels) are indexed with the task's body.
+#[cfg(test)]
+mod bench;
 mod engine;
 mod text;
 

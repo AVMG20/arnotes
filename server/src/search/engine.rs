@@ -1,9 +1,9 @@
-//! In-memory inverted index (MiniSearch-style) with BM25 per field, prefix + fuzzy expansion and
+//! In-memory inverted index (MiniSearch-style) with BM25 per field, prefix + number-suffix + fuzzy expansion and
 //! highlight segments. Pure data structure: no SQL, no auth — the caller passes a `visible`
 //! predicate (see `search/mod.rs`).
 use serde::Serialize;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::text::{self, bounded_levenshtein, max_typos};
 
@@ -35,6 +35,12 @@ const K1: f64 = 1.2;
 const B: f64 = 0.7;
 const MAX_WORDS: usize = 10;
 const MAX_PREFIX_TERMS: usize = 64;
+/// A query word of at least `SUFFIX_MIN_DIGITS` digits also matches the end of numbers of at least
+/// `SUFFIX_MIN_TERM` digits (`678` → `ASANA-12345678`): ticket, order and phone numbers are often
+/// remembered by their tail. Shorter numbers (amounts, years, quantities) are left out, or `500`
+/// would match every 1500 / 2500 / 12500.
+const SUFFIX_MIN_DIGITS: usize = 3;
+const SUFFIX_MIN_TERM: usize = 6;
 /// Score multiplier for matched words sitting side by side: up to `1 + PROXIMITY_BOOST`.
 const PROXIMITY_BOOST: f64 = 2.0;
 /// Proximity walks a document's token sequence, so it is only worked out for this many best
@@ -93,6 +99,9 @@ pub struct Engine {
     keys: HashMap<String, u32>,
     /// Id of every term in `vocab` (dropped together with its last posting).
     term_ids: HashMap<String, u32>,
+    /// Every all-digit term of at least `SUFFIX_MIN_TERM` digits, reversed: a suffix lookup becomes a
+    /// prefix range scan (follows `vocab` like `term_ids`).
+    digits_rev: BTreeSet<String>,
     next_term: u32,
 }
 
@@ -239,6 +248,9 @@ impl Engine {
     }
 
     #[cfg(test)]
+    pub fn vocab_len(&self) -> usize { self.vocab.len() }
+
+    #[cfg(test)]
     pub fn has_title(&self, title: &str) -> bool { self.docs.iter().flatten().any(|d| d.input.title == title) }
 
     pub fn upsert(&mut self, input: DocInput) {
@@ -256,6 +268,7 @@ impl Engine {
                         let id = self.next_term;
                         self.next_term += 1;
                         self.term_ids.insert(tok.norm.clone(), id);
+                        if let Some(rev) = digits_reversed(&tok.norm) { self.digits_rev.insert(rev); }
                         id
                     }
                 };
@@ -280,7 +293,11 @@ impl Engine {
         for term in &doc.terms {
             if let Some(p) = self.vocab.get_mut(term) {
                 p.remove(&slot);
-                if p.is_empty() { self.vocab.remove(term); self.term_ids.remove(term); }
+                if p.is_empty() {
+                    self.vocab.remove(term);
+                    self.term_ids.remove(term);
+                    if let Some(rev) = digits_reversed(term) { self.digits_rev.remove(&rev); }
+                }
             }
         }
         for (f, len) in doc.lens.iter().enumerate() { self.total_len[f] -= u64::from(*len); }
@@ -289,8 +306,9 @@ impl Engine {
         self.live -= 1;
     }
 
-    /// Candidate terms for one query word: exact, prefix (last word only) and fuzzy.
-    fn expand<'a>(&'a self, word: &str, prefix: bool, fuzzy: bool) -> Vec<Expansion<'a>> {
+    /// Candidate terms for one query word: exact, prefix (last word only), number suffix (unquoted
+    /// words only) and fuzzy.
+    fn expand<'a>(&'a self, word: &str, prefix: bool, suffix: bool, fuzzy: bool) -> Vec<Expansion<'a>> {
         let mut out: Vec<Expansion<'a>> = Vec::new();
         if let Some((t, _)) = self.vocab.get_key_value(word) { out.push(Expansion { term: t, typos: 0, weight: 1.0 }); }
         let wlen = word.chars().count();
@@ -303,13 +321,25 @@ impl Engine {
                 out.push(Expansion { term: t, typos: 0, weight: 0.55 + 0.35 * ratio });
             }
         }
+        if suffix && wlen >= SUFFIX_MIN_DIGITS && word.bytes().all(|b| b.is_ascii_digit()) {
+            let rev: String = word.chars().rev().collect();
+            let mut ends: Vec<&String> = self.digits_rev.range::<str, _>((std::ops::Bound::Excluded(rev.as_str()), std::ops::Bound::Unbounded))
+                .take_while(|t| t.starts_with(rev.as_str())).take(4096).collect();
+            ends.sort_by_key(|t| t.len());
+            for t in ends.into_iter().take(MAX_PREFIX_TERMS) {
+                let term: String = t.chars().rev().collect();
+                let Some((t, _)) = self.vocab.get_key_value(&term) else { continue };
+                if out.iter().any(|e| e.term == t) { continue; }
+                // Below a prefix match of the same length: the start of a number is the likelier intent.
+                out.push(Expansion { term: t, typos: 0, weight: 0.45 + 0.35 * wlen as f64 / term.len() as f64 });
+            }
+        }
         let max = if fuzzy { max_typos(wlen) } else { 0 };
         if max == 0 { return out; }
         let seen: HashSet<&str> = out.iter().map(|e| e.term).collect();
         let w: Vec<char> = word.chars().collect();
         let mut fuzzy_hits = Vec::new();
         for term in self.vocab.keys() {
-            if seen.contains(term.as_str()) { continue; }
             let tlen = term.len(); // bytes ≥ chars: cheap lower-bound pruning
             if tlen + max < wlen || (!prefix && tlen > (wlen + max) * 4) { continue; }
             let t: Vec<char> = term.chars().collect();
@@ -323,7 +353,8 @@ impl Engine {
                     if let Some(d) = bounded_levenshtein(&w, &t[..l], budget) { best = Some(best.map_or(d, |b| b.min(d))); }
                 }
             }
-            if let Some(d) = best.map(|d| d + lead).filter(|d| *d > 0) {
+            // `seen` (exact / prefix / suffix terms) is checked last: hashing every term is the costly part.
+            if let Some(d) = best.map(|d| d + lead).filter(|d| *d > 0 && !seen.contains(term.as_str())) {
                 fuzzy_hits.push(Expansion { term, typos: d as u8, weight: 0.45 / d as f64 });
             }
         }
@@ -363,7 +394,7 @@ impl Engine {
             let mut acc: HashMap<u32, Vec<Option<(f64, u8)>>> = HashMap::new();
             let mut term_words: HashMap<u32, Vec<usize>> = HashMap::new();
             for (i, word) in words.iter().enumerate() {
-                for e in self.expand(&word.norm, word.prefix, q.fuzzy && word.fuzzy) {
+                for e in self.expand(&word.norm, word.prefix, word.fuzzy, q.fuzzy && word.fuzzy) {
                     res.terms.insert(e.term.to_string());
                     let ws = term_words.entry(self.term_ids[e.term]).or_default();
                     if !ws.contains(&i) { ws.push(i); }
@@ -452,6 +483,11 @@ impl Engine {
             .map(|(doc, _, typos, _)| Hit { doc, typos }).collect();
         res
     }
+}
+
+/// `term` reversed when it is a number long enough to have a searchable suffix.
+fn digits_reversed(term: &str) -> Option<String> {
+    (term.len() >= SUFFIX_MIN_TERM && term.bytes().all(|b| b.is_ascii_digit())).then(|| term.chars().rev().collect())
 }
 
 /// True when every requested tag is carried (or prefix-extended) by one of `tags`: `#sani`
@@ -633,6 +669,37 @@ mod tests {
         assert_eq!(ids(&e, &e.search(&q("12 garden"), &all, false)), [50]);
         // A number that isn't a task: normal ranking.
         assert!(!ids(&e, &e.search(&q("9"), &all, false)).contains(&12));
+    }
+
+    #[test]
+    fn number_tails_match_long_numbers_only() {
+        let mut e = Engine::default();
+        e.upsert(doc(Kind::Task, 1, "Login bug", "Branch: ASANA-12345678"));
+        e.upsert(doc(Kind::Task, 2, "Invoice", "Total €1500, 2500 tiles, phone 06-87654678"));
+        e.upsert(doc(Kind::Task, 3, "Order 678 tiles", ""));
+        e.upsert(doc(Kind::Task, 4, "Prefix", "build 678123456"));
+        // 3+ digits match the end of 6+ digit numbers; the exact number ranks first, the start of a
+        // number (prefix) above its end.
+        assert_eq!(ids(&e, &e.search(&q("678"), &all, false)), [3, 4, 1, 2]);
+        assert_eq!(ids(&e, &e.search(&q("5678"), &all, false)), [1]);
+        assert_eq!(ids(&e, &e.search(&q("5678 login"), &all, false)), [1], "on any word, not just the last");
+        // Amounts and years are no suffix targets; two digits are too few; quotes mean exact.
+        assert!(!ids(&e, &e.search(&q("500"), &all, false)).contains(&2));
+        assert_eq!(e.search(&q("78"), &all, false).total, 0);
+        assert_eq!(ids(&e, &e.search(&q(r#""678""#), &all, false)), [3]);
+        // Typos off still allows it (not a typo); the whole number is what gets highlighted.
+        let mut exact = q("5678");
+        exact.fuzzy = false;
+        let r = e.search(&exact, &all, false);
+        assert_eq!(ids(&e, &r), [1]);
+        assert!(r.terms.contains("12345678"));
+        // The reversed index follows the vocabulary.
+        e.upsert(doc(Kind::Task, 1, "Login bug", "Branch: ASANA-99990000"));
+        assert_eq!(e.search(&q("5678"), &all, false).total, 0);
+        assert!(!e.digits_rev.contains("87654321"));
+        assert_eq!(ids(&e, &e.search(&q("0000"), &all, false)), [1]);
+        e.remove(Kind::Task, 1);
+        assert!(!e.digits_rev.contains("00009999"));
     }
 
     #[test]

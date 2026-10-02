@@ -2199,7 +2199,9 @@ paths:
           must match (when no document matches all words, the documents matching the most words are returned). The
           last word also matches as a prefix; with `fuzzy=auto` (default) words of ≥ 4 chars allow 1 typo, ≥ 8 chars
           2 typos (the last word also against term prefixes: `plumbn` → `plumbing`); a typo in the first letter
-          counts as two (`gmail` does not match `mail`). `fuzzy=off` = exact/prefix only. `"quoted words"` must
+          counts as two (`gmail` does not match `mail`). A word of ≥ 3 digits also matches the end of numbers of
+          ≥ 6 digits (`678` → `ASANA-12345678`, any word, ranked below exact and prefix matches; shorter numbers such
+          as amounts and years are not suffix-matched). `fuzzy=off` = exact/prefix/number-suffix only. `"quoted words"` must
           appear side by side in that order in one field, exactly (no typos, never relaxed by the partial fallback;
           while the closing quote is missing the last word is a prefix); curly quotes work too. A query that is a
           task key (`WR-12`) puts that task first; a query starting with a number (`105`, `105 login`) puts the tasks
