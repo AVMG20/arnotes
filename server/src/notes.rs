@@ -1,4 +1,4 @@
-//! Notes (knowledge base): `docs/NOTES_SPEC.md` §2, API in `docs/API.md` → "Notes".
+//! Notes (knowledge base): `docs/NOTES_SPEC.md` §2, API in `docs/openapi.yml` → "Notes".
 //!
 //! * Content is a TipTap JSON string (legacy plain text accepted). On every write the server
 //!   recomputes `tags` (`#tag` in title + text nodes, not inside `code` marks / `codeBlock`), the

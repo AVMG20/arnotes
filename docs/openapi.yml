@@ -1,0 +1,3950 @@
+openapi: 3.1.0
+info:
+  title: Arnotes API
+  version: "1.0"
+  description: |
+    All routes are under `/api`, JSON in/out, cookie session (`arnotes_session`) or an API key. Every
+    workspace resource is scoped to the session's **active group** (workspace). Errors: `{ "error": "message" }`.
+
+    Types here mirror `src/lib/types.ts` — keep both in sync. MCP (`POST /mcp`, not under `/api`) is described in
+    `docs/MCP.md`.
+
+    ## API keys (scripts, integrations)
+    Send `Authorization: Bearer arnotes_mcp_…` instead of the cookie (`server/src/mcp/tokens.rs` `rest_gate`).
+    The same key also works on `POST /mcp` (docs/MCP.md). Keys come from Profile → API keys & MCP (acts as
+    you) or Workspace settings → API & MCP (acts as the agent, e.g. "Claude"; see `server/src/agents.rs`).
+    - The request runs as the key's owner in the key's workspace; cookies are ignored when a key is sent, and
+      no Origin header is needed. Project roles apply exactly as for the owner.
+    - Available: `GET /workspace`, `GET /me`, `/projects…`, `/tasks…`, `/fields…`, `/states…`, `/relations…`,
+      `/cycles…`, `/labels…`, `/comments…`, `/attachments…`, `/views…`, `/inbox…`, and with a note scope of
+      "all notes" `/notes…`, `/note-attachments…`, `/note-comments…` and `GET /search`. Everything else
+      (sign-in, workspaces, invites, members, keys, agents, AI, system, profile writes, `/ws`) → `403`.
+    - Read-only keys may only `GET`; keys limited to specific projects or notes are MCP-only (`403`).
+    - Custom property definitions (`POST /projects/{id}/fields`, `PUT /fields/{id}`) need the key's
+      "custom properties" permission (`scopes.manage_properties`, off by default, write keys only); deleting
+      a property is app-only (`403` with any key). Personal keys still need the owner to be project admin;
+      agents with `manage_properties` may do it in projects they can edit.
+    - Invalid, expired or revoked key (or owner no longer in the workspace) → `401`. Limit: 300 requests
+      burst / 5 per second per key (`429`), on top of the per-member write limit below.
+    - CORS: keyed requests may come from any origin (preflights are answered, responses carry
+      `Access-Control-Allow-Origin: *`, never `Allow-Credentials`), so a userscript on another site can call
+      the API with a key. Cookie sessions stay same-origin only.
+    - `POST /tasks` also takes `description_markdown` (Markdown → rich text, like MCP) instead of `description`.
+
+    Example: `curl https://arnotes.example.com/api/workspace -H "Authorization: Bearer $ARNOTES_TOKEN"`.
+
+    ## Request rules (security, enforced by middleware in `server/src/security.rs`)
+    - Every `POST/PUT/PATCH/DELETE` must send `Content-Type: application/json` (even without a body),
+      else `415`. Only `POST /tasks/{id}/attachments`, `POST /notes/{id}/attachments` and `POST /system/restore`
+      accept `multipart/form-data`.
+    - State-changing requests and the `/ws` upgrade must come from our own origin: `Origin` host must
+      equal the request `Host` (or `X-Forwarded-Host` behind a trusted proxy) or be listed in
+      `ARNOTES_ORIGIN`; `Origin: null` and `Sec-Fetch-Site: cross-site|same-site` without Origin are
+      rejected with `403 {"error":"Cross-origin request blocked"}`. Clients without Origin (curl) pass.
+    - JSON bodies are capped at 1 MB (`413`); attachments have their own limit.
+    - Rate limits answer `429 {"error":"Too many attempts. Try again in N seconds."}`.
+    - **Write limit:** every non-GET `/api` request of a signed-in member (uploads included) draws from one
+      bucket per member: 180 burst, refilled at 3/s (180/min sustained; note autosave sends at most ~1.7 PATCH/s
+      per open note). Beyond it: `429 {"error":"Too many requests. Try again in N seconds."}` with a
+      `Retry-After: N` header. Reads, websocket upgrades and unauthenticated requests (login/register/invites
+      have their own limits) are not counted. `PUT /me/password` additionally allows 5 attempts burst, then 1
+      per minute per member. Buckets live in memory (`security::write_rate_limit`).
+    - Validation (`400`): names 1–100 chars, task title ≤ 500, description ≤ 200k chars, comments/notes
+      ≤ 64 KB, label names ≤ 50, colors must be `#rrggbb`, project icons are slugs `[a-z0-9-]{1,40}`,
+      dates must be real `YYYY-MM-DD`, positions finite, ≤ 100 options per select field,
+      `url` field values must start with `http://`, `https://` or `mailto:`, passwords 8–256 chars.
+    - API responses are `Cache-Control: no-store`. Every response carries `x-request-id` (the incoming one
+      is kept, else a UUID is generated).
+
+    ## Roles
+    Roles are per group (`group_members.role`): `Admin`, `Member` (both "employees") and
+    `Client` (read-only, may comment). Admin additionally manages members, invites and labels.
+
+    ## Project access (`project_members`, `server/src/access.rs`)
+    Projects are **not** visible to the whole workspace — access has to be granted per project.
+    - Project roles: `admin` (project settings, custom properties, project access + everything below),
+      `editor` (create/edit/delete tasks, status notes, private descriptions), `viewer` (read + comment).
+    - Workspace `Admin`s implicitly have `admin` on every project of the group (no row needed).
+    - Everyone else sees **only** projects they have a `project_members` row for. A workspace `Client` is
+      always `viewer` (enforced server-side: granting a Client `editor`/`admin` → `400 "Clients can only be viewers"`;
+      demoting a member to Client clamps their rows to viewer).
+    - Creating a project: workspace Admin/Member (not Client); the creator becomes project `admin`, the lead
+      (if set, on create or update) gets `admin` (Client leads: viewer) unless they already have a row.
+    - No access → `404 Not found` (project existence is not leaked); access but role too low → `403`
+      (`"You have view-only access to this project"` / `"Only project admins can do this"`). Ids in request bodies
+      (`state_id`, `parent_id`, `cycle_id`, `fields`, `label_ids`, `related_id`, …) that belong to **another workspace**
+      are 404 / "Unknown …" exactly like ids that do not exist; only objects of another project of the *same* workspace
+      get the descriptive `400 "… does not belong to this project"`.
+    - Per endpoint: reads (activity, attachments) = viewer+; comments = viewer+; task create/patch/delete
+      and `updates` = editor+ (moving a task needs editor on both projects; an assignee without access to the
+      destination is dropped from the moved task and its sub-tasks); private description = editor+
+      and never Clients; field create/update/delete and project update/delete = project admin; deleting a
+      comment = author or project admin.
+    - New assignees / `person` field values must have access to the task's project (viewer is enough) →
+      otherwise `400 "That person has no access to this project"`. Existing assignments are kept when
+      someone loses access. Leaving the workspace removes all of the member's project rows.
+    - Upgrade migration (once, when `project_members` did not exist): every existing project gets all
+      group employees as `editor`, Clients as `viewer`, the lead as `admin`.
+
+    ## Deviations
+    - `PATCH /tasks/{id}`: a `position`-only change (drag reorder within a column) does not write an
+      `event` activity row — every other field change does. Reordering that also changes `status` still
+      logs the status-change event.
+    - Subtask nesting depth is not hard-capped at 1 server-side (a subtask's `parent_id` is only checked
+      to be a task in the same project, not childless); the UI is expected to only offer one level.
+    - Websocket events for `field_changed`/`label_changed`/`group_changed` additionally carry the
+      relevant `field_id`/`label_id`/`project_id` (and `deleted:true` on removal) beyond the documented
+      `{type, group_id, actor_id}` shape, to save clients a refetch. `comment` events likewise carry
+      `comment_id` and `deleted:true` instead of `comment` when emitted from `DELETE /comments/{id}`.
+    - Project `identifier` collisions (explicit, case-insensitive) return `409 {"error":"Identifier
+      already used in this workspace"}` rather than a generic 400.
+  license:
+    name: See LICENSE
+servers:
+  - url: /api
+
+security:
+  - cookieAuth: []
+  - bearerAuth: []
+
+tags:
+  - name: Auth
+    description: Sign-up, sign-in and the session cookie.
+  - name: Workspaces
+    description: Workspaces (groups), invites, leaving and deleting.
+  - name: Workspace snapshot
+  - name: Projects
+  - name: Project archive
+    description: |
+      `server/src/archive.rs` — project admin (workspace Admins are admin everywhere).
+      `projects.archived_at/archived_by` soft-archive a project with all its data. An archived project is
+      invisible like a deleted one: not in `GET /workspace` (projects, tasks, fields, states, views,
+      members, relations), not in the inbox, no due-soon notifications, no realtime events, and every
+      project/task endpoint answers `404` (`access::project_role`). Its identifier stays reserved.
+      Its `project` notes are hidden the same way (list, tags, search, trash; `GET/PATCH/…` → `404`), for
+      their author too, until the project is restored.
+      Events (group-wide, ids only, sockets re-authorize): `project_archived`, `project_restored`
+      `{type, group_id, project_id, actor_id}`; permanent deletion emits `project_deleted`. Clients refetch the snapshot.
+  - name: Project access
+    description: |
+      Project admin or workspace Admin. Removing/demoting the last project `admin` is refused
+      (`400 "A project needs at least one admin"`) unless another workspace Admin exists (they keep implicit
+      admin access). Each change emits `project_access_changed {project_id, member_id}`.
+  - name: Custom properties
+    description: Project-level custom properties (fields) — project admin.
+  - name: Property order
+    description: |
+      `server/src/property_order.rs` — project admin. Per-project display order of the task properties, used by
+      the task panel and as the Table view's default column order. Stored in `projects.property_order` (nullable
+      JSON array) and returned as `Project.property_order`. Keys: built-ins `status, priority, assignee, labels,
+      start_date, due_date, estimate, cycle` and custom fields as `field:<id>`. The list may be partial: clients
+      append anything missing (new fields, built-ins) in default order. `field:<id>` keys of fields deleted later
+      are dropped on read (never returned).
+  - name: Favourite projects
+    description: |
+      `server/src/project_prefs.rs` — any signed-in member. Personal, per user and workspace: which projects are
+      starred and in what order the sidebar lists them (Favorites above Projects). Table
+      `member_project_prefs(member_id, project_id, favorite, position)`, both FKs `ON DELETE CASCADE`. `position`
+      is the index inside the list the project is in (favourites or the rest). Read via `project_prefs` in
+      `GET /workspace` (only accessible projects). Clients order: saved places first (by `position`), then projects
+      without one in creation order.
+  - name: Labels
+    description: Workspace-level labels (Admin/Member).
+  - name: Tasks
+  - name: Comments
+    description: |
+      `server/src/comments.rs`. `GET /tasks/{id}/activity` returns `comments: Comment[]` (replies included, flat).
+      Threads are one level: `parent_id` pointing at a reply is re-attached to that reply's top-level comment. Only
+      the author edits (`edited_at` set when the content changes). Reactions: emoji only (≤ 32 bytes, no
+      letters/markup/whitespace/bidi), max 20 different emoji per comment; toggling is per member + emoji. Every
+      create/edit/reaction emits `comment` with the full updated `comment` (clients upsert by id); delete emits
+      `comment {comment_id, deleted:true}` for the comment and each reply.
+  - name: Watchers
+    description: |
+      `server/src/watchers.rs`, table `task_watchers(task_id, member_id, subscribed)`; `subscribed=0` = explicitly
+      unsubscribed. Auto-subscribe (only members with project access): creator on create, new assignee, commenters,
+      people mentioned in a comment/description. A new involvement re-subscribes someone who unsubscribed. Emits
+      `watchers_changed {task_id, project_id, member_ids}`.
+  - name: Trash
+    description: |
+      `server/src/trash.rs`, `tasks.deleted_at/deleted_by`. Trashed tasks are excluded from the snapshot, 404 for
+      every task route (`access::require_task`), hidden from the inbox, and keep their attachment files until
+      purged. Hourly purge deletes tasks trashed longer than `ARNOTES_TRASH_DAYS` (default 30). Emits
+      `trash_changed {project_id}`.
+  - name: Saved views
+    description: |
+      `server/src/views.rs`. `config` is an opaque JSON object (≤ 16 KB) owned by the frontend
+      (`{layout, groupBy, filters}`). Max 100 views per member per project. Emits
+      `view_changed {view_id, project_id, owner_id, view | deleted:true}` — private views only to the owner
+      (`target_member_id`); shared (or just un-shared) views to everyone with project access.
+  - name: Attachments
+    description: |
+      Anyone who can see the task (project viewer+, incl. Clients) may list, download and upload.
+      Delete: the uploader, project editor/admin, or workspace Admin. Files of deleted attachments/tasks/projects
+      are removed from disk (immediately, or by a 30 s sweeper for cascades).
+  - name: Members
+  - name: Profile
+    description: Signed-in member, `server/src/profile.rs`.
+  - name: Inbox
+    description: |
+      Notifications, `server/src/inbox.rs`. Per member **and** per workspace. Created by the task/comment
+      handlers; never for the actor themselves; only for recipients with access to the task's project; one per
+      recipient per operation (strongest wins: mentioned > assigned > status_changed > commented):
+      - `mentioned` — new mention node in a comment, or a mention *added* to a task description (diffed
+        against the previous description). Mentions are TipTap nodes
+        `{"type":"mention","attrs":{"id":"<member id>","label":"<name>"}}`.
+      - `assigned` — task created with / changed to you as assignee.
+      - `commented` — comment on a task you **watch** (creator, assignee, commenters, mentioned people and
+        explicit followers are subscribed; creator/assignee count unless they unsubscribed), or a reply to your
+        comment (always).
+      - `status_changed` — status change of a task you watch (same rule).
+      - Editing a comment notifies only mentions added by the edit.
+      - `due_soon` — generated lazily on inbox reads for your open tasks, one per day stage in `source`:
+        `tomorrow`, `today`, `overdue` (due up to 7 days ago). A new stage replaces the task's earlier reminder.
+        None on the day you set the due date yourself (the next day's stage still comes).
+
+      `commented`/`status_changed` collapse into your existing unread, unarchived one for the same task.
+      Deleting a comment deletes its notifications; deleting a task cascades. Reads re-check access against the
+      task's *current* project (losing access hides notifications).
+  - name: Realtime
+  - name: Workflow states
+    description: |
+      `server/src/states.rs` — project admin. Each project has an ordered list of states (Plane "States").
+      `category` drives semantics and the icon: backlog | unstarted | started | review | completed | cancelled
+      (completed/cancelled = closed). Every task has `state_id`; `Task.status` is kept equal to the legacy status
+      of the state's category (backlog→backlog, unstarted→todo, started→in_progress, review→in_review,
+      completed→done, cancelled→cancelled), so `status`-based logic (closed, completed_at, due_soon, filters)
+      keeps working.
+      - New projects get 6 default states (Backlog, Todo, In Progress, In Review, Done, Cancelled) via a DB trigger.
+      - `POST /tasks` / `PATCH /tasks/{id}` accept `state_id` (must belong to the task's (new) project; wins
+        over `status`). A bare `status` maps to the project's first state of that category (fallback: first
+        state of the same open/closed class, then the first state). Moving a task to another project maps its
+        state by category. Status events/notifications use state names ("changed status from QA to Done").
+      - Each change emits `state_changed {project_id, state_id, deleted}` (clients refetch).
+      - Migration (idempotent, every start): seeds projects without states, points tasks without a valid state
+        at the first state of their status' category, and installs triggers so legacy code paths that insert
+        tasks or update only `status` keep `state_id` consistent.
+  - name: Task relations
+    description: |
+      `server/src/states.rs`. One row per task pair (either direction): `blocks` (A blocks B = B is blocked by A),
+      `relates_to`, `duplicate_of`. Both tasks get an activity event ("added blocking WEB-3" / "added blocked by
+      WEB-1"); when the two tasks are in different projects the other task is named "a task in another project".
+      Emits `relation_changed {project_id, task_id, relation_id, related_ids:[a,b], deleted}` once per involved
+      project. Deleting a task cascades its relations. The UI warns (toast) when a task with open blockers is
+      completed.
+  - name: Cycles & estimates
+    description: |
+      `server/src/cycles.rs`. Cycles are date-boxed sprints per project; estimates are per-task numbers on a
+      per-project scale.
+      - **Estimates**: `POST /tasks` / `PATCH /tasks/{id}` accept `estimate` (integer or `null`). Validated against
+        the task's (new) project: `off` → `400 "Estimates are turned off for this project"`; `points` → one of
+        1, 2, 3, 5, 8, 13; `linear` → 0–10; non-integers `400`. Moving a task to another project drops an estimate
+        that doesn't fit the destination scale. Activity: "set estimate to 5" / "cleared the estimate".
+      - **Assigning**: `POST /tasks` / `PATCH /tasks/{id}` accept `cycle_id` (or `null`). The cycle must belong to
+        the task's (new) project (`400 "Cycle does not belong to this project"`) and must not be completed
+        (`400 "This cycle is completed"`); moving a task to another project clears its cycle. Activity: "added to
+        cycle Sprint 4" / "removed from cycle Sprint 4".
+      - Every cycle change emits `cycle_changed {project_id, cycle_id, deleted}` (clients refetch).
+      - Current / upcoming / ended are derived client-side from the dates (`src/lib/cycles.ts → cycleStatus`);
+        the burndown is computed client-side from the cycle's tasks' `completed_at` (`burndownSeries`).
+  - name: Move, duplicate, templates, import / export
+    description: |
+      `server/src/transfer.rs`, `templates.rs`.
+
+      **Move** — `PATCH /tasks/{id} {project_id}` needs editor on the task's project **and** on the destination
+      (`404` if you can't see it, `403` if you can only view it). What travels with the task:
+      - workflow state → the destination's first state of the **same category** (`Testing`(started) →
+        `In Progress`), `status` re-derived, `completed_at` kept; a new `seq` (`WEB-4` → `API-9`); the task keeps
+        `position`;
+      - labels (workspace-wide) and attachments stay; a moved sub-task is detached from its parent (a parent
+        shares its project);
+      - custom-field values follow when the destination has a property with the **same name (case-insensitive)
+        and kind**; select / multi-select options are matched by label, person values need access to the
+        destination; everything else is dropped;
+      - the task's **sub-tasks (all levels, trashed ones too) move with it**: same rules, fresh `seq`, one
+        `moved to X` event each, `task_changed` per live sub-task. Assignees are kept.
+      - cycle and estimate: the task and its sub-tasks leave their cycle (cycles are per project); estimates are
+        kept only if they fit the destination's estimate scale.
+      - archived projects are never a destination (`404`), like for duplicate, templates, export and import.
+
+      **Templates**: `task_templates(id, project_id, name, payload JSON, created_by, created_at, updated_at)`,
+      ≤ 100 per project. Events: `template_changed {project_id, template_id, deleted}` (only members with project
+      access).
+  - name: Search
+  - name: Notes
+    description: |
+      `server/src/notes.rs`. Knowledge-base notes per workspace. Contract: `docs/NOTES_SPEC.md` §1–2.
+
+      **Clients never use notes**: every `/notes*` and `/note-attachments/*` endpoint answers `403` for a Client,
+      note comments `404`, search and MCP find no notes, and note realtime events are employees-only.
+
+      **Visibility** — `private`: author only · `workspace`: every Admin/Member of the group · `project`:
+      Admins/Members with access to `project_id` (project viewers read-only). The author always sees and edits
+      their own notes. Invisible notes are `404`.
+
+      **Edit** (`can_edit`) — author; workspace notes: any Admin/Member; project notes: project editor+.
+      Otherwise `403`.
+
+      **Manage** (delete, restore, purge, change `visibility`/`project_id`) — the author, or a workspace Admin for
+      any non-private note. Targets are validated: `project` needs a `project_id` (`400`) the caller can edit
+      (editor+, else `403`/`404`).
+
+      **Tags** are recomputed server-side from title + content on every write: `#tag` per NOTES_SPEC §1 in text
+      nodes (not inside `code` marks or `codeBlock`), lowercase, unique, in order, trailing `/`/`-` trimmed,
+      ≤ 100 per note. Legacy plain-text content is scanned as a whole. Limits: title ≤ 200 chars (single line),
+      content ≤ 500k chars (and the 1 MB body limit).
+
+      Deleting a project turns its project notes into private notes of their author. Removing a member keeps
+      their notes.
+
+      Realtime `note` events (`actor_id` included) go only to the note's audience: `{type:'note', note: NoteSummary}`
+      on create/update/restore, `{type:'note', id, deleted: true}` on delete/purge. Private → `target_member_id`
+      (author); workspace → `"audience":"employees"` (Admins/Members); project → `project_id` (project ACL). When a
+      PATCH changes the audience, the old audience first gets `{id, deleted: true}`.
+  - name: Note comments
+    description: |
+      `server/src/note_comments.rs`. Inline comments on a note's text (Google Docs style). The commented text is
+      wrapped in a `commentAnchor {id}` mark inside the note content (`<span data-comment-id>`, full preset; id
+      `^[A-Za-z0-9_-]{6,40}$`); the comment carries the same `anchor` id plus the selected text as `quote`. The
+      server never parses the document: a comment whose mark is gone is simply unanchored.
+
+      Access follows the note (trashed notes and notes of archived projects are `404`, like the note itself):
+      **list / create** — anyone who can view the note (so a private note → its author only; read-only project
+      viewers can comment too — their editor adds no mark, `anchor` is `null`) · **edit body** — the comment's
+      author · **resolve / reopen** — anyone who can edit the note, or the comment's author · **delete** — the
+      comment's author, the note's author, or a workspace Admin for non-private notes. Otherwise `403`.
+      Comments cascade when the note is purged (manually, by the trash job or with the workspace).
+
+      Realtime `note_comment` events go to the note's audience exactly like `note` events:
+      `{type:'note_comment', note_id, comment}` on create/update, `{type:'note_comment', note_id, id, deleted: true}`
+      on delete.
+  - name: AI
+    description: |
+      `server/src/ai.rs`. OpenAI-compatible chat completions proxy, configured **per workspace**: the workspace's
+      own OpenRouter key (+ model, default `openai/gpt-4o-mini`) set by an Admin under Workspace settings → AI;
+      without one AI is off for that workspace (there is no server-wide key).
+      `stream`/`json` are for workspace Admins/Members only (`403` for Clients), answer `503 {error}` when nothing
+      is configured and are rate limited per member (30 burst, 1 per 2 s → `429`). `text`/`context` are capped at
+      24k characters, `instruction` at 2k. Upstream failures → `502 {error}` (`429` when the provider rate
+      limits). Prompts, replies and keys are never logged. The UI only uses `improve` (selection bubble in notes,
+      task descriptions and comments); the other actions stay for API clients and tests.
+  - name: Workspace AI settings
+    description: |
+      `server/src/ai_settings.rs`. Workspace **Admins** only (`403` for Members/Clients). Table
+      `group_ai_settings(group_id PK, api_key, model, reasoning, improve_prompt, updated_at, updated_by)`. The key
+      is write-only: it is stored as given (so it is also in backups) and never returned or logged.
+  - name: Workspace connections
+    description: |
+      `/agents`, workspace Admins, cookie session only. Workspace settings → API & MCP: MCP connections
+      (`kind: "mcp"`, `client: "claude"|"codex"|"other"`, may be shown as a member) and API keys (`kind: "api"`,
+      never listed as a member). `kind`/`client` only drive the UI; every key works on both `/mcp` and the REST API.
+      An agent is a workspace identity with its own key: a member account that can't sign in (role Member,
+      `agent: true` in `GET /workspace` members; `hidden: true` when not shown as a member).
+      Project access is ordinary `project_members` rows (editor, viewer when read-only); "all projects" agents
+      also join every new project. Hidden agents can't be assigned or added as watchers (`400`).
+  - name: MCP tokens
+    description: |
+      `server/src/mcp/tokens.rs` — any signed-in member. Personal tokens for the MCP server (`POST /mcp`, bearer
+      auth, **not** under `/api`; protocol, tools and client setup in `docs/MCP.md`). A token belongs to the caller
+      and the active workspace; only `SHA-256(token)` is stored. Scopes are always intersected with the owner's
+      current rights (project roles, Client clamp, archived projects, note visibility); with `notes: 'all'` project
+      notes also need their project in `projects`; `create_note` needs `notes: 'all'` + write.
+
+      `POST /mcp` (outside the `/api` cookie/CSRF guard): `Authorization: Bearer arnotes_mcp_…` only (cookies
+      ignored → 401 with `WWW-Authenticate: Bearer`), browser `Origin` must be the app's own (403), 120
+      messages/min per token (429; a batch counts per message), 1 MB body, JSON-RPC 2.0 (`initialize`,
+      `notifications/*` → 202, `ping`, `tools/list`, `tools/call`), plain JSON responses, no session id.
+      `GET /mcp` → 405. `last_used_at` is written at most once a minute. `/.well-known/*` → 404 JSON (no OAuth).
+  - name: Operations
+    description: |
+      `server/src/ops.rs`, `server/src/backup.rs`. During graceful shutdown websockets close with
+      `1001 "server shutting down"` and new `/ws` upgrades get `503`.
+  - name: System
+    description: |
+      Instance admin page (`server/src/system.rs`). **Instance admin** = email in `ARNOTES_ADMIN_EMAILS`, else the
+      first account on the instance; `403` for everyone else. `/auth/me`, login and register return
+      `instance_admin: true` for them (the app shows Profile → Admin, route `#/admin`).
+
+paths:
+  # ---------------------------------------------------------------- Auth
+  /auth/config:
+    get:
+      tags: [Auth]
+      summary: Public sign-up / demo configuration
+      description: |
+        `signup_enabled` is `false` when `ARNOTES_ALLOW_SIGNUP=0`; `demo` is `true` when `ARNOTES_DEMO=1` — the
+        frontend uses it to show the landing page (`#/`) and the "preview the demo" links on the sign-in screen;
+        without it logged-out visitors go straight to sign-in.
+      security: []
+      responses:
+        "200":
+          description: Config
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [signup_enabled, demo]
+                properties:
+                  signup_enabled: { type: boolean }
+                  demo: { type: boolean }
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Create an account
+      description: |
+        Sets the session cookie. New users have no group yet. `invite` = invite token (`{id}.{secret}` from the
+        `/invite/{token}` link). Required when sign-up is disabled (`403 "Sign-up is invite only"` /
+        `"This invite link is invalid or expired"` / `"This invite is for another email"`); it is only validated
+        here — the client still calls `POST /invites/{token}/accept` afterwards to join. Email is trimmed +
+        lowercased. Rate limited per client IP (5 burst, then 1 per 5 min).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8, maxLength: 256 }
+                invite: { type: string }
+      responses:
+        "200":
+          description: Signed up
+          headers:
+            Set-Cookie: { $ref: "#/components/headers/SetSessionCookie" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthOutput" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Sign in
+      description: |
+        Wrong email or password → `401 "Invalid email or password"` (same timing for unknown emails). Rate limited
+        per IP (30 burst, 1 per 3 s) and per email (10 burst, 1 per minute; reset on success) → `429`.
+
+        Session cookie: `arnotes_session`, `HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000` (+`Secure` over
+        HTTPS). Server-side sessions (`sessions` table): 7-day idle timeout (sliding), 30-day absolute lifetime,
+        survive restarts; the active group is stored per session.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string }
+                password: { type: string }
+      responses:
+        "200":
+          description: Signed in
+          headers:
+            Set-Cookie: { $ref: "#/components/headers/SetSessionCookie" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthOutput" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Current member (or null)
+      security: []
+      responses:
+        "200":
+          description: Current member
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthOutput" }
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Sign out
+      description: Deletes the session server-side and clears the cookie.
+      security: []
+      responses:
+        "204": { description: Signed out }
+
+  # ---------------------------------------------------------------- Workspaces
+  /groups:
+    get:
+      tags: [Workspaces]
+      summary: List my workspaces
+      responses:
+        "200":
+          description: Workspaces
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [groups, active_group_id]
+                properties:
+                  groups: { type: array, items: { $ref: "#/components/schemas/Group" } }
+                  active_group_id: { type: [integer, "null"] }
+    post:
+      tags: [Workspaces]
+      summary: Create a workspace
+      description: The caller becomes Admin and the new workspace becomes active.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Group" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /groups/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    put:
+      tags: [Workspaces]
+      summary: Update a workspace (Admin)
+      description: |
+        At least one field, else 400. `cycles_enabled` is the workspace feature switch for cycles (default
+        `false`); emits `group_changed`. The cycle endpoints keep working while it is off (data is preserved) —
+        the client just hides every cycle affordance.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                cycles_enabled: { type: boolean }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Group" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    delete:
+      tags: [Workspaces]
+      summary: Delete a workspace (Admin)
+      description: |
+        `name` must equal the workspace name exactly, else `400`; missing `name` → 422; non-admin/non-member → 403.
+        One transaction removes the workspace and everything in it (projects, tasks incl. trashed, comments +
+        reactions, attachments, notes, note comments/attachments, labels, fields, states, cycles, views,
+        templates, relations, watchers, inbox rows, invites, memberships, AI settings, MCP tokens; search index
+        rows go with them); attachment files are deleted from disk after the commit. Accounts are kept. Every
+        session that had it active moves to that member's other workspace (or none). Emits
+        `group_deleted {group_id, actor_id}` (clients of that workspace switch away).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+      responses:
+        "200":
+          description: The caller's new active workspace
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ActiveGroup" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { description: Missing `name` }
+  /groups/{id}/activate:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [Workspaces]
+      summary: Switch the session's active workspace
+      responses:
+        "200":
+          description: Activated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [active_group_id]
+                properties:
+                  active_group_id: { type: integer }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /groups/{id}/leave:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [Workspaces]
+      summary: Leave a workspace
+      description: |
+        Any member, incl. Clients; not the last Admin → `400 "A workspace needs at least one Admin"`; not a member
+        → 404. Removes the workspace membership, all project memberships in it, the member's inbox rows and MCP
+        tokens (revoked) for it, and moves every session of theirs that had it active to their lowest-id other
+        workspace (or none → `GET /workspace` is 409). Emits `member_changed`. There is no "owner" role, so there is
+        no ownership transfer: promote another member to Admin (`PUT /members/{id}`), then the first Admin may leave.
+      responses:
+        "200":
+          description: Left
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ActiveGroup" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /groups/{id}/invites:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      tags: [Workspaces]
+      summary: List pending invites (Admin)
+      description: |
+        Pending invites only (unused and unexpired), newest first. Tokens are stored hashed, so there is no
+        link/token in the list (links are shown once, on creation). Invites carry no role (accepting always joins
+        as `Member`).
+      responses:
+        "200":
+          description: Invites
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/Invite" } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Workspaces]
+      summary: Create an invite (Admin)
+      description: Invites are single-use; max 200 open invites per group.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email: { type: [string, "null"] }
+      responses:
+        "200":
+          description: Invite (the token/link is only shown here)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, email, expires_at, invite_url]
+                properties:
+                  token: { type: string }
+                  email: { type: [string, "null"] }
+                  expires_at: { type: string }
+                  invite_url: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /groups/{id}/invites/{invite_id}:
+    parameters:
+      - { $ref: "#/components/parameters/Id" }
+      - { name: invite_id, in: path, required: true, schema: { type: integer } }
+    delete:
+      tags: [Workspaces]
+      summary: Revoke an invite (Admin)
+      description: |
+        Deletes the invite so its link stops working (`GET /invites/{token}` and accept → 404). `404` for an
+        unknown/used invite or one of another workspace.
+      responses:
+        "204": { description: Revoked }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /invites/{token}:
+    parameters: [{ $ref: "#/components/parameters/InviteToken" }]
+    get:
+      tags: [Workspaces]
+      summary: Inspect an invite (public)
+      description: Rate limited per IP.
+      security: []
+      responses:
+        "200":
+          description: Invite
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [group_name, email, expires_at]
+                properties:
+                  group_name: { type: string }
+                  email: { type: [string, "null"] }
+                  expires_at: { type: string }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+  /invites/{token}/accept:
+    parameters: [{ $ref: "#/components/parameters/InviteToken" }]
+    post:
+      tags: [Workspaces]
+      summary: Accept an invite
+      description: |
+        Accepting a group you already belong to just activates it and does **not** consume the invite (the
+        returned `group.role` is your real role).
+      responses:
+        "200":
+          description: Joined
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [group, active_group_id]
+                properties:
+                  group: { $ref: "#/components/schemas/Group" }
+                  active_group_id: { type: integer }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ---------------------------------------------------------------- Snapshot
+  /workspace:
+    get:
+      tags: [Workspace snapshot]
+      summary: Everything the client needs for the active workspace
+      description: |
+        `projects`, `tasks`, `fields` and `project_members` only cover projects the caller can access; `members` is
+        the whole workspace (pickers, mentions) for employees. **Clients** get only the people on their projects —
+        explicit members of their visible projects, workspace Admins (implicit members everywhere) and the
+        assignees of the tasks they can see — and every `email` but their own is `''` (a Client never learns the
+        roster or addresses of employees and other Clients on unrelated projects). `project_members` lists
+        explicit rows only — workspace Admins without a row still have access.
+      responses:
+        "200":
+          description: Snapshot
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceSnapshot" }
+        "409":
+          description: 'No active workspace (`{error:"No workspace"}`); the frontend shows onboarding.'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  # ---------------------------------------------------------------- Projects
+  /projects:
+    post:
+      tags: [Projects]
+      summary: Create a project (Admin/Member)
+      description: Identifier auto-derived from name if omitted; caller becomes project admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProjectInput" }
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Project" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /projects/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    put:
+      tags: [Projects]
+      summary: Update a project (project admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProjectInput" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Project" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+    delete:
+      tags: [Projects]
+      summary: Delete a project (project admin)
+      description: Also works on archived projects ("delete permanently"); cascades like a normal delete.
+      responses:
+        "204": { description: Deleted }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /projects/archived:
+    get:
+      tags: [Project archive]
+      summary: List archived projects
+      description: Archived projects of the active workspace the caller administers, newest first (empty for everyone else).
+      responses:
+        "200":
+          description: Archived projects
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/ArchivedProject" } }
+  /projects/{id}/archive:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [Project archive]
+      summary: Archive a project
+      description: "`403` below project admin, `404` for outsiders or when already archived."
+      responses:
+        "200":
+          description: Archived
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ArchivedProject" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /projects/{id}/restore:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [Project archive]
+      summary: Restore an archived project
+      description: '`400 "Project is not archived"` for a live project; `403` below admin.'
+      responses:
+        "200":
+          description: Restored
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Project" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /projects/{id}/members:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [Project access]
+      summary: Grant project access (upsert)
+      description: The member must be in the workspace.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [member_id, role]
+              properties:
+                member_id: { type: integer }
+                role: { $ref: "#/components/schemas/ProjectRole" }
+      responses:
+        "200":
+          description: Row
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectMember" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /projects/{id}/members/{member_id}:
+    parameters:
+      - { $ref: "#/components/parameters/Id" }
+      - { $ref: "#/components/parameters/MemberId" }
+    put:
+      tags: [Project access]
+      summary: Change a member's project role
+      description: 404 if the member has no row.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { $ref: "#/components/schemas/ProjectRole" }
+      responses:
+        "200":
+          description: Row
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectMember" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Project access]
+      summary: Remove project access
+      description: Task assignments are kept.
+      responses:
+        "204": { description: Removed }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /projects/{id}/fields:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [Custom properties]
+      summary: Create a custom property
+      description: "Option ids: the client may send them, the server fills missing ones."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, kind]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                kind: { $ref: "#/components/schemas/FieldKind" }
+                options: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/FieldOptionInput" } }
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Field" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /fields/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    put:
+      tags: [Custom properties]
+      summary: Update a custom property
+      description: "`kind` is immutable."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                options: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/FieldOptionInput" } }
+                position: { type: number }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Field" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Custom properties]
+      summary: Delete a custom property
+      description: Removes its values. App-only (`403` with any API key).
+      responses:
+        "204": { description: Deleted }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /projects/{id}/property-order:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    put:
+      tags: [Property order]
+      summary: Set the property display order
+      description: |
+        Project admin (`403` otherwise, `404` without access). Emits `project_changed`. `null` or `[]` restores the
+        default. Validation (`400`): known keys only (custom fields must belong to this project, canonical
+        `field:<id>`), no duplicates, at most 200 entries.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [order]
+              properties:
+                order: { type: [array, "null"], maxItems: 200, items: { type: string } }
+      responses:
+        "200":
+          description: Stored order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [project_id, property_order]
+                properties:
+                  project_id: { type: integer }
+                  property_order: { type: [array, "null"], items: { type: string } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /projects/prefs:
+    put:
+      tags: [Favourite projects]
+      summary: Replace my favourites and sidebar order
+      description: |
+        Replaces the caller's whole layout in the active workspace in one transaction; no event is emitted
+        (personal). Ids the caller cannot access (other workspace, no access, archived, unknown) are **ignored**, a
+        repeated id keeps its first place, an id in both lists is a favourite, accessible projects that are not
+        named lose their saved place. `400` for more than 2000 ids per list.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [favorites, others]
+              properties:
+                favorites: { type: array, maxItems: 2000, items: { type: integer } }
+                others: { type: array, maxItems: 2000, items: { type: integer } }
+      responses:
+        "200":
+          description: The stored layout
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/ProjectPref" } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /projects/{id}/estimates:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    put:
+      tags: [Cycles & estimates]
+      summary: Set the project's estimate scale (project admin)
+      description: |
+        Emits `project_changed`. Existing estimates are kept when the scale changes (only new writes are
+        validated), so switching back restores them.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [scale]
+              properties:
+                scale: { $ref: "#/components/schemas/EstimateScale" }
+      responses:
+        "200":
+          description: Scale
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [project_id, scale]
+                properties:
+                  project_id: { type: integer }
+                  scale: { $ref: "#/components/schemas/EstimateScale" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ---------------------------------------------------------------- Labels
+  /labels:
+    post:
+      tags: [Labels]
+      summary: Create a label
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LabelInput" }
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Label" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /labels/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    put:
+      tags: [Labels]
+      summary: Update a label
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LabelInput" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Label" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Labels]
+      summary: Delete a label
+      responses:
+        "204": { description: Deleted }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ---------------------------------------------------------------- Tasks
+  /tasks:
+    post:
+      tags: [Tasks]
+      summary: Create a task (project editor+)
+      description: |
+        Defaults: status `todo`, priority `none`, position = max in column + 1024. `state_id` wins over `status`
+        (see "Workflow states"); `estimate` and `cycle_id` are validated as described under "Cycles & estimates".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TaskCreate" }
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /tasks/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    patch:
+      tags: [Tasks]
+      summary: Update a task (project editor+)
+      description: |
+        Any subset of the fields. Explicit `null` clears nullable fields; `label_ids` replaces the set; `fields` is a
+        merge map (`null` value clears). Status change to `done`/`cancelled` sets `completed_at`; away from it
+        clears. Every meaningful change writes a `kind:'event'` activity row like "changed status from To do to In
+        progress". Changing `project_id` moves the task (see "Move, duplicate, templates, import / export").
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TaskPatch" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Tasks, Trash]
+      summary: Move a task to the trash (project editor+)
+      description: |
+        **Soft delete**: the task and its live sub-tasks move to the project trash; emits one `task_deleted` per
+        task + `trash_changed`.
+      responses:
+        "204": { description: Trashed }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /tasks/{id}/activity:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      tags: [Tasks]
+      summary: Task updates and comments (viewer+)
+      responses:
+        "200":
+          description: Activity
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updates, comments]
+                properties:
+                  updates:
+                    description: "`note` + `event` items, chronological."
+                    type: array
+                    items: { $ref: "#/components/schemas/ActivityItem" }
+                  comments:
+                    description: Replies included, flat.
+                    type: array
+                    items: { $ref: "#/components/schemas/Comment" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /tasks/{id}/updates:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [Tasks]
+      summary: Post a status note (project editor+)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: { type: string }
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ActivityItem" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /tasks/{id}/private-description:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      tags: [Tasks]
+      summary: Read the private description (project editor+, never Clients)
+      responses:
+        "200":
+          description: Content
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContentBody" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [Tasks]
+      summary: Write the private description (project editor+, never Clients)
+      description: Emits `private_description_changed`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ContentBody" }
+      responses:
+        "200":
+          description: Content
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContentBody" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ---------------------------------------------------------------- Comments
+  /tasks/{id}/comments:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [Comments]
+      summary: Comment on a task (project viewer+)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: { type: string, description: "TipTap JSON string, ≤ 64 KB." }
+                parent_id: { type: [integer, "null"] }
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Comment" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /comments/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    patch:
+      tags: [Comments]
+      summary: Edit a comment (author only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: { type: string }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Comment" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Comments]
+      summary: Delete a comment
+      description: Author, project admin or workspace Admin; replies go with it.
+      responses:
+        "204": { description: Deleted }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /comments/{id}/reactions:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [Comments]
+      summary: Toggle an emoji reaction
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [emoji]
+              properties:
+                emoji: { type: string, description: "Emoji only, ≤ 32 bytes." }
+      responses:
+        "200":
+          description: Updated comment
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Comment" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ---------------------------------------------------------------- Watchers
+  /tasks/{id}/watchers:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      tags: [Watchers]
+      summary: List watchers (viewer+)
+      responses:
+        "200":
+          description: Watchers
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Watchers" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /tasks/{id}/watchers/{member_id}:
+    parameters:
+      - { $ref: "#/components/parameters/Id" }
+      - { $ref: "#/components/parameters/MemberId" }
+    put:
+      tags: [Watchers]
+      summary: Subscribe a member
+      description: |
+        Yourself: viewer+; someone else: editor+, and they need project access (`400 "That person has no access to
+        this project"` — no row is ever written for someone outside the project or workspace).
+      responses:
+        "200":
+          description: Watchers
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Watchers" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Watchers]
+      summary: Unsubscribe a member
+      description: Same permission rules as subscribing.
+      responses:
+        "200":
+          description: Watchers
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Watchers" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ---------------------------------------------------------------- Trash
+  /projects/{id}/trash:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      tags: [Trash]
+      summary: List trashed tasks (editor+)
+      description: Roots of each deletion, newest first, max 500.
+      responses:
+        "200":
+          description: Trash
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/TrashItem" } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /tasks/{id}/restore:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [Trash]
+      summary: Restore a trashed task (editor+)
+      description: |
+        Restores the sub-tasks deleted together with it (emits `task_changed` each); a sub-task whose parent is
+        still trashed is detached. Writes a "restored the task" event.
+      responses:
+        "200":
+          description: Restored
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /tasks/{id}/permanent:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    delete:
+      tags: [Trash]
+      summary: Permanently delete a trashed task (project admin)
+      description: The task must be in the trash. Hard delete (cascades, files swept).
+      responses:
+        "204": { description: Deleted }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ---------------------------------------------------------------- Saved views
+  /projects/{id}/views:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [Saved views]
+      summary: Create a saved view (viewer+; shared needs editor+)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, config]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                config: { type: object }
+                shared: { type: boolean }
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SavedView" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /views/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    put:
+      tags: [Saved views]
+      summary: Update a saved view
+      description: |
+        Owner, or a project admin for shared views (others: 403; private views of others: 404). Sharing needs editor+.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                config: { type: object }
+                shared: { type: boolean }
+                position: { type: number }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SavedView" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Saved views]
+      summary: Delete a saved view
+      description: Owner, or a project admin for shared views.
+      responses:
+        "204": { description: Deleted }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ---------------------------------------------------------------- Attachments
+  /tasks/{id}/attachments:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      tags: [Attachments]
+      summary: List task attachments
+      description: Oldest first.
+      responses:
+        "200":
+          description: Attachments
+          headers:
+            X-Max-Upload-Bytes:
+              description: Per-file limit (`ARNOTES_MAX_UPLOAD_MB`, default 25).
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/Attachment" } }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      tags: [Attachments]
+      summary: Upload attachments
+      description: |
+        One or more file parts (any field name; non-file parts ignored; max 20 files). Streamed to disk;
+        all-or-nothing per request. A file over the limit → `413`; the whole request body is capped at limit + 1 MB.
+        Filenames are sanitised (path and control/bidi chars stripped, ≤ 200 chars). `mime` comes from the
+        extension; png/jpeg/gif/webp must also match their magic bytes or they are stored as
+        `application/octet-stream`. Writes an `event` activity row ("attached x.pdf").
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties:
+                type: string
+                format: binary
+      responses:
+        "200":
+          description: Uploaded
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/Attachment" } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+  /attachments/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      tags: [Attachments]
+      summary: Download an attachment
+      description: |
+        png/jpeg/gif/webp are served `inline` with their type (unless `download=1`); everything else as
+        `application/octet-stream` + `Content-Disposition: attachment`. Always `X-Content-Type-Options: nosniff`,
+        `Content-Security-Policy: sandbox…`, `Cache-Control: private, max-age=3600`.
+      parameters: [{ $ref: "#/components/parameters/Download" }]
+      responses:
+        "200": { $ref: "#/components/responses/File" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Attachments]
+      summary: Delete an attachment
+      description: Uploader, project editor/admin, or workspace Admin. Writes an event row ("removed attachment x.pdf").
+      responses:
+        "204": { description: Deleted }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ---------------------------------------------------------------- Workflow states / relations / cycles
+  /projects/{id}/states:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [Workflow states]
+      summary: Create a workflow state
+      description: Max 50 per project; default position = after the last state of the same category.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, category]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 50 }
+                color: { $ref: "#/components/schemas/Color" }
+                category: { $ref: "#/components/schemas/StateCategory" }
+                position: { type: number }
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectState" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /states/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    put:
+      tags: [Workflow states]
+      summary: Update a workflow state
+      description: A category change re-derives `status`/`completed_at` of the state's tasks.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 1, maxLength: 50 }
+                color: { $ref: "#/components/schemas/Color" }
+                category: { $ref: "#/components/schemas/StateCategory" }
+                position: { type: number }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectState" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Workflow states]
+      summary: Delete a workflow state
+      description: |
+        `move_to` (another state of the same project) is required when tasks use the state
+        (`400 "Choose a state to move its N tasks to"`); moved tasks get an activity event. A project must keep
+        ≥ 1 state, ≥ 1 open and ≥ 1 completed state (`400`).
+      parameters:
+        - { name: move_to, in: query, schema: { type: integer } }
+      responses:
+        "204": { description: Deleted }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /tasks/{id}/relations:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [Task relations]
+      summary: Link two tasks
+      description: |
+        `blocked_by` is stored as the inverse `blocks`. Editor on this task's project, viewer+ on the related task's
+        project (same workspace). `409 "These tasks are already linked"` when the pair has any relation;
+        self-relations `400`; max 200 per task.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [related_id, kind]
+              properties:
+                related_id: { type: integer }
+                kind: { type: string, enum: [blocks, blocked_by, relates_to, duplicate_of] }
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskRelation" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /relations/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    delete:
+      tags: [Task relations]
+      summary: Remove a link
+      description: Viewer+ on both tasks, editor on at least one.
+      responses:
+        "204": { description: Deleted }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /projects/{id}/cycles:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [Cycles & estimates]
+      summary: Create a cycle (project editor+)
+      description: "`end_date ≥ start_date`, max 500 per project; overlapping cycles are allowed."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, start_date, end_date]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 80 }
+                start_date: { type: string, format: date }
+                end_date: { type: string, format: date }
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Cycle" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /cycles/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    put:
+      tags: [Cycles & estimates]
+      summary: Update a cycle (editor+)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 1, maxLength: 80 }
+                start_date: { type: string, format: date }
+                end_date: { type: string, format: date }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Cycle" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Cycles & estimates]
+      summary: Delete a cycle (project admin)
+      description: Its tasks stay, with `cycle_id = null`.
+      responses:
+        "204": { description: Deleted }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /cycles/{id}/complete:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [Cycles & estimates]
+      summary: Complete a cycle (editor+)
+      description: |
+        Sets `completed_at` and moves the cycle's unfinished tasks (not done/cancelled, not trashed) to `move_to`
+        (another not-completed cycle of the same project) or out of any cycle; each moved task gets an activity
+        event. Completing twice → `400`.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                move_to: { type: [integer, "null"] }
+      responses:
+        "200":
+          description: Completed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cycle, moved]
+                properties:
+                  cycle: { $ref: "#/components/schemas/Cycle" }
+                  moved: { type: integer, description: Number of tasks moved. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ---------------------------------------------------------------- Move, duplicate, templates, import / export
+  /tasks/{id}/duplicate:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [Move, duplicate, templates, import / export]
+      summary: Duplicate a task
+      description: |
+        Viewer+ on the source, editor+ on the target project. `project_id` defaults to the task's project (title
+        becomes `"… (copy)"`, a sub-task stays under its parent); another project keeps the title and drops the
+        parent. `include_subtasks` defaults to `true` (live sub-tasks, all levels, max 500 → `400`). Copied:
+        description, priority, dates, labels, custom fields (mapped as for a move), state (same state in the same
+        project, else by category), assignee (only if they can see the target project), estimate (in another
+        project only if it fits its scale), cycle (same project only, and only while that cycle is not completed).
+        **Not** copied: comments, attachments, relations, watchers, private notes, activity. The copy gets
+        `duplicated from WEB-3`, `created_by` = caller, is placed at the end of its column, and is announced like a
+        normal create (`task_changed` per task, inbox assigned/mention notifications).
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                project_id: { type: integer }
+                include_subtasks: { type: boolean, default: true }
+      responses:
+        "200":
+          description: The copy
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskWithSubtasks" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /projects/{id}/templates:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      tags: [Move, duplicate, templates, import / export]
+      summary: List task templates (editor+)
+      description: By name. Viewers/Clients get `403`.
+      responses:
+        "200":
+          description: Templates
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/TaskTemplate" } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      tags: [Move, duplicate, templates, import / export]
+      summary: Create a task template (editor+)
+      description: |
+        With `task_id` (a task of this project) the payload is built from it ("Save as template"): closed statuses
+        reset to `todo`, no dates, direct live sub-tasks (≤ 50) if `include_subtasks` (default true). Otherwise
+        `payload` (missing keys default; validated: priority/status, label ids in the workspace, property values
+        valid for the project, assignee with access → `400`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 80 }
+                task_id: { type: integer }
+                include_subtasks: { type: boolean, default: true }
+                payload: { $ref: "#/components/schemas/TemplatePayload" }
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskTemplate" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /templates/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    put:
+      tags: [Move, duplicate, templates, import / export]
+      summary: Update a task template
+      description: Creator (still editor+) or project admin; others `403`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 1, maxLength: 80 }
+                payload: { $ref: "#/components/schemas/TemplatePayload" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskTemplate" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Move, duplicate, templates, import / export]
+      summary: Delete a task template
+      description: Creator (still editor+) or project admin; others `403`.
+      responses:
+        "204": { description: Deleted }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /templates/{id}/use:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [Move, duplicate, templates, import / export]
+      summary: Create a task from a template (editor+)
+      description: |
+        Title = `title` ‖ payload title ‖ template name. References that went stale (deleted labels/properties/
+        options, an assignee who lost access) are skipped, not errors. Writes a `created from template "X"` event.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string }
+                state_id: { type: integer }
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskWithSubtasks" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /projects/{id}/export:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      tags: [Move, duplicate, templates, import / export]
+      summary: Export a project's tasks (viewer+)
+      description: |
+        File download (`Content-Disposition: attachment; filename="web-tasks.csv"`). Trashed tasks and private
+        notes are excluded; ordered by key.
+        - CSV: UTF-8 with BOM, CRLF. Columns `Key, Title, Description (plain text, one line per block), Status
+          (state name), Priority, Assignee (email), Start date, Due date, Labels (", "-separated), Parent (key),
+          Created, Completed`, then one column per custom property (select → option label, multi-select → labels
+          joined by ", ", person → email, checkbox → true/false). **Injection-safe:** every cell starting with `=`,
+          `+`, `-`, `@` (or tab / CR) is prefixed with a single quote (`'=SUM(A1)`, `'-4`). The importer strips that
+          quote again, so exports round-trip.
+        - JSON: `{format:"arnotes-project", version:1, exported_at, project, states, properties, tasks:[{key, title,
+          description (plain), description_doc (TipTap object), status, state, priority, assignee (email),
+          start_date, due_date, labels (names), parent (key), created_at, completed_at, fields:{name: value}}]}` —
+          raw values, no CSV escaping.
+      parameters:
+        - { name: format, in: query, schema: { type: string, enum: [csv, json], default: csv } }
+      responses:
+        "200":
+          description: Export file
+          headers:
+            Content-Disposition: { schema: { type: string } }
+          content:
+            text/csv:
+              schema: { type: string }
+            application/json:
+              schema: { type: object }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /projects/{id}/import:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [Move, duplicate, templates, import / export]
+      summary: Import tasks from CSV (editor+)
+      description: |
+        The whole file is in the JSON body (≤ 1 MB, ≤ 5,000 data rows, ≤ 100 columns; else `400`). RFC 4180 parser
+        (quotes, embedded newlines, BOM, delimiter `,` `;` or tab detected from the header).
+        - Without `mapping`: parse only → `columns`, first 5 rows in `sample`, `suggested` mapping (by header names),
+          `total`.
+        - With `mapping` (`title` required; column indexes must exist; property ids must belong to the project →
+          `400`) every row is validated server-side and either **created** or **skipped** (never partially): title
+          1–500 chars; description plain text → paragraphs; status = state name (case-insensitive) or
+          `todo/in progress/done/…` → that category's first state (blank → first `unstarted` state); priority
+          `urgent|high|medium|low|none` (blank = none); assignee = email of a workspace member **with access to the
+          project**; dates real `YYYY-MM-DD`; labels split on `, ; |`, unknown labels are an error unless
+          `create_labels` (then created, max 500 labels, 20 per task); mapped properties parsed per kind (select by
+          label, checkbox yes/no/true/false, numbers, dates, urls `http(s)/mailto`, person by email). A leading `'`
+          before `= + - @` is removed. Sub-tasks/parents are not imported.
+        - `dry_run: true` validates and returns the same report without writing (`created` = rows that would be
+          created).
+        - One transaction; created tasks get the event `created from a CSV import`, no inbox notifications. Emits a
+          single `tasks_imported {project_id, count}` (clients refetch) instead of one `task_changed` per row.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [csv]
+              properties:
+                csv: { type: string }
+                mapping: { $ref: "#/components/schemas/ImportMapping" }
+                dry_run: { type: boolean }
+                create_labels: { type: boolean }
+      responses:
+        "200":
+          description: Report
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ImportReport" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ---------------------------------------------------------------- Members
+  /members:
+    post:
+      tags: [Members]
+      summary: Create a member account (Admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, color, role, password]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                email: { type: string, format: email }
+                color: { $ref: "#/components/schemas/Color" }
+                role: { $ref: "#/components/schemas/GroupRole" }
+                password: { type: string, minLength: 8, maxLength: 256 }
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Member" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /members/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    put:
+      tags: [Members]
+      summary: Change a member's workspace role (Admin)
+      description: Demoting the group's last Admin (incl. yourself) → `400 "A workspace needs at least one Admin"`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { $ref: "#/components/schemas/GroupRole" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Member" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Members]
+      summary: Remove a member from the workspace (Admin)
+      description: |
+        Same clean-up as leaving: project access, inbox rows, MCP tokens; the member's sessions move to another
+        workspace of theirs or none.
+      responses:
+        "204": { description: Removed }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ---------------------------------------------------------------- Profile
+  /me:
+    get:
+      tags: [Profile]
+      summary: My profile
+      description: "`role` = role in the active workspace."
+      responses:
+        "200":
+          description: Me
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Member" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    put:
+      tags: [Profile]
+      summary: Update my profile
+      description: |
+        Partial; `status_until: null` = never clears, otherwise any ISO-8601 datetime (e.g.
+        `new Date().toISOString()`), stored as UTC. Emits `member_changed` to every workspace of the member.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                color: { $ref: "#/components/schemas/Color" }
+                status: { $ref: "#/components/schemas/MemberStatus" }
+                status_text: { type: string, maxLength: 80 }
+                status_until: { type: [string, "null"], format: date-time }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Member" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /me/password:
+    put:
+      tags: [Profile]
+      summary: Change my password
+      description: |
+        `400 "Current password is incorrect"`; `429 "Too many password attempts. Try again in N seconds."` after 5
+        attempts (then 1 per minute). Signs the member out of every other session (current one stays) and revokes
+        all of their MCP tokens.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current, new]
+              properties:
+                current: { type: string }
+                new: { type: string, minLength: 8, maxLength: 256 }
+      responses:
+        "204": { description: Changed }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+  /me/scratchpad:
+    get:
+      tags: [Profile]
+      summary: My Home scratchpad
+      description: |
+        The personal Home scratchpad (TipTap JSON string, `''` + `updated_at: null` when never saved) of the
+        signed-in member in the **active workspace** (`server/src/scratchpad.rs`, table `member_scratchpads`, PK
+        member + group). Private to its owner; Clients have one too.
+      responses:
+        "200":
+          description: Scratchpad
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Scratchpad" }
+    put:
+      tags: [Profile]
+      summary: Save my Home scratchpad
+      description: Upsert. `400` over 100 KB. No realtime event.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ContentBody" }
+      responses:
+        "200":
+          description: Scratchpad
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Scratchpad" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  # ---------------------------------------------------------------- Inbox
+  /inbox:
+    get:
+      tags: [Inbox]
+      summary: List notifications
+      description: Newest first, max 300.
+      parameters:
+        - { name: filter, in: query, schema: { type: string, enum: [all, unread, mentions, assigned], default: all } }
+        - { name: archived, in: query, schema: { type: string, enum: ["0", "1", all], default: "0" } }
+      responses:
+        "200":
+          description: Notifications
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [notifications, unread]
+                properties:
+                  notifications: { type: array, items: { $ref: "#/components/schemas/Notification" } }
+                  unread: { type: integer }
+  /inbox/count:
+    get:
+      tags: [Inbox]
+      summary: Unread count
+      description: Unread + unarchived, accessible only.
+      responses:
+        "200": { $ref: "#/components/responses/UnreadCount" }
+  /inbox/read:
+    post:
+      tags: [Inbox]
+      summary: Mark notifications read (or unread)
+      description: "`unread: true` marks unread."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ids: { type: array, items: { type: integer } }
+                all: { type: boolean }
+                unread: { type: boolean }
+      responses:
+        "200": { $ref: "#/components/responses/UnreadCount" }
+  /inbox/archive:
+    post:
+      tags: [Inbox]
+      summary: Archive notifications
+      description: Also marks them read.
+      requestBody: { $ref: "#/components/requestBodies/Ids" }
+      responses:
+        "200": { $ref: "#/components/responses/UnreadCount" }
+  /inbox/unarchive:
+    post:
+      tags: [Inbox]
+      summary: Unarchive notifications
+      requestBody: { $ref: "#/components/requestBodies/Ids" }
+      responses:
+        "200": { $ref: "#/components/responses/UnreadCount" }
+
+  # ---------------------------------------------------------------- Realtime
+  /ws:
+    get:
+      tags: [Realtime]
+      summary: Realtime websocket
+      description: |
+        Websocket upgrade; only events of the socket's active group. Server: `server/src/realtime.rs`, client
+        `src/stores/realtime.ts`.
+
+        **Auth** = session cookie at upgrade (+ Origin check; API keys get `403`). The server re-checks the session
+        and group membership every 30 s, before relaying if the last check is > 5 s old, and immediately on
+        `member_changed/group_changed/project_*` events; it closes with **4401** (session ended) or **4403** (no
+        longer in the workspace). Idle sockets (no message for 90 s) are closed (1001); clients ping every 25 s.
+        During graceful shutdown sockets close with `1001 "server shutting down"` and new upgrades get `503`.
+
+        **Mutation events.** Every mutation emits `{type, group_id, ...}` with type in: `task_changed, task_deleted,
+        project_changed, project_deleted, member_changed, field_changed, label_changed, group_changed, group_deleted,
+        comment, task_update, private_description_changed, attachments_changed, project_access_changed,
+        project_archived, project_restored, watchers_changed, trash_changed, view_changed, state_changed,
+        relation_changed, note, note_comment, cycle_changed, template_changed, tasks_imported, ai_config_changed`
+        (`attachments_changed` carries `task_id`, `project_id`; `project_access_changed` carries `project_id`,
+        `member_id`). Each event carries `actor_id` (member id who caused it).
+        - `task_changed` includes the full serialized `task` (clients replace it without refetching);
+          `task_deleted` carries `task_id`; `comment` carries `comment` (or `comment_id` + `deleted:true`);
+          `task_update` carries `update`.
+        - Personal events carry `target_member_id` and are only delivered to that member's sockets: `notification`
+          `{type:'notification', group_id, target_member_id, member_id, notification_id?, kind?, task_id?,
+          project_id?, actor_id, read_sync?}` (`read_sync:true` = read/archive state changed in another tab; just
+          refetch).
+        - Project ACL on the socket: events with a `project_id` are only delivered to members who can access that
+          project (`access::member_has_project_access`, cached per socket and dropped on
+          `project_changed/project_deleted/member_changed/project_access_changed`). `project_deleted` and
+          `project_access_changed` are group-wide so a member who just lost access still learns about it (ids only).
+        - Events with `"audience":"employees"` (workspace notes) are only delivered to workspace Admins/Members,
+          never to Clients (`Event::employees_only`).
+
+        **Server → client**, besides the mutation events:
+        - `{type:"hello", group_id, member_id}` — first frame.
+        - `{type:"presence_state", group_id, online:[{member_id, task_id|null, project_id|null}]}` — sent to a new
+          socket immediately and to the whole group whenever it changes (connect / disconnect / presence). One entry
+          per member (their most recently updated socket; several sockets per member are fine). task/project ids the
+          recipient cannot access are nulled.
+        - `{type:"typing", group_id, actor_id, task_id, project_id, target:"comment", active}` — `active:false` =
+          stopped.
+        - `{type:"draft", group_id, actor_id, task_id, project_id, field:"description"|"title", content}` — live,
+          unsaved content (description = TipTap JSON string). Clients expire it ~5 s after the last one, or when a
+          `task_changed` from the same actor saves the same value. Live `draft` relays require project editor+.
+        - `{type:"pong"}`; `{type:"resync", group_id}` — the socket lagged and missed events: refetch the snapshot.
+
+        **Client → server** (ephemeral, never persisted; JSON text frames):
+        - `{type:"presence", task_id?: number|null, project_id?: number|null}` — what I am looking at.
+        - `{type:"typing", task_id, target:"comment", active?: boolean}` — throttled by the client to one per 2 s.
+        - `{type:"draft", task_id, field:"description"|"title", content}` — throttled to one per 250 ms (trailing).
+        - `{type:"ping"}` → `pong`.
+
+        **Rules**: frames > 272 KB are rejected by the websocket layer; presence/typing/ping > 4 KB, title drafts
+        > 2 KB and description drafts > 256 KB are ignored, as is anything unparsable or unknown. Rate limit: token
+        bucket of 30 messages/s per socket (excess dropped; > 300 consecutive drops closes with 1008).
+        `task_id`/`project_id` must belong to the socket's group and be accessible to the member; drafts need
+        project editor+ (Clients never). Relayed events are stamped with `actor_id` + `group_id`, delivered only
+        inside the group (and the project ACL), and never echoed to the sending socket.
+      security:
+        - cookieAuth: []
+      responses:
+        "101": { description: Switching protocols }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { description: Server shutting down }
+
+  # ---------------------------------------------------------------- Search
+  /search:
+    get:
+      tags: [Search]
+      summary: Global search
+      description: |
+        `server/src/search/`. Any signed-in member of the active workspace; 60 burst / 10 per s per member → `429`.
+        One in-memory index over tasks (key `WR-12`, title, description plain text, labels, state, assignee, and
+        custom property values: text, URL and number values and select / multi-select option labels, indexed after
+        the description so they appear in the snippet), comments (text + author), notes (title, text, `#tags`) and
+        projects (name, identifier, description). Private task descriptions are never indexed.
+
+        - **Matching**: lowercase + diacritics folding (`é`→`e`, `ß`→`ss`), split on non letters/digits. Every word
+          must match (when no document matches all words, the documents matching the most words are returned). The
+          last word also matches as a prefix; with `fuzzy=auto` (default) words of ≥ 4 chars allow 1 typo, ≥ 8 chars
+          2 typos (the last word also against term prefixes: `plumbn` → `plumbing`); a typo in the first letter
+          counts as two (`gmail` does not match `mail`). `fuzzy=off` = exact/prefix only. `"quoted words"` must
+          appear side by side in that order in one field, exactly (no typos, never relaxed by the partial fallback;
+          while the closing quote is missing the last word is a prefix); curly quotes work too. A query that is a
+          task key (`WR-12`) puts that task first; a query starting with a number (`105`, `105 login`) puts the tasks
+          numbered 105 (any project, still matching the other words) first.
+        - **Ranking**: fewer typos first, then BM25 with field boosts (title 3 · key 2.5 · tags 2 · body 1 ·
+          state/assignee/author 0.5; comments ×0.8) times a proximity boost (up to ×3 when the matched words sit
+          side by side in one field, less the further apart they are), a small recency boost, then `updated_at`.
+          Body snippets centre on the passage with the most different matched words.
+        - **Filters**: `types` (default all), `project_id` (everything outside that project is dropped, incl.
+          workspace/private notes), `tags` (`#` optional; applies to notes and task labels, comments/projects are
+          dropped; prefix-expanding like the Notes page: `sani` matches `#sanitairkamer`, `work` matches
+          `#work/client`; all tags must match). `tags` without `q` lists the tagged notes/tasks newest first; no `q`
+          and no `tags` → no hits.
+        - **Access** (same rules as the rest of the API): tasks/comments/projects only in `accessible_project_ids`
+          (archived projects excluded, Clients only their granted projects); comments only while their task is live;
+          notes by the notes rules (author · workspace notes for Admin/Member · project notes with project access;
+          project notes of archived projects hidden for everyone); trashed tasks and notes are not indexed; other
+          workspaces never.
+        - **Freshness**: writes are visible to the next search (the query catches up with the `search_changes` log
+          first).
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 200 } }
+        - name: types
+          in: query
+          description: Comma-separated subset of `task,comment,note,project`.
+          schema: { type: string }
+        - { name: project_id, in: query, schema: { type: integer } }
+        - name: tags
+          in: query
+          description: Comma-separated tags (`#` optional).
+          schema: { type: string }
+        - { name: fuzzy, in: query, schema: { type: string, enum: [auto, "off"], default: auto } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 1000, default: 0 } }
+      responses:
+        "200":
+          description: Results
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SearchResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+
+  # ---------------------------------------------------------------- Notes
+  /notes:
+    get:
+      tags: [Notes]
+      summary: List visible notes
+      description: Not deleted, newest `updated_at` first (max 5000).
+      responses:
+        "200":
+          description: Notes
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/NoteSummary" } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Notes]
+      summary: Create a note
+      description: "`project_id` without `visibility` implies `'project'`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string, maxLength: 200 }
+                content: { type: string }
+                visibility: { $ref: "#/components/schemas/NoteVisibility" }
+                project_id: { type: [integer, "null"] }
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Note" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /notes/tags:
+    get:
+      tags: [Notes]
+      summary: Tags over visible notes
+      description: Most used first, then alphabetical.
+      responses:
+        "200":
+          description: Tags
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [tag, count]
+                  properties:
+                    tag: { type: string }
+                    count: { type: integer }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /notes/search:
+    get:
+      tags: [Notes]
+      summary: Full-text note search (FTS5)
+      description: |
+        FTS5 over title, plain text and tags; every word of `q` is a required prefix term, diacritics folded; best
+        match first, max 50. `snippet` is plain text with matches wrapped in `\u0001…\u0002`. Empty `q` → `[]`.
+        Still works; the web app uses `/search?types=note` instead.
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Hits
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/NoteSearchHit" } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /notes/trash:
+    get:
+      tags: [Notes]
+      summary: Trashed notes I may manage
+      description: My notes; Admins also every non-private note. Latest first, max 500.
+      responses:
+        "200":
+          description: Trash
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/TrashedNote" } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /notes/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      tags: [Notes]
+      summary: Read a note
+      responses:
+        "200":
+          description: Note
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Note" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Notes]
+      summary: Update a note
+      description: |
+        Partial. `pinned` needs edit rights and does not bump `updated_at`; text/visibility changes do. A non-null
+        `project_id` without `visibility` implies `'project'`; moving to `private`/`workspace` clears `project_id`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string, maxLength: 200 }
+                content: { type: string }
+                pinned: { type: boolean }
+                visibility: { $ref: "#/components/schemas/NoteVisibility" }
+                project_id: { type: [integer, "null"] }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Note" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Notes]
+      summary: Move a note to the trash
+      description: Soft delete; hidden from list, tags, search and `GET`.
+      responses:
+        "204": { description: Trashed }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /notes/{id}/restore:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [Notes]
+      summary: Restore a trashed note
+      description: "`404` unless trashed and manageable."
+      responses:
+        "200":
+          description: Restored
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Note" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /notes/{id}/permanent:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    delete:
+      tags: [Notes]
+      summary: Permanently delete a trashed note
+      description: |
+        The note must be in the trash, else `400 "Move the note to the trash first"`; its attachment files are
+        deleted immediately. Trashed notes are purged after `ARNOTES_TRASH_DAYS` (default 30) by the hourly job.
+      responses:
+        "204": { description: Deleted }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /notes/{id}/attachments:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [Notes]
+      summary: Upload a note attachment (edit rights)
+      description: |
+        **One** file part. Same storage, size limit (`ARNOTES_MAX_UPLOAD_MB`, `413`), filename sanitising and MIME
+        detection as task attachments.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties:
+                type: string
+                format: binary
+      responses:
+        "200":
+          description: Uploaded
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NoteAttachment" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+  /note-attachments/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      tags: [Notes]
+      summary: Download a note attachment
+      description: |
+        Same hardened headers as `GET /attachments/{id}` (only vetted png/jpeg/gif/webp inline; `nosniff`;
+        `CSP: sandbox`). Allowed for anyone who can see the note (trashed notes: whoever may manage them); otherwise
+        `404`.
+      parameters: [{ $ref: "#/components/parameters/Download" }]
+      responses:
+        "200": { $ref: "#/components/responses/File" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ---------------------------------------------------------------- Note comments
+  /notes/{id}/comments:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      tags: [Note comments]
+      summary: List a note's comments
+      description: Oldest first.
+      responses:
+        "200":
+          description: Comments
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/NoteComment" } }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      tags: [Note comments]
+      summary: Comment on a note
+      description: |
+        `anchor` must match the id rule (`400`) and be unused on this note (`409`); a longer `quote` is cut to 500
+        chars. Max 2000 comments per note.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              properties:
+                anchor: { type: [string, "null"], pattern: "^[A-Za-z0-9_-]{6,40}$" }
+                quote: { type: string }
+                body: { type: string, minLength: 1, maxLength: 5000 }
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NoteComment" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /note-comments/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    patch:
+      tags: [Note comments]
+      summary: Edit or resolve a note comment
+      description: |
+        `resolved: true` sets `resolved_at`/`resolved_by`, `false` clears them; unchanged values are no-ops.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                body: { type: string, minLength: 1, maxLength: 5000 }
+                resolved: { type: boolean }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NoteComment" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Note comments]
+      summary: Delete a note comment
+      description: Removing the anchor mark from the content is the client's job (a normal note PATCH).
+      responses:
+        "204": { description: Deleted }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ---------------------------------------------------------------- AI
+  /ai/config:
+    get:
+      tags: [AI]
+      summary: AI availability for the active workspace
+      description: "`enabled: false` for Clients and without a workspace."
+      responses:
+        "200":
+          description: Config
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, model]
+                properties:
+                  enabled: { type: boolean }
+                  model: { type: [string, "null"] }
+  /ai/stream:
+    post:
+      tags: [AI]
+      summary: Stream a Markdown completion
+      description: |
+        Chunked stream of **Markdown** deltas (only the upstream `choices[0].delta.content`). If the upstream fails
+        mid-stream the body is aborted (the client's read errors). `language` is only a fallback hint when the input
+        has no language (e.g. empty note).
+        - `improve` (needs `text`, else `400`): the system prompt is the workspace's improve prompt (default:
+          "Improve the grammar of the given text in the same language the text was given. Only respond with the
+          improved text. …"), the user message is `text` alone (`context` is ignored).
+        - Rewrite actions (need `text`, else `400`; `context` = surrounding document, reference only):
+          `fix-spelling`, `shorter`, `longer`, `simplify`, `professional`, `casual`, `translate` (`instruction` =
+          target language, required), `to-checklist` (`- [ ] …` lines).
+        - Generative actions (work on `text`, or `context` without a selection): `summarize`, `continue`, `outline`,
+          `brainstorm`, `explain`, `custom` (`instruction` required).
+        - `ask`: answers the question in `instruction` (or `text`) concisely using only `context`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [improve, fix-spelling, shorter, longer, simplify, professional, casual, translate,
+                    to-checklist, summarize, continue, outline, brainstorm, explain, custom, ask]
+                text: { type: string, maxLength: 24000 }
+                context: { type: string, maxLength: 24000 }
+                instruction: { type: string, maxLength: 2000 }
+                language: { type: string }
+      responses:
+        "200":
+          description: Markdown stream
+          content:
+            text/plain:
+              schema: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /ai/json:
+    post:
+      tags: [AI]
+      summary: Structured AI action
+      description: |
+        Strict JSON, validated and sanitized server-side (`502` when unusable): `suggest-tags` → `{tags: string[]}`
+        (lowercase, `#`-less, valid tag pattern, unique, ≤ 8) · `extract-tasks` → `{tasks: {title, description}[]}`
+        (≤ 20; title single line ≤ 200 chars, description ≤ 2000) · `title` → `{title}` (≤ 200 chars). Empty
+        `context` → `400`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, context]
+              properties:
+                action: { type: string, enum: [suggest-tags, extract-tasks, title] }
+                context: { type: string, minLength: 1, maxLength: 24000 }
+      responses:
+        "200":
+          description: Result
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [tags]
+                    properties:
+                      tags: { type: array, maxItems: 8, items: { type: string } }
+                  - type: object
+                    required: [tasks]
+                    properties:
+                      tasks:
+                        type: array
+                        maxItems: 20
+                        items:
+                          type: object
+                          required: [title, description]
+                          properties:
+                            title: { type: string, maxLength: 200 }
+                            description: { type: string, maxLength: 2000 }
+                  - type: object
+                    required: [title]
+                    properties:
+                      title: { type: string, maxLength: 200 }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /workspace/ai:
+    get:
+      tags: [Workspace AI settings]
+      summary: Read the workspace AI settings
+      responses:
+        "200":
+          description: Settings
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AiSettings" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    put:
+      tags: [Workspace AI settings]
+      summary: Update the workspace AI settings
+      description: |
+        A missing field is unchanged; `api_key: null` / `""` removes the key, `model: null` / `""` = default,
+        `reasoning: null` / `"off"` = off (default) or one of `minimal | low | medium | high | xhigh`,
+        `improve_prompt: null` / `""` (or the default text) = default. Validation (`400`): key ≤ 200 printable ASCII
+        characters without spaces, model id `^[a-z0-9._-]+/[A-Za-z0-9._:-]+$`, prompt ≤ 4000 characters. Reasoning
+        is sent to the provider as OpenRouter's `reasoning`: off → `{enabled: false}` (retried as
+        `{effort: "low", exclude: true}` for models that always reason, then without the parameter), a level →
+        `{effort, exclude: true}` (then without). Emits `{type: "ai_config_changed", group_id, actor_id}` to
+        employees (clients refetch `/ai/config`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                api_key: { type: [string, "null"], maxLength: 200 }
+                model: { type: [string, "null"] }
+                reasoning: { type: [string, "null"], enum: ["off", minimal, low, medium, high, xhigh, "", null] }
+                improve_prompt: { type: [string, "null"], maxLength: 4000 }
+      responses:
+        "200":
+          description: Settings
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AiSettings" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /workspace/ai/models:
+    get:
+      tags: [Workspace AI settings]
+      summary: Search OpenRouter's model list
+      description: |
+        OpenRouter's public model list (`GET https://openrouter.ai/api/v1/models`, no key needed), cached in memory
+        for 1 h, invalid ids dropped, sorted by name; every whitespace-separated term of `q` must match the id or
+        name (case-insensitive); ≤ 100 results. `502` when OpenRouter can't be reached.
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Models
+          content:
+            application/json:
+              schema: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/AiModel" } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+
+  # ---------------------------------------------------------------- Workspace connections (agents)
+  /agents:
+    get:
+      tags: [Workspace connections]
+      summary: List workspace connections
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Agents
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/Agent" } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Workspace connections]
+      summary: Create a workspace connection
+      description: Returns the agent plus its `token` (shown once).
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AgentInput" }
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentWithToken" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /agents/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    put:
+      tags: [Workspace connections]
+      summary: Update a workspace connection
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AgentInput" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Agent" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Workspace connections]
+      summary: Delete a workspace connection
+      security:
+        - cookieAuth: []
+      responses:
+        "204": { description: Deleted }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /agents/{id}/key:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [Workspace connections]
+      summary: Rotate a connection's key
+      description: The old key is revoked; the new `token` is shown once.
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: New key
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentWithToken" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ---------------------------------------------------------------- MCP tokens
+  /mcp/tokens:
+    get:
+      tags: [MCP tokens]
+      summary: List my API keys / MCP tokens
+      description: |
+        Own tokens of **every** workspace, not revoked; newest first — a token made while another workspace was
+        active can always be found and revoked; the UI labels those with the workspace name.
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Tokens
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/McpToken" } }
+    post:
+      tags: [MCP tokens]
+      summary: Create an API key / MCP token
+      description: |
+        The token (`arnotes_mcp_` + 43 base64url chars, 256 bits) is returned **only here**. Listed project / note ids
+        must be visible to the caller (400 otherwise); max 20 active tokens per member (400).
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, scopes]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 80 }
+                scopes: { $ref: "#/components/schemas/McpScopes" }
+                expires_in_days: { type: [integer, "null"], minimum: 1, maximum: 365 }
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/McpToken" }
+                  - type: object
+                    required: [token]
+                    properties:
+                      token: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /mcp/tokens/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    delete:
+      tags: [MCP tokens]
+      summary: Revoke a token
+      description: |
+        Own tokens only, else 404. Effective on the next MCP request. A password change (`PUT /me/password`) revokes
+        every token of the member.
+      security:
+        - cookieAuth: []
+      responses:
+        "204": { description: Revoked }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ---------------------------------------------------------------- Operations / system
+  /health:
+    get:
+      tags: [Operations]
+      summary: Liveness
+      description: No DB access; not logged.
+      security: []
+      responses:
+        "200":
+          description: ok
+          content:
+            text/plain:
+              schema: { type: string, const: ok }
+  /ready:
+    get:
+      tags: [Operations]
+      summary: Readiness
+      description: "`503` when the DB query fails or the server is shutting down. Not logged."
+      security: []
+      responses:
+        "200":
+          description: ready
+          content:
+            text/plain:
+              schema: { type: string, const: ready }
+        "503": { description: Not ready }
+  /admin/backup:
+    post:
+      tags: [Operations]
+      summary: Take a backup (instance admin)
+      description: |
+        Writes `VACUUM INTO <backup dir>/arnotes-YYYYMMDD-HHMM.db` and prunes to `ARNOTES_BACKUP_KEEP`. `403` for
+        everyone but the instance admin; `429` beyond 3 per burst / 1 per minute (instance-wide).
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Backup written
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BackupResult" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+  /system/overview:
+    get:
+      tags: [System]
+      summary: Instance overview
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Overview
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SystemOverview" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /system/backups:
+    get:
+      tags: [System]
+      summary: List backups
+      description: Newest first.
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Backups
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [file, bytes, modified, pre_restore]
+                  properties:
+                    file: { type: string }
+                    bytes: { type: integer }
+                    modified: { type: integer, description: Unix seconds. }
+                    pre_restore: { type: boolean }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [System]
+      summary: Take a backup now
+      description: Like `POST /admin/backup` (+ `uploaded` when S3 is configured).
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Backup written
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BackupResult" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+  /system/backups/{file}:
+    parameters: [{ $ref: "#/components/parameters/BackupFile" }]
+    get:
+      tags: [System]
+      summary: Download a backup
+      security:
+        - cookieAuth: []
+      responses:
+        "200": { $ref: "#/components/responses/File" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /system/backups/{file}/restore:
+    parameters: [{ $ref: "#/components/parameters/BackupFile" }]
+    post:
+      tags: [System]
+      summary: Restore a stored backup
+      description: |
+        The file is checked (`400` with a reason otherwise), parked as `arnotes-restore-pending.db` and the server
+        shuts down gracefully; on the next start the current DB is saved as
+        `backups/arnotes-pre-restore-<stamp>-<rand>.db` (never pruned) and replaced. `400` on a demo instance.
+      security:
+        - cookieAuth: []
+      responses:
+        "200": { $ref: "#/components/responses/Restarting" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /system/restore:
+    post:
+      tags: [System]
+      summary: Restore from an uploaded database
+      description: Multipart `file`, ≤ 512 MB. Same checks and restart flow as restoring a stored backup.
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        "200": { $ref: "#/components/responses/Restarting" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+  /system/logs:
+    get:
+      tags: [System]
+      summary: Recent server logs
+      description: |
+        The last 2000 log lines since start (`logbuf.rs`, same `RUST_LOG` filter as stdout), newest first; `level` =
+        that severity or worse, `q` = case-insensitive text match; counts cover the whole buffer.
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: level, in: query, schema: { type: string, enum: [error, warn, info, debug] } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: before, in: query, schema: { type: integer } }
+        - { name: limit, in: query, schema: { type: integer, maximum: 1000, default: 300 } }
+      responses:
+        "200":
+          description: Log lines
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [lines, errors, warnings]
+                properties:
+                  lines:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, time, level, target, message, fields]
+                      properties:
+                        id: { type: integer }
+                        time: { type: integer, description: Unix milliseconds. }
+                        level: { type: string }
+                        target: { type: string }
+                        message: { type: string }
+                        fields: { type: object }
+                  errors: { type: integer }
+                  warnings: { type: integer }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: arnotes_session
+      description: Session cookie set by `POST /auth/login` / `POST /auth/register`.
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: arnotes_mcp_…
+      description: API key / MCP token (see "API keys" above). Cookies are ignored when a key is sent.
+
+  headers:
+    SetSessionCookie:
+      description: "`arnotes_session=…; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000` (+`Secure` over HTTPS)."
+      schema: { type: string }
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer }
+    MemberId:
+      name: member_id
+      in: path
+      required: true
+      schema: { type: integer }
+    InviteToken:
+      name: token
+      in: path
+      required: true
+      description: "`{id}.{secret}` from the invite link."
+      schema: { type: string }
+    BackupFile:
+      name: file
+      in: path
+      required: true
+      schema: { type: string }
+    Download:
+      name: download
+      in: query
+      description: "`1` forces `Content-Disposition: attachment`."
+      schema: { type: string, enum: ["1"] }
+
+  requestBodies:
+    Ids:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ids]
+            properties:
+              ids: { type: array, items: { type: integer } }
+
+  responses:
+    BadRequest:
+      description: Validation error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unauthorized:
+      description: Not signed in, or invalid / expired / revoked key
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Forbidden:
+      description: Role too low, not allowed with this key, or cross-origin request blocked
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: Not found (also returned when the caller has no access — existence is not leaked)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Conflict:
+      description: Conflict
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    PayloadTooLarge:
+      description: Body or file over the limit
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    TooManyRequests:
+      description: Rate limited
+      headers:
+        Retry-After:
+          description: Seconds until the next request is allowed (write limit).
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    BadGateway:
+      description: Upstream failure
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    ServiceUnavailable:
+      description: Not configured
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    File:
+      description: File bytes
+      headers:
+        Content-Disposition: { schema: { type: string } }
+        X-Content-Type-Options: { schema: { type: string, const: nosniff } }
+        Content-Security-Policy: { schema: { type: string } }
+        Cache-Control: { schema: { type: string } }
+      content:
+        application/octet-stream:
+          schema: { type: string, format: binary }
+        image/*:
+          schema: { type: string, format: binary }
+    UnreadCount:
+      description: Unread count
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [unread]
+            properties:
+              unread: { type: integer }
+    Restarting:
+      description: The server restarts to apply the restore
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [restarting]
+            properties:
+              restarting: { type: boolean, const: true }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+
+    Color:
+      type: string
+      pattern: "^#[0-9a-fA-F]{6}$"
+    Status:
+      type: string
+      enum: [backlog, todo, in_progress, in_review, done, cancelled]
+    Priority:
+      type: string
+      enum: [urgent, high, medium, low, none]
+    FieldKind:
+      type: string
+      enum: [text, number, select, multi_select, date, checkbox, url, person]
+    GroupRole:
+      type: string
+      enum: [Admin, Member, Client]
+    ProjectRole:
+      type: string
+      enum: [admin, editor, viewer]
+    MemberStatus:
+      type: string
+      enum: [active, away, busy]
+    EstimateScale:
+      type: string
+      description: "points: 1,2,3,5,8,13 · linear: 0–10 (integers)"
+      enum: ["off", points, linear]
+    StateCategory:
+      type: string
+      enum: [backlog, unstarted, started, review, completed, cancelled]
+    NotificationKind:
+      type: string
+      enum: [assigned, mentioned, commented, status_changed, due_soon]
+    NoteVisibility:
+      type: string
+      enum: [private, workspace, project]
+
+    Member:
+      type: object
+      required: [id, name, email, color, role, status, status_text, status_until]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        email: { type: string, description: "`''` for other people when the caller is a Client." }
+        color: { $ref: "#/components/schemas/Color" }
+        role: { $ref: "#/components/schemas/GroupRole" }
+        status: { $ref: "#/components/schemas/MemberStatus" }
+        status_text: { type: string, maxLength: 80, description: "`''` = none." }
+        status_until:
+          type: [string, "null"]
+          description: UTC `YYYY-MM-DD HH:MM:SS`; the server resets the status when passed (checked every minute).
+        agent: { type: boolean, description: Workspace connection (can't sign in). Only in `GET /workspace`. }
+        hidden: { type: boolean, description: Agent not shown as a member. Only in `GET /workspace`. }
+    AuthOutput:
+      type: object
+      required: [member]
+      properties:
+        member:
+          oneOf:
+            - { $ref: "#/components/schemas/Member" }
+            - { type: "null" }
+        instance_admin: { type: boolean, description: Only present (true) for the instance admin. }
+    Group:
+      type: object
+      required: [id, name, role, cycles_enabled]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        role: { $ref: "#/components/schemas/GroupRole" }
+        cycles_enabled: { type: boolean }
+    ActiveGroup:
+      type: object
+      required: [active_group_id]
+      properties:
+        active_group_id: { type: [integer, "null"] }
+    Invite:
+      type: object
+      required: [id, email, created_at, expires_at, created_by, created_by_name]
+      properties:
+        id: { type: integer }
+        email: { type: [string, "null"] }
+        created_at: { type: string }
+        expires_at: { type: string }
+        created_by: { type: [integer, "null"] }
+        created_by_name: { type: [string, "null"] }
+
+    Notification:
+      type: object
+      required: [id, kind, source, task_id, project_id, actor_id, comment_id, snippet, created_at, read_at, archived_at, task]
+      properties:
+        id: { type: integer }
+        kind: { $ref: "#/components/schemas/NotificationKind" }
+        source:
+          type: string
+          enum: ["", comment, description, tomorrow, today, overdue]
+          description: Where a mention happened; for `due_soon` the stage.
+        task_id: { type: integer }
+        project_id: { type: integer }
+        actor_id: { type: [integer, "null"] }
+        comment_id: { type: [integer, "null"] }
+        snippet:
+          type: string
+          maxLength: 160
+          description: Plain text (mentions as "@Name"); status_changed "To do → Done"; due_soon the due date.
+        created_at: { type: string }
+        read_at: { type: [string, "null"] }
+        archived_at: { type: [string, "null"] }
+        task:
+          type: object
+          required: [id, project_id, seq, title, status, priority, identifier]
+          properties:
+            id: { type: integer }
+            project_id: { type: integer }
+            seq: { type: integer }
+            title: { type: string }
+            status: { $ref: "#/components/schemas/Status" }
+            priority: { $ref: "#/components/schemas/Priority" }
+            identifier: { type: string }
+
+    Project:
+      type: object
+      required: [id, name, description, color, icon, identifier, lead_id, created_at, property_order]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        description: { type: string }
+        color: { $ref: "#/components/schemas/Color" }
+        icon: { type: string, pattern: "^[a-z0-9-]{1,40}$" }
+        identifier: { type: string, pattern: "^[A-Z0-9]{2,5}$", description: Unique per group, e.g. "WEB". }
+        lead_id: { type: [integer, "null"] }
+        created_at: { type: string }
+        property_order:
+          type: [array, "null"]
+          items: { type: string }
+          description: Saved order of task properties (see "Property order"); null = default.
+    ProjectInput:
+      type: object
+      required: [name, description, color, icon]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        description: { type: string }
+        color: { $ref: "#/components/schemas/Color" }
+        icon: { type: string, pattern: "^[a-z0-9-]{1,40}$" }
+        identifier: { type: string }
+        lead_id: { type: [integer, "null"] }
+    ArchivedProject:
+      type: object
+      required: [id, name, description, color, icon, identifier, archived_at, archived_by, task_count]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        description: { type: string }
+        color: { type: string }
+        icon: { type: string }
+        identifier: { type: string }
+        archived_at: { type: string }
+        archived_by: { type: [integer, "null"] }
+        task_count: { type: integer }
+    ProjectMember:
+      type: object
+      required: [project_id, member_id, role]
+      properties:
+        project_id: { type: integer }
+        member_id: { type: integer }
+        role: { $ref: "#/components/schemas/ProjectRole", description: Client rows always report `viewer`. }
+    ProjectPref:
+      type: object
+      required: [project_id, favorite, position]
+      properties:
+        project_id: { type: integer }
+        favorite: { type: boolean }
+        position: { type: [integer, "null"] }
+
+    Label:
+      type: object
+      required: [id, name, color]
+      properties:
+        id: { type: integer }
+        name: { type: string, maxLength: 50 }
+        color: { $ref: "#/components/schemas/Color" }
+    LabelInput:
+      type: object
+      required: [name, color]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 50 }
+        color: { $ref: "#/components/schemas/Color" }
+
+    FieldOption:
+      type: object
+      required: [id, label, color]
+      properties:
+        id: { type: string }
+        label: { type: string }
+        color: { $ref: "#/components/schemas/Color" }
+    FieldOptionInput:
+      type: object
+      required: [label, color]
+      properties:
+        id: { type: string, description: Filled by the server when missing. }
+        label: { type: string }
+        color: { $ref: "#/components/schemas/Color" }
+    Field:
+      type: object
+      required: [id, project_id, name, kind, options, position]
+      properties:
+        id: { type: integer }
+        project_id: { type: integer }
+        name: { type: string }
+        kind: { $ref: "#/components/schemas/FieldKind" }
+        options:
+          type: array
+          items: { $ref: "#/components/schemas/FieldOption" }
+          description: Only meaningful for select / multi_select.
+        position: { type: number }
+    FieldValue:
+      description: |
+        text/url/date (`YYYY-MM-DD`)/select (option id) → string; number → number; checkbox → boolean;
+        multi_select → string[] of option ids; person → member id as number.
+      type: [string, number, boolean, array, "null"]
+      items: { type: string }
+    FieldValues:
+      type: object
+      description: Key = field id as string; missing = empty.
+      additionalProperties: { $ref: "#/components/schemas/FieldValue" }
+
+    Task:
+      type: object
+      required: [id, project_id, seq, parent_id, title, description, status, priority, assignee_id, start_date,
+        due_date, position, label_ids, fields, created_by, created_at, updated_at, completed_at, attachments,
+        state_id, estimate, cycle_id]
+      properties:
+        id: { type: integer }
+        project_id: { type: integer }
+        seq: { type: integer, description: "Per-project sequence → displayed as `${identifier}-${seq}`." }
+        parent_id: { type: [integer, "null"], description: Sub-tasks; the parent must be in the same project. }
+        title: { type: string, maxLength: 500 }
+        description: { type: string, description: "TipTap JSON string or `''`." }
+        status: { $ref: "#/components/schemas/Status" }
+        priority: { $ref: "#/components/schemas/Priority" }
+        assignee_id: { type: [integer, "null"] }
+        start_date: { type: [string, "null"], format: date }
+        due_date: { type: [string, "null"], format: date }
+        position: { type: number, description: Ordering inside a status column / list. }
+        label_ids: { type: array, items: { type: integer } }
+        fields: { $ref: "#/components/schemas/FieldValues" }
+        created_by: { type: [integer, "null"] }
+        created_at: { type: string }
+        updated_at: { type: string }
+        completed_at: { type: [string, "null"] }
+        attachments: { type: integer, description: Attachment count. }
+        state_id: { type: [integer, "null"], description: "Workflow state; `status` = legacy status of its category." }
+        estimate: { type: [integer, "null"], description: On the project's estimate scale. }
+        cycle_id: { type: [integer, "null"], description: Cycle of the same project. }
+    TaskCreate:
+      type: object
+      required: [project_id, title]
+      properties:
+        project_id: { type: integer }
+        title: { type: string, minLength: 1, maxLength: 500 }
+        description: { type: string, maxLength: 200000, description: TipTap JSON string. }
+        description_markdown: { type: string, description: "Markdown → rich text (alternative to `description`)." }
+        status: { $ref: "#/components/schemas/Status" }
+        priority: { $ref: "#/components/schemas/Priority" }
+        assignee_id: { type: [integer, "null"] }
+        start_date: { type: [string, "null"], format: date }
+        due_date: { type: [string, "null"], format: date }
+        parent_id: { type: [integer, "null"] }
+        label_ids: { type: array, items: { type: integer } }
+        fields: { $ref: "#/components/schemas/FieldValues" }
+        position: { type: number }
+        state_id: { type: integer }
+        estimate: { type: [integer, "null"] }
+        cycle_id: { type: [integer, "null"] }
+    TaskPatch:
+      type: object
+      properties:
+        title: { type: string, minLength: 1, maxLength: 500 }
+        description: { type: string, maxLength: 200000 }
+        status: { $ref: "#/components/schemas/Status" }
+        priority: { $ref: "#/components/schemas/Priority" }
+        assignee_id: { type: [integer, "null"] }
+        start_date: { type: [string, "null"], format: date }
+        due_date: { type: [string, "null"], format: date }
+        position: { type: number }
+        project_id: { type: integer, description: Moves the task (and its sub-tasks) to another project. }
+        parent_id: { type: [integer, "null"] }
+        label_ids: { type: array, items: { type: integer }, description: Replaces the set. }
+        fields: { $ref: "#/components/schemas/FieldValues", description: "Merge map; a `null` value clears." }
+        state_id: { type: integer }
+        estimate: { type: [integer, "null"] }
+        cycle_id: { type: [integer, "null"] }
+    TaskWithSubtasks:
+      type: object
+      required: [task, subtasks]
+      properties:
+        task: { $ref: "#/components/schemas/Task" }
+        subtasks: { type: array, items: { $ref: "#/components/schemas/Task" } }
+
+    Cycle:
+      type: object
+      required: [id, project_id, name, start_date, end_date, created_by, created_at, completed_at]
+      properties:
+        id: { type: integer }
+        project_id: { type: integer }
+        name: { type: string }
+        start_date: { type: string, format: date }
+        end_date: { type: string, format: date, description: Inclusive. }
+        created_by: { type: [integer, "null"] }
+        created_at: { type: string }
+        completed_at: { type: [string, "null"], description: Set by "complete". }
+    ProjectState:
+      type: object
+      required: [id, project_id, name, color, category, position]
+      properties:
+        id: { type: integer }
+        project_id: { type: integer }
+        name: { type: string }
+        color: { $ref: "#/components/schemas/Color" }
+        category: { $ref: "#/components/schemas/StateCategory" }
+        position: { type: number }
+    TaskRelation:
+      type: object
+      required: [id, task_id, related_id, kind, created_by, created_at]
+      properties:
+        id: { type: integer }
+        task_id: { type: integer }
+        related_id: { type: integer }
+        kind: { type: string, enum: [blocks, relates_to, duplicate_of] }
+        created_by: { type: [integer, "null"] }
+        created_at: { type: string }
+    Attachment:
+      type: object
+      required: [id, task_id, member_id, filename, mime, size, created_at]
+      properties:
+        id: { type: integer }
+        task_id: { type: integer }
+        member_id: { type: [integer, "null"] }
+        filename: { type: string }
+        mime: { type: string }
+        size: { type: integer }
+        created_at: { type: string }
+    ActivityItem:
+      type: object
+      required: [id, task_id, member_id, content, kind, created_at]
+      properties:
+        id: { type: integer }
+        task_id: { type: integer }
+        member_id: { type: [integer, "null"] }
+        content: { type: string }
+        kind: { type: string, enum: [comment, note, event] }
+        created_at: { type: string }
+    Reaction:
+      type: object
+      required: [emoji, member_ids]
+      properties:
+        emoji: { type: string }
+        member_ids: { type: array, items: { type: integer }, description: In order of first use. }
+    Comment:
+      allOf:
+        - { $ref: "#/components/schemas/ActivityItem" }
+        - type: object
+          required: [parent_id, edited_at, reactions]
+          properties:
+            kind: { const: comment }
+            parent_id: { type: [integer, "null"] }
+            edited_at: { type: [string, "null"] }
+            reactions: { type: array, items: { $ref: "#/components/schemas/Reaction" } }
+    Watchers:
+      type: object
+      required: [member_ids]
+      properties:
+        member_ids: { type: array, items: { type: integer } }
+    SavedView:
+      type: object
+      required: [id, project_id, owner_id, name, config, shared, position, created_at, updated_at]
+      properties:
+        id: { type: integer }
+        project_id: { type: integer }
+        owner_id: { type: integer }
+        name: { type: string }
+        config: { type: object, description: "Opaque, owned by the frontend (`{layout, groupBy, filters}`), ≤ 16 KB." }
+        shared: { type: boolean }
+        position: { type: number }
+        created_at: { type: string }
+        updated_at: { type: string }
+    TrashItem:
+      type: object
+      required: [task, deleted_at, deleted_by, subtasks]
+      properties:
+        task: { $ref: "#/components/schemas/Task" }
+        deleted_at: { type: string }
+        deleted_by: { type: [integer, "null"] }
+        subtasks: { type: integer }
+    ContentBody:
+      type: object
+      required: [content]
+      properties:
+        content: { type: string, description: TipTap JSON string. }
+    Scratchpad:
+      type: object
+      required: [content, updated_at]
+      properties:
+        content: { type: string }
+        updated_at: { type: [string, "null"] }
+
+    WorkspaceSnapshot:
+      type: object
+      required: [group, projects, members, tasks, labels, fields, project_members, saved_views, states, relations,
+        cycles, estimate_scales, project_prefs]
+      properties:
+        group: { $ref: "#/components/schemas/Group" }
+        projects: { type: array, items: { $ref: "#/components/schemas/Project" } }
+        members: { type: array, items: { $ref: "#/components/schemas/Member" } }
+        tasks: { type: array, items: { $ref: "#/components/schemas/Task" } }
+        labels: { type: array, items: { $ref: "#/components/schemas/Label" } }
+        fields: { type: array, items: { $ref: "#/components/schemas/Field" } }
+        project_members: { type: array, items: { $ref: "#/components/schemas/ProjectMember" } }
+        saved_views:
+          type: array
+          description: My own views + shared ones, in accessible projects.
+          items: { $ref: "#/components/schemas/SavedView" }
+        states:
+          type: array
+          description: Workflow states of accessible projects, ordered by project, position.
+          items: { $ref: "#/components/schemas/ProjectState" }
+        relations:
+          type: array
+          description: Task relations whose two tasks are both visible.
+          items: { $ref: "#/components/schemas/TaskRelation" }
+        cycles:
+          type: array
+          description: Cycles of accessible projects by project, start date.
+          items: { $ref: "#/components/schemas/Cycle" }
+        estimate_scales:
+          type: object
+          description: Each accessible project's scale, keyed by project id.
+          additionalProperties: { $ref: "#/components/schemas/EstimateScale" }
+        project_prefs:
+          type: array
+          description: |
+            My favourites and sidebar order, only for accessible projects. Projects without a row are not favourites
+            and have no saved place.
+          items: { $ref: "#/components/schemas/ProjectPref" }
+
+    TemplateSubtask:
+      type: object
+      required: [title, description, priority, status]
+      properties:
+        title: { type: string }
+        description: { type: string }
+        priority: { $ref: "#/components/schemas/Priority" }
+        status: { $ref: "#/components/schemas/Status" }
+    TemplatePayload:
+      type: object
+      description: What a task made from the template starts with.
+      properties:
+        title: { type: string }
+        description: { type: string, description: "TipTap JSON string or `''`." }
+        priority: { $ref: "#/components/schemas/Priority" }
+        status: { $ref: "#/components/schemas/Status", description: "→ the project's first state of that category." }
+        assignee_id: { type: [integer, "null"] }
+        label_ids: { type: array, items: { type: integer } }
+        fields: { $ref: "#/components/schemas/FieldValues" }
+        due_in_days: { type: [integer, "null"], minimum: 0, maximum: 3650, description: Due date = creation day + N. }
+        subtasks: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/TemplateSubtask" } }
+    TaskTemplate:
+      type: object
+      required: [id, project_id, name, payload, created_by, created_at]
+      properties:
+        id: { type: integer }
+        project_id: { type: integer }
+        name: { type: string }
+        payload: { $ref: "#/components/schemas/TemplatePayload" }
+        created_by: { type: [integer, "null"] }
+        created_at: { type: string }
+    ImportMapping:
+      type: object
+      description: Column indexes (0-based) of the CSV header row.
+      properties:
+        title: { type: integer }
+        description: { type: integer }
+        status: { type: integer }
+        priority: { type: integer }
+        assignee: { type: integer }
+        start_date: { type: integer }
+        due_date: { type: integer }
+        labels: { type: integer }
+        fields:
+          type: object
+          description: Property id → column.
+          additionalProperties: { type: integer }
+    ImportReport:
+      type: object
+      required: [columns, sample, suggested, total, created, skipped, labels_created, dry_run, errors]
+      properties:
+        columns: { type: array, items: { type: string } }
+        sample:
+          type: array
+          description: First 5 rows.
+          items: { type: array, items: { type: string } }
+        suggested: { $ref: "#/components/schemas/ImportMapping" }
+        total: { type: integer }
+        created: { type: integer }
+        skipped: { type: integer }
+        labels_created: { type: integer }
+        dry_run: { type: boolean }
+        errors:
+          type: array
+          description: First 200 rejected rows; row 1 = header, first data row = 2.
+          items:
+            type: object
+            required: [row, message]
+            properties:
+              row: { type: integer }
+              message: { type: string }
+
+    Segment:
+      type: object
+      description: Render `match` pieces as `<mark>` — never HTML.
+      required: [text, match]
+      properties:
+        text: { type: string }
+        match: { type: boolean }
+    SearchHit:
+      type: object
+      required: [type, id, title, title_segments, snippet_segments, updated_at, typos]
+      properties:
+        type: { type: string, enum: [task, comment, note, project] }
+        id: { type: integer }
+        task_id: { type: integer, description: Task, and the parent task of a comment. }
+        project_id: { type: integer, description: Task / comment (its task's) / project / project note. }
+        note_id: { type: integer }
+        key: { type: string, description: "Task key (comment: its task's), project identifier." }
+        title: { type: string, description: "Comment: its task's title." }
+        title_segments: { type: array, items: { $ref: "#/components/schemas/Segment" } }
+        snippet_segments:
+          type: array
+          description: Snippet ≈160 chars around the densest match, '…' where cut.
+          items: { $ref: "#/components/schemas/Segment" }
+        tags: { type: array, items: { type: string }, description: Note tags / task label names (lowercase). }
+        author: { type: string, description: Comment author. }
+        updated_at: { type: string }
+        typos: { type: integer, description: Hits are ranked; there is no raw score. }
+    SearchResponse:
+      type: object
+      required: [hits, total, counts, took_ms]
+      properties:
+        hits: { type: array, items: { $ref: "#/components/schemas/SearchHit" } }
+        total: { type: integer }
+        counts:
+          type: object
+          description: Hits per type, before the `types` filter.
+          properties:
+            task: { type: integer }
+            comment: { type: integer }
+            note: { type: integer }
+            project: { type: integer }
+        took_ms: { type: number }
+
+    NoteSummary:
+      type: object
+      required: [id, title, excerpt, tags, pinned, visibility, project_id, author_id, created_at, updated_at]
+      properties:
+        id: { type: integer }
+        title: { type: string }
+        excerpt: { type: string, maxLength: 200, description: Plain text. }
+        tags: { type: array, items: { type: string } }
+        pinned: { type: boolean }
+        visibility: { $ref: "#/components/schemas/NoteVisibility" }
+        project_id: { type: [integer, "null"], description: "Only for `project`." }
+        author_id: { type: [integer, "null"] }
+        created_at: { type: string }
+        updated_at: { type: string }
+    Note:
+      allOf:
+        - { $ref: "#/components/schemas/NoteSummary" }
+        - type: object
+          required: [content, can_edit]
+          properties:
+            content: { type: string, description: "TipTap JSON string (`''` when empty)." }
+            can_edit: { type: boolean }
+    TrashedNote:
+      allOf:
+        - { $ref: "#/components/schemas/NoteSummary" }
+        - type: object
+          required: [deleted_at, deleted_by]
+          properties:
+            deleted_at: { type: string }
+            deleted_by: { type: [integer, "null"] }
+    NoteSearchHit:
+      type: object
+      required: [id, title, snippet, tags, updated_at]
+      properties:
+        id: { type: integer }
+        title: { type: string }
+        snippet: { type: string }
+        tags: { type: array, items: { type: string } }
+        updated_at: { type: string }
+    NoteAttachment:
+      type: object
+      required: [id, name, mime, size, url]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        mime: { type: string }
+        size: { type: integer }
+        url: { type: string, description: "`/api/note-attachments/{id}`" }
+    NoteComment:
+      type: object
+      required: [id, note_id, author_id, anchor, quote, body, resolved_at, resolved_by, created_at, updated_at]
+      properties:
+        id: { type: integer }
+        note_id: { type: integer }
+        author_id: { type: [integer, "null"] }
+        anchor: { type: [string, "null"], description: "`null` = quote only." }
+        quote: { type: string, maxLength: 500, description: Whitespace collapsed. }
+        body: { type: string, minLength: 1, maxLength: 5000, description: Plain text. }
+        resolved_at: { type: [string, "null"] }
+        resolved_by: { type: [integer, "null"] }
+        created_at: { type: string }
+        updated_at: { type: string }
+
+    AiSettings:
+      type: object
+      required: [has_key, key_hint, model, effective_model, default_model, reasoning, reasoning_levels, improve_prompt,
+        default_improve_prompt, source]
+      properties:
+        has_key: { type: boolean }
+        key_hint: { type: [string, "null"], description: 'e.g. "…abcd".' }
+        model: { type: [string, "null"] }
+        effective_model: { type: [string, "null"], description: What requests use now; null when AI is off. }
+        default_model: { type: string }
+        reasoning: { type: [string, "null"] }
+        reasoning_levels: { type: array, items: { type: string } }
+        improve_prompt: { type: string, description: The effective one. }
+        default_improve_prompt: { type: string }
+        source: { type: string, enum: [workspace, none] }
+    AiModel:
+      type: object
+      required: [id, name, context_length, input_price, output_price]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        context_length: { type: [integer, "null"] }
+        input_price:
+          type: [number, "null"]
+          description: USD per 1M prompt tokens; null = missing or variable (e.g. `openrouter/auto`).
+        output_price:
+          type: [number, "null"]
+          description: USD per 1M completion tokens; null = missing or variable.
+
+    Agent:
+      type: object
+      required: [id, name, color, listed, all_projects, project_ids, access, notes, notes_access, key, created_at]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        color: { $ref: "#/components/schemas/Color" }
+        listed: { type: boolean }
+        all_projects: { type: boolean }
+        project_ids: { type: array, items: { type: integer } }
+        access: { type: string, enum: [read, write] }
+        notes: { type: string, enum: [none, all] }
+        notes_access: { type: string, enum: [read, write] }
+        key:
+          oneOf:
+            - type: object
+              required: [prefix, created_at, last_used_at]
+              properties:
+                prefix: { type: string }
+                created_at: { type: string }
+                last_used_at: { type: [string, "null"] }
+            - { type: "null" }
+        created_at: { type: string }
+    AgentWithToken:
+      allOf:
+        - { $ref: "#/components/schemas/Agent" }
+        - type: object
+          required: [token]
+          properties:
+            token: { type: string, description: Shown once. }
+    AgentInput:
+      type: object
+      required: [kind, name, color, projects, access]
+      properties:
+        kind: { type: string, enum: [mcp, api] }
+        client: { type: string, enum: [claude, codex, other] }
+        name: { type: string, minLength: 1, maxLength: 100 }
+        color: { $ref: "#/components/schemas/Color" }
+        listed: { type: boolean }
+        projects:
+          oneOf:
+            - { type: string, const: all }
+            - { type: array, items: { type: integer } }
+        access: { type: string, enum: [read, write] }
+        notes: { type: string, enum: [none, all] }
+        notes_access: { type: string, enum: [read, write] }
+
+    McpScopes:
+      type: object
+      required: [projects, project_access, notes, notes_access]
+      properties:
+        projects:
+          oneOf:
+            - { type: string, const: all }
+            - { type: array, items: { type: integer } }
+        project_access: { type: string, enum: [read, write] }
+        notes:
+          oneOf:
+            - { type: string, enum: [none, all] }
+            - { type: array, items: { type: integer } }
+        notes_access: { type: string, enum: [read, write] }
+        manage_properties:
+          type: boolean
+          description: Allows custom property definitions over the REST API (write keys only, off by default).
+    McpToken:
+      type: object
+      required: [id, name, prefix, scopes, created_at, last_used_at, expires_at, expired, group_id, group_name]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        prefix: { type: string, description: '"arnotes_mcp_" + 6 chars.' }
+        scopes: { $ref: "#/components/schemas/McpScopes" }
+        created_at: { type: string }
+        last_used_at: { type: [string, "null"] }
+        expires_at: { type: [string, "null"] }
+        expired: { type: boolean }
+        group_id: { type: integer }
+        group_name: { type: string }
+
+    BackupResult:
+      type: object
+      required: [file, bytes, pruned]
+      properties:
+        file: { type: string }
+        bytes: { type: integer }
+        pruned: { type: integer }
+        uploaded: { type: boolean, description: Only from `POST /system/backups` when S3 is configured. }
+    SystemOverview:
+      type: object
+      required: [workspaces, users, database_bytes, backups]
+      properties:
+        workspaces:
+          type: array
+          items:
+            type: object
+            required: [id, name, created_at, members, projects, tasks, notes]
+            properties:
+              id: { type: integer }
+              name: { type: string }
+              created_at: { type: string }
+              members: { type: integer }
+              projects: { type: integer }
+              tasks: { type: integer }
+              notes: { type: integer }
+        users:
+          type: array
+          items:
+            type: object
+            required: [id, name, email, last_seen, admin, workspaces]
+            properties:
+              id: { type: integer }
+              name: { type: string }
+              email: { type: string }
+              last_seen: { type: [integer, "null"], description: Unix seconds. }
+              admin: { type: boolean }
+              workspaces:
+                type: array
+                items:
+                  type: object
+                  required: [name, role]
+                  properties:
+                    name: { type: string }
+                    role: { type: string }
+        database_bytes: { type: integer }
+        backups:
+          type: object
+          required: [interval_hours, keep, s3, restore_pending]
+          properties:
+            interval_hours: { type: number }
+            keep: { type: integer }
+            s3:
+              oneOf:
+                - type: object
+                  required: [bucket, endpoint]
+                  properties:
+                    bucket: { type: string }
+                    endpoint: { type: string }
+                - { type: "null" }
+            restore_pending: { type: boolean }

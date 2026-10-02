@@ -8,12 +8,15 @@ Format: `- [area] what changed — why (file refs)`.
 - Dark-first, dense Linear/Plane look: 13px UI text, 36px rows, hairline borders, one loud accent (signal orange `--primary`). Tokens live in `src/style.css`; never hard-code grays.
 - No big page headers, no subtitles, no vanity stats ("% complete" was removed on purpose). One 44px top bar (`src/components/shell/TopBar.vue`) holds breadcrumb, view switcher, filters, primary action.
 - Project icons are bare coloured glyphs, no background square (`ProjectIcon.vue`, picker in `IconPicker.vue`).
-- All data flows through `src/stores/workspace.ts`; task edits are optimistic PATCHes. Backend contract: `docs/API.md`.
+- All data flows through `src/stores/workspace.ts`; task edits are optimistic PATCHes. Backend contract: `docs/openapi.yml` (OpenAPI 3.1).
 - Custom properties (fields) are per project; created from Table view "+" column, task panel "+ Add property", or Project settings → Properties.
 - Hash router (`#/p/{id}/{view}`), no vue-router dependency.
 - Never use native `confirm()/alert()/prompt()` — use `confirmDialog()` from `src/lib/confirm.ts` (styled modal, `ConfirmDialog.vue`). Selects are compact (`WorkspaceSelect.vue`: h-7 text-xs).
 
 ## Changelog
+
+### 2026-10-02 — API docs as OpenAPI
+- [docs] `docs/API.md` replaced by `docs/openapi.yml` (OpenAPI 3.1, validated with `openapi-spec-validator`): every `/api` route with request/response schemas, auth (cookie + bearer key), error responses and the former prose (request rules, project access, realtime protocol, deviations) in `info`/tag/operation descriptions. Tag names keep the old section names, so `docs/openapi.yml → "Section"` references still resolve. `/mcp` stays in `docs/MCP.md`. — `docs/openapi.yml`, README, code comments
 
 ### 2026-10-01 — MCP: inbox, activity, task links, cycles, note comments
 - [mcp] **Inbox for agents**: `list_inbox {filter?: unread|all|mentions|assigned, include_archived?, limit?}` (unread by default: kind, task key + title, who, excerpt, `comment_id`, due stage) and `mark_read {ids? | all?, unread?, archive?}`. Both see and change only notifications about live tasks in the token's projects (`all` too); reading generates due reminders like the app; `mark_read` needs a write token (read-only keys can't `POST /inbox/read` either). With this, an agent shown as a member can be @mentioned / assigned and pick the work up itself. — `mcp/tools.rs`, `inbox.rs` (`list_as`, `update_as`, `Change`)

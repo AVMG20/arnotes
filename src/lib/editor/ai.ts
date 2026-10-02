@@ -1,4 +1,4 @@
-// AI client for the editor (backend: server/src/ai.rs, docs/API.md → AI).
+// AI client for the editor (backend: server/src/ai.rs, docs/openapi.yml → AI).
 //   GET  /api/ai/config → {enabled, model}   per workspace (workspace OpenRouter key → server env → off);
 //                                             fetched once, refetched on workspace switch / settings change
 //   POST /api/ai/stream {action: 'improve', text} → text/plain stream of Markdown

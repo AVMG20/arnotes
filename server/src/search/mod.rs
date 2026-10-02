@@ -1,5 +1,5 @@
 //! Global search (`GET /api/search`): a small in-memory search engine (engine.rs, MiniSearch /
-//! Meilisearch style) over tasks, comments, notes and projects. API in `docs/API.md` → "Search".
+//! Meilisearch style) over tasks, comments, notes and projects. API in `docs/openapi.yml` → "Search".
 //!
 //! * **SQLite stays the source of truth.** The index lives in RAM, is built from the DB at startup
 //!   and rebuilt hourly (safety net).

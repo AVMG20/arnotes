@@ -13,7 +13,7 @@ import { data, isAdmin, isEmployee, navigate } from '@/stores/workspace'
 
 /*
  * Personal API keys: for Claude Code & other MCP clients and for the REST API, acting as you
- * (backend: server/src/mcp/tokens.rs, docs/MCP.md, docs/API.md). GET/POST /mcp/tokens,
+ * (backend: server/src/mcp/tokens.rs, docs/MCP.md, docs/openapi.yml). GET/POST /mcp/tokens,
  * DELETE /mcp/tokens/{id}. The key is shown once, right after creating it.
  */
 interface Scopes {
@@ -160,7 +160,7 @@ const box = 'size-3.5 rounded accent-[var(--primary)]'
           <ul class="list-disc space-y-0.5 pl-5">
             <li v-for="e in EXAMPLES" :key="e">“{{ e }}”</li>
           </ul>
-          <p>Scripts: send <code>Authorization: Bearer arnotes_mcp_…</code> to any endpoint in <code>docs/API.md</code>, e.g. <code>GET {{ origin }}/api/workspace</code>. Keys limited to specific projects or notes only work over MCP.</p>
+          <p>Scripts: send <code>Authorization: Bearer arnotes_mcp_…</code> to any endpoint in <code>docs/openapi.yml</code>, e.g. <code>GET {{ origin }}/api/workspace</code>. Keys limited to specific projects or notes only work over MCP.</p>
           <p>To disconnect, revoke the key here (and <code>claude mcp remove arnotes</code>). Other clients (Claude Desktop, …): see <code>docs/MCP.md</code>.</p>
         </div>
       </details>

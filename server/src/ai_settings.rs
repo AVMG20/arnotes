@@ -1,4 +1,4 @@
-//! Per-workspace AI settings (API in `docs/API.md` → "Workspace AI"): an OpenRouter API key, the
+//! Per-workspace AI settings (API in `docs/openapi.yml` → "Workspace AI settings"): an OpenRouter API key, the
 //! model, the reasoning level and the editor's "Improve" prompt. Workspace Admins only. The key is write-only: reads
 //! return `has_key` + a `…abcd` hint, never the key. Resolution per request lives in `ai.rs`
 //! (`AiConfig::resolve`: workspace key → disabled).

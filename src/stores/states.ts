@@ -6,7 +6,7 @@ import type { ProjectState, RelationKind, StateCategory, Status, Task, TaskRelat
 import { activeProjectId, data, filters, refresh, taskById } from './workspace'
 
 /*
- * Custom workflow states per project + task relations (server: states.rs, docs/API.md → States).
+ * Custom workflow states per project + task relations (server: states.rs, docs/openapi.yml → "Workflow states", "Task relations").
  * Every task has `state_id`; `task.status` stays the legacy status of the state's category, so
  * `isClosed(task.status)` etc. keep working. Use `stateMeta(task)` for the name + colour to show.
  */

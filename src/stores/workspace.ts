@@ -141,7 +141,7 @@ export const isEmployee = computed(() => role.value === 'Admin' || role.value ==
 export const activeProjectId = computed(() => 'projectId' in route.value ? route.value.projectId : null)
 export const activeProject = computed(() => data.value.projects.find(p => p.id === activeProjectId.value) ?? null)
 
-// ---------- project access (see docs/API.md "Project access") ----------
+// ---------- project access (see docs/openapi.yml "Project access") ----------
 const ROLE_RANK: Record<ProjectRole, number> = { viewer: 0, editor: 1, admin: 2 }
 const myProjectRoles = computed(() => new Map(data.value.project_members.filter(pm => pm.member_id === me.value?.id).map(pm => [pm.project_id, pm.role])))
 /** My effective role on a project: workspace Admin → admin, Clients never above viewer, null = no access. */

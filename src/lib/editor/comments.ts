@@ -1,4 +1,4 @@
-// Inline note comments (server/src/note_comments.rs, docs/API.md → "Note comments").
+// Inline note comments (server/src/note_comments.rs, docs/openapi.yml → "Note comments").
 // A comment is anchored to the text it was made on by a `commentAnchor {id}` mark (full preset
 // only; `<span data-comment-id>`). The mark carries nothing but the id: the comment itself (body,
 // resolved state, author) lives on the server, and the editor learns what to highlight through a

@@ -1,5 +1,5 @@
 // Task attachment helpers: upload with progress (XHR — fetch has no upload progress), URLs,
-// formatting and file-type classification. Backend contract: docs/API.md → Attachments.
+// formatting and file-type classification. Backend contract: docs/openapi.yml → Attachments.
 import { ref, type Component } from 'vue'
 import { File as FileIcon, FileArchive, FileCode, FileImage, FileMusic, FileSpreadsheet, FileText, FileVideoCamera } from '@lucide/vue'
 import { ApiError } from '@/lib/api'

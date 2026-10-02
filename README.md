@@ -27,7 +27,7 @@ npm install && npm run dev      # web app on http://localhost:5173 (proxies /api
 
 Start the server with `ARNOTES_DEMO=1` to get the demo workspace (wiped and reseeded on every start). Tests: `cd server && cargo test`, `npm test`.
 
-Docs: [API](docs/API.md) · [MCP / Claude Code](docs/MCP.md) · [Changelog](docs/CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
+Docs: [API (OpenAPI)](docs/openapi.yml) · [MCP / Claude Code](docs/MCP.md) · [Changelog](docs/CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 
 ## License
 
