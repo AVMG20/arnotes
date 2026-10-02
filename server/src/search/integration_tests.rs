@@ -191,6 +191,11 @@ async fn search_finds_custom_property_values() {
     assert!(has(&res, "task", task), "{:?}", res.body);
     assert!(res.body["hits"][0]["snippet_segments"].to_string().contains("1214087720644885"));
     assert!(has(&t.search(admin, "q=marketing").await, "task", task));
+    // Digits from the end or the middle of the value find it too (the whole number is highlighted).
+    assert!(has(&t.search(admin, "q=0877").await, "task", task));
+    let res = t.search(admin, "q=4885").await;
+    assert!(has(&res, "task", task), "{:?}", res.body);
+    assert!(res.body["hits"][0]["snippet_segments"].to_string().contains(r#"{"match":true,"text":"1214087720644885"}"#), "{:?}", res.body);
     // Renaming the option, changing and clearing the value are picked up.
     let opts = json!({"options": [{"id": option, "label": "Growth", "color": "#ff0000"}]});
     assert_eq!(t.call("PUT", &format!("/api/fields/{team_id}"), Some(admin), Some(opts)).await.status, StatusCode::OK);
@@ -199,6 +204,8 @@ async fn search_finds_custom_property_values() {
     patch(json!({asana.to_string(): "ASANA-99887766"})).await;
     assert!(!has(&t.search(admin, "q=1214087720644885").await, "task", task));
     assert!(has(&t.search(admin, "q=99887766").await, "task", task));
+    assert!(has(&t.search(admin, "q=766").await, "task", task));
+    assert!(!has(&t.search(admin, "q=4885").await, "task", task));
     patch(json!({asana.to_string(): null})).await;
     assert!(!has(&t.search(admin, "q=99887766").await, "task", task));
     // Deleting the property (its values go by ON DELETE CASCADE) drops them from the index too.
