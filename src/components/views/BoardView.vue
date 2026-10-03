@@ -108,7 +108,7 @@ const { onDragStart, onItemDragOver, onGroupDragOver, onDrop, resetDrag, isDropB
           </span>
         </div>
 
-        <div class="min-h-0 flex-1 overflow-y-auto rounded-b-lg bg-muted/20 px-2 pb-2" @dragover="onGroupDragOver($event, group)" @drop="onDrop(group)">
+        <div class="min-h-0 flex-1 overflow-y-auto rounded-b-lg bg-muted/20 px-2 pb-2" @dragover="onGroupDragOver($event, group)" @drop.prevent="onDrop(group)">
           <template v-for="task in limit.visible(group.id, group.tasks)" :key="tempIdOf(task.id) ?? task.id">
             <div v-if="isDropBefore(group, task)" class="my-1 h-0.5 rounded-full bg-primary" />
             <TaskContextMenu :task="task">
@@ -119,7 +119,7 @@ const { onDragStart, onItemDragOver, onGroupDragOver, onDrop, resetDrag, isDropB
                 @dragstart="onDragStart($event, task)"
                 @dragend="resetDrag"
                 @dragover="onItemDragOver($event, group, task)"
-                @drop.stop="onDrop(group)"
+                @drop.stop.prevent="onDrop(group)"
                 @click="peekTaskId = task.id"
               >
                 <div class="mb-1.5 flex items-center justify-between gap-2">

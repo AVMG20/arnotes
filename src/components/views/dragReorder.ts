@@ -16,7 +16,14 @@ export function useDragReorder() {
   function onDragStart(e: DragEvent, task: Task) {
     if (!canEdit.value) { e.preventDefault(); return }
     dragTask.value = task
-    if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(task.id)) }
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move'
+      e.dataTransfer.setData('text/plain', String(task.id))
+      // Dragged by a handle (ListView grip): the ghost image is the whole row, not the handle.
+      const handle = e.currentTarget as HTMLElement
+      const row = handle.closest('[data-drag-row]')
+      if (row && row !== handle) e.dataTransfer.setDragImage(row, 12, 18)
+    }
   }
   function onItemDragOver(e: DragEvent, group: TaskGroup, task: Task) {
     if (!dragTask.value) return
