@@ -15,7 +15,7 @@ import CyclePicker from '@/components/props/CyclePicker.vue'
 import { estimateScale } from '@/stores/cycles'
 import { isClosed, isOverdue, taskKey } from '@/lib/meta'
 import type { Field, FieldValue } from '@/lib/types'
-import { activeProject, canAdminProject, canEdit, createTask, cyclesEnabled, data, fieldsFor, filters, newTask, peekTaskId, propertiesFor, updateTask, viewTasks } from '@/stores/workspace'
+import { activeProject, canAdminProject, canEdit, createTask, cyclesEnabled, data, fieldsFor, filters, isFreshTask, newTask, peekTaskId, propertiesFor, tempIdOf, updateTask, viewTasks } from '@/stores/workspace'
 import { RENDER_PAGE, useRenderLimit } from './renderLimit'
 import AddFieldPopover from './AddFieldPopover.vue'
 import FieldHeaderMenu from './FieldHeaderMenu.vue'
@@ -190,7 +190,7 @@ function submitAdd() {
           </tr>
         </thead>
         <tbody class="props-quiet">
-          <tr v-for="t in limit.visible('table', sortedTasks)" :key="t.id" class="group h-9" :class="peekTaskId !== t.id && 'hover:bg-hover'">
+          <tr v-for="t in limit.visible('table', sortedTasks)" :key="tempIdOf(t.id) ?? t.id" class="group h-9" :class="[peekTaskId !== t.id && 'hover:bg-hover', isFreshTask(t.id) && 'row-fresh']">
             <td v-if="canEdit" class="sticky left-0 z-10 border-b border-r p-0" :class="peekTaskId === t.id ? 'bg-selected' : 'bg-background group-hover:bg-hover'">
               <button type="button" class="flex h-full w-full items-center justify-center" @click.stop="handleSelectClick($event, t.id, visibleIds)">
                 <Checkbox :model-value="isSelected(t.id)" class="pointer-events-none" :class="isSelected(t.id) ? '' : 'opacity-0 group-hover:opacity-100'" />
@@ -209,7 +209,7 @@ function submitAdd() {
             <td v-for="c in visibleColumns" :key="c.key" class="border-b border-r p-0">
               <FieldValueEditor v-if="c.kind === 'field'" :field="c.field" :model-value="t.fields[String(c.field.id)]" variant="cell" :disabled="!canEdit" @update:model-value="v => setField(t.id, c.field.id, v)" />
               <div v-else class="flex h-9 items-center gap-1 overflow-hidden px-2">
-                <StatusPicker v-if="c.key === 'status'" :model-value="t.state_id" :project-id="t.project_id" :status="t.status" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { state_id: v })" />
+                <StatusPicker v-if="c.key === 'status'" :model-value="t.state_id" :project-id="t.project_id" :status="t.status" :task-id="t.id" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { state_id: v })" />
                 <PriorityPicker v-else-if="c.key === 'priority'" :model-value="t.priority" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { priority: v })" />
                 <AssigneePicker v-else-if="c.key === 'assignee'" :model-value="t.assignee_id" :project-id="t.project_id" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { assignee_id: v })" />
                 <LabelPicker v-else-if="c.key === 'labels'" :model-value="t.label_ids" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { label_ids: v })" />

@@ -136,7 +136,7 @@ async fn today_pins_are_private_access_checked_and_per_member_realtime() {
     assert_eq!(pins(&bob_cookie).await.len(), 2);
 
     // Trashed tasks and lost access hide pins; access back brings them back.
-    assert_eq!(t.call("DELETE", &format!("/api/tasks/{two}"), Some(&admin_cookie), None).await.status.is_success(), true);
+    assert!(t.call("DELETE", &format!("/api/tasks/{two}"), Some(&admin_cookie), None).await.status.is_success());
     assert_eq!(pins(&bob_cookie).await, vec![(one, "2026-10-03".into())]);
     t.exec(|db| db.execute("DELETE FROM project_members WHERE project_id=? AND member_id=?", [project, bob]).unwrap());
     assert!(pins(&bob_cookie).await.is_empty());

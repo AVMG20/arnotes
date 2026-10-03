@@ -3,6 +3,7 @@ import { toast } from 'vue-sonner'
 import { api, get, put } from '@/lib/api'
 import type { Task, TodayPin } from '@/lib/types'
 import { isClosed, todayISO } from '@/lib/meta'
+import { listMotion } from '@/lib/motion'
 import { hoveredPinTask, pinnedList } from '@/lib/pinned'
 import { connected, data, me, taskById } from '@/stores/workspace'
 import { onServerEvent } from '@/stores/realtime'
@@ -29,8 +30,12 @@ const pinnedIds = computed(() => new Set(pins.value.map(p => p.task_id)))
 export const isPinned = (taskId: number) => pinnedIds.value.has(taskId)
 export const pinnedTasks = computed(() => pinnedList(pins.value, taskById.value as ReadonlyMap<number, Task>, t => isClosed(t.status)))
 
+/** Home "Pinned" rows (and the section itself) open / close only right after I pin or unpin. */
+export const pinMotion = listMotion()
+
 async function write(next: TodayPin[], call: () => Promise<Out>) {
   const before = pins.value
+  pinMotion.arm()
   pins.value = next
   const mine = ++seq
   try { const r = await call(); if (mine === seq) pins.value = r.items } catch (e) { if (mine === seq) pins.value = before; fail(e) }

@@ -1,14 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { AlarmClock, Archive, CheckCheck, Inbox as InboxIcon } from '@lucide/vue'
-import NotificationRow from '@/components/inbox/NotificationRow.vue'
-import NotificationEvents from '@/components/inbox/NotificationEvents.vue'
-import InboxContextMenu from '@/components/inbox/InboxContextMenu.vue'
+import InboxListItem from '@/components/inbox/InboxListItem.vue'
+import { inboxListState } from '@/components/inbox/listState'
 import SnoozeDateDialog from '@/components/inbox/SnoozeDateDialog.vue'
 import type { InboxNotification } from '@/lib/types'
 import { groupByTask, sortTime, type TaskGroup } from '@/lib/inboxGroups'
 import { snoozeUntil } from '@/lib/snooze'
 import { addDays, todayISO } from '@/lib/meta'
+import { listMotion } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 import { filters, peekTaskId, stepTask } from '@/stores/workspace'
 import {
@@ -74,6 +74,7 @@ const order = computed(() => dayGroups.value.flatMap(d => d.items.map(g => g.key
 const selected = ref<string | null>(null)
 /** Rows whose individual events are listed under them (their "+N" pill). */
 const expanded = ref(new Set<string>())
+provide(inboxListState, { selected, expanded })
 function toggleEvents(key: string) {
   const next = new Set(expanded.value)
   if (!next.delete(key)) next.add(key)
@@ -98,10 +99,13 @@ function unsnoozeRow(g: TaskGroup<InboxNotification>) { leave(g, () => unsnooze(
 /** "Pick a date…" target row (SnoozeDateDialog). */
 const pickFor = ref<TaskGroup<InboxNotification> | null>(null)
 const pickOpen = computed({ get: () => pickFor.value != null, set: v => { if (!v) pickFor.value = null } })
+/** Rows (and emptied day sections) collapse away after archive / snooze, so the list doesn't jump. */
+const rowMotion = listMotion()
 /** Runs `action` on a row that leaves the list; the selection (and an open task panel) moves on. */
 function leave(g: TaskGroup<InboxNotification>, action: () => unknown) {
   const ids = order.value, i = ids.indexOf(g.key)
   const next = ids[i + 1] ?? ids[i - 1] ?? null
+  rowMotion.arm()
   void action()
   if (selected.value !== g.key) return
   selected.value = next
@@ -179,18 +183,17 @@ const emptyText = computed(() => (q.value ? 'Nothing matches your search' : show
 
       <!-- List -->
       <div class="py-1.5">
-        <section v-for="d in dayGroups" :key="d.id" class="mb-2">
-          <p class="section-label px-2 pt-2 pb-1">{{ d.label }}</p>
-          <template v-for="g in d.items" :key="g.key">
-            <InboxContextMenu :group="g" @open="open(g)" @toggle-read="toggleRead(g)" @toggle-archive="toggleArchive(g)"
-              @snooze="until => snoozeRow(g, until)" @pick-date="pickFor = g" @unsnooze="unsnoozeRow(g)">
-              <NotificationRow :data-inbox-task="g.key" :group="g" :selected="selected === g.key" :expanded="expanded.has(g.key)"
+        <TransitionGroup :css="false" @enter="rowMotion.onEnter" @leave="rowMotion.onLeave">
+          <section v-for="d in dayGroups" :key="d.id" class="mb-2">
+            <p class="section-label px-2 pt-2 pb-1">{{ d.label }}</p>
+            <TransitionGroup tag="div" :css="false" @enter="rowMotion.onEnter" @leave="rowMotion.onLeave">
+              <InboxListItem v-for="g in d.items" :key="g.key" :group="g"
                 @open="open(g)" @toggle-read="toggleRead(g)" @toggle-archive="toggleArchive(g)" @toggle-events="toggleEvents(g.key)"
-                @snooze="showSnoozed ? unsnoozeRow(g) : snoozeRow(g, snoozeUntil('tomorrow'))" />
-            </InboxContextMenu>
-            <NotificationEvents v-if="expanded.has(g.key)" :items="g.items" />
-          </template>
-        </section>
+                @snooze="until => snoozeRow(g, until)" @quick-snooze="showSnoozed ? unsnoozeRow(g) : snoozeRow(g, snoozeUntil('tomorrow'))"
+                @pick-date="pickFor = g" @unsnooze="unsnoozeRow(g)" />
+            </TransitionGroup>
+          </section>
+        </TransitionGroup>
 
         <div v-if="!dayGroups.length && !inboxLoading" class="flex flex-col items-center gap-2 py-16 text-center">
           <InboxIcon class="size-5 text-faint" />

@@ -6,7 +6,7 @@ import AssigneePicker from '@/components/props/AssigneePicker.vue'
 import TaskContextMenu from '@/components/views/TaskContextMenu.vue'
 import type { Task } from '@/lib/types'
 import { isClosed, taskKey } from '@/lib/meta'
-import { canEditTask, createTask, project, subtasksOf, updateTask } from '@/stores/workspace'
+import { canEditTask, createTask, isFreshTask, project, subtasksOf, tempIdOf, updateTask } from '@/stores/workspace'
 
 const props = defineProps<{ task: Task }>()
 const canEdit = computed(() => canEditTask(props.task)) // project ACL
@@ -38,9 +38,9 @@ async function submit() {
 
     <div class="divide-y rounded-md border">
       <!-- Same right-click menu as board/list cards; its "Open" swaps the panel to the sub-task (Back returns here). -->
-      <TaskContextMenu v-for="s in subtasks" :key="s.id" :task="s">
-        <div class="group flex h-9 items-center gap-2 px-2 hover:bg-hover data-[state=open]:bg-hover">
-          <StatusPicker :model-value="s.state_id" :project-id="s.project_id" :status="s.status" compact :disabled="!canEdit" @update:model-value="updateTask(s.id, { state_id: $event })" />
+      <TaskContextMenu v-for="s in subtasks" :key="tempIdOf(s.id) ?? s.id" :task="s">
+        <div class="group flex h-9 items-center gap-2 px-2 hover:bg-hover data-[state=open]:bg-hover" :class="isFreshTask(s.id) && 'row-fresh'">
+          <StatusPicker :model-value="s.state_id" :project-id="s.project_id" :status="s.status" :task-id="s.id" compact :disabled="!canEdit" @update:model-value="updateTask(s.id, { state_id: $event })" />
           <span class="task-key">{{ taskKey(s, project(s.project_id)) }}</span>
           <button type="button" class="min-w-0 flex-1 truncate text-left text-[13px]" :class="isClosed(s.status) ? 'text-muted-foreground line-through' : ''" @click="emit('open', s.id)">
             {{ s.title }}
