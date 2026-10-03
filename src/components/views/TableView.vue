@@ -15,7 +15,7 @@ import CyclePicker from '@/components/props/CyclePicker.vue'
 import { estimateScale } from '@/stores/cycles'
 import { isClosed, isOverdue, taskKey } from '@/lib/meta'
 import type { Field, FieldValue } from '@/lib/types'
-import { activeProject, canAdminProject, canEdit, createTask, cyclesEnabled, data, fieldsFor, filters, newTask, peekTaskId, propertiesFor, updateTask, viewTasks } from '@/stores/workspace'
+import { activeProject, canAdminProject, canEdit, createTask, cyclesEnabled, data, fieldsFor, filters, isFreshTask, newTask, peekTaskId, propertiesFor, tempIdOf, updateTask, viewTasks } from '@/stores/workspace'
 import { RENDER_PAGE, useRenderLimit } from './renderLimit'
 import AddFieldPopover from './AddFieldPopover.vue'
 import FieldHeaderMenu from './FieldHeaderMenu.vue'
@@ -190,7 +190,7 @@ function submitAdd() {
           </tr>
         </thead>
         <tbody class="props-quiet">
-          <tr v-for="t in limit.visible('table', sortedTasks)" :key="t.id" class="group h-9" :class="peekTaskId !== t.id && 'hover:bg-hover'">
+          <tr v-for="t in limit.visible('table', sortedTasks)" :key="tempIdOf(t.id) ?? t.id" class="group h-9" :class="[peekTaskId !== t.id && 'hover:bg-hover', isFreshTask(t.id) && 'row-fresh']">
             <td v-if="canEdit" class="sticky left-0 z-10 border-b border-r p-0" :class="peekTaskId === t.id ? 'bg-selected' : 'bg-background group-hover:bg-hover'">
               <button type="button" class="flex h-full w-full items-center justify-center" @click.stop="handleSelectClick($event, t.id, visibleIds)">
                 <Checkbox :model-value="isSelected(t.id)" class="pointer-events-none" :class="isSelected(t.id) ? '' : 'opacity-0 group-hover:opacity-100'" />

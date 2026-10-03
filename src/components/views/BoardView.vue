@@ -4,7 +4,7 @@ import { KanbanSquare, Paperclip, Plus, Triangle } from '@lucide/vue'
 import StatusIcon from '@/components/props/StatusIcon.vue'
 import { isClosed, isClosedCategory, taskKey } from '@/lib/meta'
 import type { GroupBy } from '@/lib/types'
-import { activeProject, assigneePeople, canAdminProject, canEdit, createTask, data, filters, groupBy, newTask, peekTaskId, viewTasks } from '@/stores/workspace'
+import { activeProject, assigneePeople, canAdminProject, canEdit, createTask, data, filters, groupBy, isFreshTask, newTask, peekTaskId, tempIdOf, viewTasks } from '@/stores/workspace'
 import { RENDER_PAGE, useRenderLimit } from './renderLimit'
 import { statesFor } from '@/stores/states'
 import { cyclesFor, estimateScale } from '@/stores/cycles'
@@ -109,12 +109,12 @@ const { onDragStart, onItemDragOver, onGroupDragOver, onDrop, resetDrag, isDropB
         </div>
 
         <div class="min-h-0 flex-1 overflow-y-auto rounded-b-lg bg-muted/20 px-2 pb-2" @dragover="onGroupDragOver($event, group)" @drop="onDrop(group)">
-          <template v-for="task in limit.visible(group.id, group.tasks)" :key="task.id">
+          <template v-for="task in limit.visible(group.id, group.tasks)" :key="tempIdOf(task.id) ?? task.id">
             <div v-if="isDropBefore(group, task)" class="my-1 h-0.5 rounded-full bg-primary" />
             <TaskContextMenu :task="task">
               <div
                 class="mb-2 cursor-pointer rounded-md border bg-card p-2.5 text-[13px] shadow-xs transition-opacity"
-                :class="[peekTaskId === task.id && '!border-primary/70 bg-selected', dragTask?.id === task.id && 'dragging']"
+                :class="[peekTaskId === task.id && '!border-primary/70 bg-selected', dragTask?.id === task.id && 'dragging', isFreshTask(task.id) && 'row-fresh']"
                 draggable="true"
                 @dragstart="onDragStart($event, task)"
                 @dragend="resetDrag"
@@ -124,7 +124,7 @@ const { onDragStart, onItemDragOver, onGroupDragOver, onDrop, resetDrag, isDropB
               >
                 <div class="mb-1.5 flex items-center justify-between gap-2">
                   <span class="task-key">{{ taskKey(task, activeProject ?? undefined) }}</span>
-                  <StatusIcon :status="task.status" :state-id="task.state_id" />
+                  <StatusIcon :status="task.status" :state-id="task.state_id" :task-id="task.id" />
                 </div>
                 <p class="mb-2 line-clamp-2 font-medium" :class="isClosed(task.status) && 'text-muted-foreground line-through decoration-faint'">{{ task.title }}</p>
                 <p v-if="subtaskLabel(task.id) || task.attachments" class="mb-1.5 flex items-center gap-2 text-[11px] tabular-nums text-faint">

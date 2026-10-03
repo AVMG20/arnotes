@@ -4,6 +4,7 @@ import { ChevronRight, ClipboardList, Plus, Triangle } from '@lucide/vue'
 import { Checkbox } from '@/components/ui/checkbox'
 import StatusPicker from '@/components/props/StatusPicker.vue'
 import { isClosed, taskKey } from '@/lib/meta'
+import { reveal } from '@/lib/motion'
 import { statesFor } from '@/stores/states'
 import { cyclesFor, estimateScale } from '@/stores/cycles'
 import { sumEstimates } from '@/lib/cycles'
@@ -11,7 +12,7 @@ import type { Task, TaskCreate } from '@/lib/types'
 import StateMenu from '@/components/states/StateMenu.vue'
 import StateName from '@/components/states/StateName.vue'
 import AddStateColumn from '@/components/states/AddStateColumn.vue'
-import { activeProject, assigneePeople, canAdminProject, canEdit, createTask, data, filters, groupBy, newTask, peekTaskId, subtasksOf, updateTask, viewTasks } from '@/stores/workspace'
+import { activeProject, assigneePeople, canAdminProject, canEdit, createTask, data, filters, groupBy, isFreshTask, newTask, peekTaskId, subtasksOf, tempIdOf, updateTask, viewTasks } from '@/stores/workspace'
 import { RENDER_PAGE, useRenderLimit } from './renderLimit'
 import { groupTasks, type TaskGroup } from './grouping'
 import { useDragReorder } from './dragReorder'
@@ -140,74 +141,79 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
           </span>
         </div>
 
-        <div v-show="!collapsed(group.id)" @dragover="onGroupDragOver($event, group)" @drop="onDrop(group)">
-          <template v-for="task in limit.visible(group.id, group.tasks)" :key="task.id">
-            <TaskContextMenu :task="task">
-              <div
-                class="group flex h-9 cursor-pointer items-center gap-2 border-t border-transparent px-2 first:border-t-0"
-                :class="[
-                  peekTaskId === task.id ? 'bg-selected' : (focusedId === task.id ? 'bg-hover' : 'hover:bg-hover'),
-                  isDropBefore(group, task) && '!border-t-2 !border-t-primary',
-                  dragTask?.id === task.id && 'dragging',
-                ]"
-                draggable="true"
-                @dragstart="onDragStart($event, task)"
-                @dragend="resetDrag"
-                @dragover="onItemDragOver($event, group, task)"
-                @drop.stop="onDrop(group)"
-                @click="peekTaskId = task.id; focusedId = task.id"
-              >
-                <span class="relative h-full w-14 shrink-0">
-                  <span class="task-key absolute inset-0 flex items-center justify-end" :class="canEdit && (isSelected(task.id) ? 'opacity-0' : 'group-hover:opacity-0')">{{ taskKey(task, activeProject ?? undefined) }}</span>
-                  <button v-if="canEdit" type="button" class="absolute inset-0 flex items-center justify-end" :class="isSelected(task.id) ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'" @click.stop="handleSelectClick($event, task.id, flatVisibleIds)">
-                    <Checkbox :model-value="isSelected(task.id)" class="pointer-events-none" />
-                  </button>
-                </span>
-                <button v-if="!filters.showSubtasks && subtasksOf(task.id).length" type="button" class="grid size-4 shrink-0 place-items-center text-faint hover:text-foreground" title="Show sub-tasks" @click.stop="toggleExpand(task.id)">
-                  <ChevronRight class="size-3 transition-transform" :class="isExpanded(task.id) && 'rotate-90'" />
-                </button>
-                <span v-else class="w-4 shrink-0" />
-                <StatusPicker :model-value="task.state_id" :project-id="task.project_id" :status="task.status" compact :disabled="!canEdit" @update:model-value="v => updateTask(task.id, { state_id: v })" />
-                <span class="min-w-0 flex-1 truncate text-[13px]" :class="isClosed(task.status) && 'text-muted-foreground line-through decoration-faint'">{{ task.title }}</span>
-                <span v-if="subtaskLabel(task.id)" class="shrink-0 text-[11px] tabular-nums text-faint">{{ subtaskLabel(task.id) }}</span>
-                <TaskRowProps :task="task" :hide-cycle="hideCycle" />
-              </div>
-            </TaskContextMenu>
-
-            <template v-if="!filters.showSubtasks && isExpanded(task.id)">
-              <TaskContextMenu v-for="sub in subtasksOf(task.id)" :key="sub.id" :task="sub">
+        <Transition :css="false" @enter="reveal.onEnter" @leave="reveal.onLeave">
+          <div v-show="!collapsed(group.id)" @dragover="onGroupDragOver($event, group)" @drop="onDrop(group)">
+            <template v-for="task in limit.visible(group.id, group.tasks)" :key="tempIdOf(task.id) ?? task.id">
+              <TaskContextMenu :task="task">
                 <div
-                  class="group relative flex h-9 cursor-pointer items-center gap-2 border-t border-transparent pl-9 pr-2"
-                  :class="peekTaskId === sub.id ? 'bg-selected' : (focusedId === sub.id ? 'bg-hover' : 'hover:bg-hover')"
-                  @click="peekTaskId = sub.id; focusedId = sub.id"
+                  class="group flex h-9 cursor-pointer items-center gap-2 border-t border-transparent px-2 first:border-t-0"
+                  :class="[
+                    peekTaskId === task.id ? 'bg-selected' : (focusedId === task.id ? 'bg-hover' : 'hover:bg-hover'),
+                    isDropBefore(group, task) && '!border-t-2 !border-t-primary',
+                    dragTask?.id === task.id && 'dragging',
+                    isFreshTask(task.id) && 'row-fresh',
+                  ]"
+                  draggable="true"
+                  @dragstart="onDragStart($event, task)"
+                  @dragend="resetDrag"
+                  @dragover="onItemDragOver($event, group, task)"
+                  @drop.stop="onDrop(group)"
+                  @click="peekTaskId = task.id; focusedId = task.id"
                 >
-                  <span class="absolute left-[18px] top-0 h-full w-px bg-border" aria-hidden="true" />
-                  <span class="relative h-full w-10 shrink-0">
-                    <span class="task-key absolute inset-0 flex items-center justify-end" :class="canEdit && (isSelected(sub.id) ? 'opacity-0' : 'group-hover:opacity-0')">{{ taskKey(sub, activeProject ?? undefined) }}</span>
-                    <button v-if="canEdit" type="button" class="absolute inset-0 flex items-center justify-end" :class="isSelected(sub.id) ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'" @click.stop="handleSelectClick($event, sub.id, flatVisibleIds)">
-                      <Checkbox :model-value="isSelected(sub.id)" class="pointer-events-none" />
+                  <span class="relative h-full w-14 shrink-0">
+                    <span class="task-key absolute inset-0 flex items-center justify-end" :class="canEdit && (isSelected(task.id) ? 'opacity-0' : 'group-hover:opacity-0')">{{ taskKey(task, activeProject ?? undefined) }}</span>
+                    <button v-if="canEdit" type="button" class="absolute inset-0 flex items-center justify-end" :class="isSelected(task.id) ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'" @click.stop="handleSelectClick($event, task.id, flatVisibleIds)">
+                      <Checkbox :model-value="isSelected(task.id)" class="pointer-events-none" />
                     </button>
                   </span>
-                  <StatusPicker :model-value="sub.state_id" :project-id="sub.project_id" :status="sub.status" compact :disabled="!canEdit" @update:model-value="v => updateTask(sub.id, { state_id: v })" />
-                  <span class="min-w-0 flex-1 truncate text-[13px]" :class="isClosed(sub.status) && 'text-muted-foreground line-through decoration-faint'">{{ sub.title }}</span>
-                  <TaskRowProps :task="sub" :hide-cycle="hideCycle" />
+                  <button v-if="!filters.showSubtasks && subtasksOf(task.id).length" type="button" class="grid size-4 shrink-0 place-items-center text-faint hover:text-foreground" title="Show sub-tasks" @click.stop="toggleExpand(task.id)">
+                    <ChevronRight class="size-3 transition-transform" :class="isExpanded(task.id) && 'rotate-90'" />
+                  </button>
+                  <span v-else class="w-4 shrink-0" />
+                  <StatusPicker :model-value="task.state_id" :project-id="task.project_id" :status="task.status" :task-id="task.id" compact :disabled="!canEdit" @update:model-value="v => updateTask(task.id, { state_id: v })" />
+                  <span class="min-w-0 flex-1 truncate text-[13px]" :class="isClosed(task.status) && 'text-muted-foreground line-through decoration-faint'">{{ task.title }}</span>
+                  <span v-if="subtaskLabel(task.id)" class="shrink-0 text-[11px] tabular-nums text-faint">{{ subtaskLabel(task.id) }}</span>
+                  <TaskRowProps :task="task" :hide-cycle="hideCycle" />
                 </div>
               </TaskContextMenu>
-            </template>
-          </template>
 
-          <button v-if="limit.hidden(group.id, group.tasks.length)" type="button" class="flex h-8 w-full items-center gap-1 border-t px-2 pl-[88px] text-left text-xs text-muted-foreground hover:bg-hover hover:text-foreground" @click="limit.more(group.id)">
-            Show {{ Math.min(RENDER_PAGE, limit.hidden(group.id, group.tasks.length)) }} more <span class="text-faint">· {{ limit.hidden(group.id, group.tasks.length) }} hidden</span>
-          </button>
-          <div v-if="canEdit && (group.tasks.length || addingGroupId === group.id || dragging)" class="border-t px-2" :class="isDropEnd(group) && '!border-t-2 !border-t-primary'">
-            <form v-if="addingGroupId === group.id" @submit.prevent="submitAdd(group)">
-              <input ref="addInputEl" v-model="addingValue" class="h-9 w-full bg-transparent text-[13px] outline-none placeholder:text-faint" placeholder="Task title, press Enter" @keydown.esc="addingGroupId = null" />
-            </form>
-            <button v-else type="button" class="flex h-9 w-full items-center gap-1.5 text-left text-[13px] text-faint hover:text-muted-foreground" @click="startAdd(group)">
-              <Plus class="size-3.5" /> Add task
+              <Transition :css="false" @enter="reveal.onEnter" @leave="reveal.onLeave">
+                <div v-if="!filters.showSubtasks && isExpanded(task.id)">
+                  <TaskContextMenu v-for="sub in subtasksOf(task.id)" :key="tempIdOf(sub.id) ?? sub.id" :task="sub">
+                    <div
+                      class="group relative flex h-9 cursor-pointer items-center gap-2 border-t border-transparent pl-9 pr-2"
+                      :class="[peekTaskId === sub.id ? 'bg-selected' : (focusedId === sub.id ? 'bg-hover' : 'hover:bg-hover'), isFreshTask(sub.id) && 'row-fresh']"
+                      @click="peekTaskId = sub.id; focusedId = sub.id"
+                    >
+                      <span class="absolute left-[18px] top-0 h-full w-px bg-border" aria-hidden="true" />
+                      <span class="relative h-full w-10 shrink-0">
+                        <span class="task-key absolute inset-0 flex items-center justify-end" :class="canEdit && (isSelected(sub.id) ? 'opacity-0' : 'group-hover:opacity-0')">{{ taskKey(sub, activeProject ?? undefined) }}</span>
+                        <button v-if="canEdit" type="button" class="absolute inset-0 flex items-center justify-end" :class="isSelected(sub.id) ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'" @click.stop="handleSelectClick($event, sub.id, flatVisibleIds)">
+                          <Checkbox :model-value="isSelected(sub.id)" class="pointer-events-none" />
+                        </button>
+                      </span>
+                      <StatusPicker :model-value="sub.state_id" :project-id="sub.project_id" :status="sub.status" :task-id="sub.id" compact :disabled="!canEdit" @update:model-value="v => updateTask(sub.id, { state_id: v })" />
+                      <span class="min-w-0 flex-1 truncate text-[13px]" :class="isClosed(sub.status) && 'text-muted-foreground line-through decoration-faint'">{{ sub.title }}</span>
+                      <TaskRowProps :task="sub" :hide-cycle="hideCycle" />
+                    </div>
+                  </TaskContextMenu>
+                </div>
+              </Transition>
+            </template>
+
+            <button v-if="limit.hidden(group.id, group.tasks.length)" type="button" class="flex h-8 w-full items-center gap-1 border-t px-2 pl-[88px] text-left text-xs text-muted-foreground hover:bg-hover hover:text-foreground" @click="limit.more(group.id)">
+              Show {{ Math.min(RENDER_PAGE, limit.hidden(group.id, group.tasks.length)) }} more <span class="text-faint">· {{ limit.hidden(group.id, group.tasks.length) }} hidden</span>
             </button>
+            <div v-if="canEdit && (group.tasks.length || addingGroupId === group.id || dragging)" class="border-t px-2" :class="isDropEnd(group) && '!border-t-2 !border-t-primary'">
+              <form v-if="addingGroupId === group.id" @submit.prevent="submitAdd(group)">
+                <input ref="addInputEl" v-model="addingValue" class="h-9 w-full bg-transparent text-[13px] outline-none placeholder:text-faint" placeholder="Task title, press Enter" @keydown.esc="addingGroupId = null" />
+              </form>
+              <button v-else type="button" class="flex h-9 w-full items-center gap-1.5 text-left text-[13px] text-faint hover:text-muted-foreground" @click="startAdd(group)">
+                <Plus class="size-3.5" /> Add task
+              </button>
+            </div>
           </div>
-        </div>
+        </Transition>
       </div>
       <AddStateColumn v-if="manageStates && activeProject" :project-id="activeProject.id" row />
     </template>

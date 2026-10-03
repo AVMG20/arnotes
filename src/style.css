@@ -243,6 +243,17 @@
 .drop-target { outline: 2px dashed color-mix(in srgb, var(--primary) 60%, transparent); outline-offset: -2px; background: color-mix(in srgb, var(--primary) 6%, transparent); }
 .dragging { opacity: .4; }
 
+/* Motion (lib/motion.ts does the height animations). A task that just became "completed" pops and draws
+   its check (StatusIcon.vue); a task I just created flashes once where it landed (`isFreshTask`). */
+.status-pop { animation: status-pop .28s cubic-bezier(.2, 0, 0, 1); }
+.status-pop path { stroke-dasharray: 1; animation: status-check .2s .06s ease-out both; }
+@keyframes status-pop { 0% { transform: scale(.7); } 55% { transform: scale(1.18); } }
+@keyframes status-check { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+.row-fresh { animation: row-fresh 1.2s ease-out; }
+@keyframes row-fresh { 0%, 30% { background-color: color-mix(in oklab, var(--primary) 14%, transparent); } }
+tr.row-fresh { animation: none; } tr.row-fresh > td { animation: row-fresh 1.2s ease-out; } /* table cells paint their own (sticky) backgrounds */
+@media (prefers-reduced-motion: reduce) { .status-pop, .status-pop path, .row-fresh, tr.row-fresh > td { animation: none; } }
+
 /* Property strips on rows/cards/cells: borderless chips until hovered (less visual noise). */
 .props-quiet .chip:not(:hover) { border-color: transparent; }
 .props-quiet .chip { padding-inline: 5px; }

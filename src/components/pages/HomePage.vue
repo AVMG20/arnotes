@@ -16,7 +16,7 @@ import { isClosed, taskKey, todayISO } from '@/lib/meta'
 import { BUCKETS, bucketOf, compareByDue, type Bucket } from '@/lib/taskBuckets'
 import { groupByTask, groupKey, needsYou, type TaskGroup } from '@/lib/inboxGroups'
 import { emptyHomeFilters, HOME_FILTERS_KEY, matchesHomeFilters, readHomeFilters, writeHomeFilters, type ColumnRef, type HomeFilters } from '@/lib/homeFilters'
-import { data, me, peekTaskId, project, taskById } from '@/stores/workspace'
+import { data, me, peekTaskId, project, taskById, tempIdOf } from '@/stores/workspace'
 import { stateById } from '@/stores/states'
 import { inboxFilter, liveTask, loadInbox, markRead, notifications, openInbox, openNotification, showArchived, showSnoozed } from '@/stores/inbox'
 import { recentTasks } from '@/stores/recentTasks'
@@ -107,7 +107,7 @@ const reviewShown = computed(() => inReview.value.slice(0, reviewCount.value))
 
         <div v-for="s in sections" :key="s.id" class="mt-3 first:mt-0">
           <p class="section-label flex items-center gap-1.5 px-1.5 pb-1" :class="s.id === 'overdue' ? 'text-destructive' : ''">{{ s.label }} <span class="text-faint">{{ s.tasks.length }}</span></p>
-          <HomeTaskRow v-for="t in limit.visible(s.id, s.tasks)" :key="t.id" :task="t" due />
+          <HomeTaskRow v-for="t in limit.visible(s.id, s.tasks)" :key="tempIdOf(t.id) ?? t.id" :task="t" due />
           <button v-if="limit.hidden(s.id, s.tasks.length)" type="button" class="flex h-8 w-full items-center gap-1 px-1.5 text-xs text-muted-foreground hover:text-foreground" @click="limit.more(s.id)">
             Show {{ Math.min(RENDER_PAGE, limit.hidden(s.id, s.tasks.length)) }} more <span class="text-faint">· {{ limit.hidden(s.id, s.tasks.length) }} hidden</span>
           </button>

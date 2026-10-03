@@ -12,8 +12,18 @@ Format: `- [area] what changed — why (file refs)`.
 - Custom properties (fields) are per project; created from Table view "+" column, task panel "+ Add property", or Project settings → Properties.
 - Hash router (`#/p/{id}/{view}`), no vue-router dependency.
 - Never use native `confirm()/alert()/prompt()` — use `confirmDialog()` from `src/lib/confirm.ts` (styled modal, `ConfirmDialog.vue`). Selects are compact (`WorkspaceSelect.vue`: h-7 text-xs).
+- Motion only explains a change (a row leaving / arriving, a section opening, a task completed), 120–200 ms, opacity / transform / height, off under `prefers-reduced-motion`. Never on navigation (page / project switches), j/k movement, task-panel stepping, command palette results or big lists. Helpers: `src/lib/motion.ts`; CSS: `.status-pop`, `.row-fresh` in `src/style.css`.
 
 ## Changelog
+
+### 2026-10-03 — Small UI motion
+- [ui] Inbox: archive / snooze / unarchive / unsnooze collapse the row (and an emptied day section) in 160 ms so the rows below glide up instead of jumping; the "+N" event list opens / closes the same way. Only right after the action (`listMotion().arm()`): filter switches, reloads and realtime refreshes stay instant, and more than 8 rows at once skip it. — `InboxPage.vue`, `lib/motion.ts` (+ test)
+- [ui] Task panel opens in 200 ms / closes in 150 ms (was 500 / 300). — `ui/sheet/SheetContent.vue`
+- [ui] Bulk action bar slides up / fades in (150 ms) and out (100 ms). — `BulkActionBar.vue`
+- [ui] Completing a task pops its status icon and draws the check, in place or where the row lands in a status-grouped List / Board (`justCompleted`, `taskId` prop on `StatusIcon` / `StatusPicker`). — `StatusIcon.vue`, `stores/workspace.ts`
+- [ui] A task I just created flashes once where it landed (List, sub-tasks, Board, Table, Home); row keys use `tempIdOf(id) ?? id` so the placeholder → server swap doesn't remount (or re-flash) the row. — `isFreshTask` in `stores/workspace.ts`, `.row-fresh` in `style.css`
+- [home] The Pinned section and its rows open / close when I pin or unpin (not on load). — `HomePinned.vue`, `stores/pinned.ts` (`pinMotion`)
+- [list] Group collapse and sub-task expansion open / close in ~170 ms; blocks taller than 640 px stay instant. — `ListView.vue`
 
 ### 2026-10-03 — Home "Pinned" (was Today), `T` on a hovered task
 - [home] "Today" renamed to **Pinned** (U: My work already shows today's tasks): pins persist until unpinned (no day expiry, no carry-over bar); open first, done / cancelled struck through at the bottom. Menus say Pin / Unpin (task context menu) and Pin to / Unpin from Home (task panel ⋯). The server keeps `today.rs` and the `/me/today` routes (`day` = date pinned). — `HomePinned.vue`, `stores/pinned.ts`, `lib/pinned.ts` (+ test; was `today.*`)

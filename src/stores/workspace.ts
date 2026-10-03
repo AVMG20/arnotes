@@ -402,6 +402,16 @@ const idSwapListeners = new Set<(tempId: number, realId: number) => void>()
 export function onTaskIdSwap(fn: (tempId: number, realId: number) => void) { idSwapListeners.add(fn); return () => { idSwapListeners.delete(fn) } }
 /** The placeholder id a server task replaced in this session, if any (stable keys across the swap). */
 export const tempIdOf = (id: number) => tempOfReal.get(id)
+/** When I last completed a task here: its status icon pops even when the row moved (grouped views remount it). */
+const completedAt = new Map<number, number>()
+export const justCompleted = (id: number) => performance.now() - (completedAt.get(id) ?? -Infinity) < 600
+/** When each placeholder was made (performance.now()), for the "just created" row flash. */
+const createdAt = new Map<number, number>()
+/** A task I created in the last moment (placeholder or its server copy): rows flash once where it landed (style.css `.row-fresh`). */
+export const isFreshTask = (id: number) => {
+  const t = createdAt.get(tempIdOf(id) ?? id)
+  return t != null && performance.now() - t < 1500
+}
 /** True while `id` is a placeholder whose POST hasn't answered (no comments, uploads, relations yet). */
 export const isPendingTask = (id: number | null | undefined) => id != null && pendingCreates.has(id)
 /** The server id of a placeholder that has been swapped; any other id unchanged. */
@@ -461,6 +471,7 @@ export function createTask(input: TaskCreate, send?: (body: TaskCreate) => Promi
   const entry: PendingCreate = { input, patch: null, deleted: false }
   pendingCreates.set(tempId, entry)
   createdHere.value = new Set(createdHere.value).add(tempId)
+  createdAt.set(tempId, performance.now())
   entry.done = (async () => {
     try {
       let body = input
@@ -513,6 +524,7 @@ export async function updateTask(id: number, changes: TaskPatch): Promise<Task |
     replaceTask(optimistic)
     // Closing a task that still has open blockers: warn, don't block.
     if (!isClosed(before.status) && optimistic.status === 'done') {
+      completedAt.set(id, performance.now())
       const blockers = (data.value.relations ?? []).filter(r => r.kind === 'blocks' && r.related_id === id)
         .map(r => taskById.value.get(r.task_id)).filter(t => t && !isClosed(t.status))
       if (blockers.length) toast.warning(`Completed while blocked by ${blockers.length} open task${blockers.length === 1 ? '' : 's'}`, { description: blockers.map(t => t!.title).slice(0, 3).join(', ') })
