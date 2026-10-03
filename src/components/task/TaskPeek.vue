@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ArrowRightLeft, ChevronLeft, ChevronRight, Copy, LayoutTemplate, Link2, ListChecks, MoreHorizontal, Sun, SunDim, Trash2, X } from '@lucide/vue'
+import { ArrowRightLeft, ChevronLeft, ChevronRight, Copy, LayoutTemplate, Link2, ListChecks, MoreHorizontal, Pin, PinOff, Trash2, X } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
@@ -21,7 +21,7 @@ import {
 } from '@/stores/workspace'
 import { duplicateTask, requestMove, requestSaveTemplate } from '@/stores/transfer'
 import { viewersOf } from '@/stores/realtime'
-import { isPinnedToday, toggleToday } from '@/stores/today'
+import { isPinned, togglePin } from '@/stores/pinned'
 
 /** The task panel: a resizable sheet with the header (breadcrumb, watchers, prev/next, menu) around TaskDetail (the task body, also used inline by the Inbox). */
 const task = computed(() => (peekTaskId.value != null ? taskById.value.get(peekTaskId.value) : undefined))
@@ -157,8 +157,8 @@ const viewers = computed(() => (task.value ? viewersOf(task.value.id).map(id => 
                 <button type="button" class="grid size-7 place-items-center rounded-md text-faint hover:bg-accent hover:text-foreground" title="More"><MoreHorizontal class="size-4" /></button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem v-if="!pending" @select="toggleToday(task.id)">
-                  <SunDim v-if="isPinnedToday(task.id)" class="size-3.5" /><Sun v-else class="size-3.5" /> {{ isPinnedToday(task.id) ? 'Remove from Today' : 'Add to Today' }}
+                <DropdownMenuItem v-if="!pending" @select="togglePin(task.id)">
+                  <PinOff v-if="isPinned(task.id)" class="size-3.5" /><Pin v-else class="size-3.5" /> {{ isPinned(task.id) ? 'Unpin from Home' : 'Pin to Home' }}
                 </DropdownMenuItem>
                 <DropdownMenuItem v-if="canEdit && !pending" @select="duplicateTask(task.id)"><Copy class="size-3.5" /> Duplicate</DropdownMenuItem>
                 <DropdownMenuItem v-if="canEdit && !pending && editableProjects.length > 1" @select="requestMove([task.id])"><ArrowRightLeft class="size-3.5" /> Move to project…</DropdownMenuItem>

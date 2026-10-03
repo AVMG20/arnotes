@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { toast } from 'vue-sonner'
-import { ArrowRightLeft, Copy, CornerDownRight, ExternalLink, Hash, LayoutTemplate, Link2, Sun, SunDim, Trash2 } from '@lucide/vue'
+import { ArrowRightLeft, Copy, CornerDownRight, ExternalLink, Hash, LayoutTemplate, Link2, Pin, PinOff, Trash2 } from '@lucide/vue'
 import {
   ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut,
   ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger,
@@ -14,7 +14,7 @@ import { PRIORITIES, taskKey } from '@/lib/meta'
 import { statesFor } from '@/stores/states'
 import { canEditTask, deleteTask, editableProjects, member, memberHasAccess, newTask, peekTaskId, people, project, taskUrl, updateTask } from '@/stores/workspace'
 import { duplicateTask, requestMove, requestSaveTemplate } from '@/stores/transfer'
-import { isPinnedToday, toggleToday } from '@/stores/today'
+import { isPinned, togglePin } from '@/stores/pinned'
 
 const props = defineProps<{ task: Task }>()
 // Tasks can come from any project (Home, Inbox): gate on the task's own project role.
@@ -36,14 +36,15 @@ function copyId() {
 <template>
   <ContextMenu>
     <!-- Off while an optimistic create is saving (placeholder id): its actions need the server's id. -->
-    <ContextMenuTrigger as-child :disabled="task.id < 0"><slot /></ContextMenuTrigger>
+    <!-- data-pin-task: `T` pins the row under the pointer (stores/pinned.ts). -->
+    <ContextMenuTrigger as-child :disabled="task.id < 0" :data-pin-task="task.id"><slot /></ContextMenuTrigger>
     <ContextMenuContent class="w-52">
       <ContextMenuItem @select="peekTaskId = task.id"><ExternalLink class="size-3.5" /> Open</ContextMenuItem>
       <ContextMenuItem @select="copyLink"><Link2 class="size-3.5" /> Copy link</ContextMenuItem>
       <ContextMenuItem @select="copyId"><Hash class="size-3.5" /> Copy ID</ContextMenuItem>
-      <ContextMenuItem @select="toggleToday(task.id)">
-        <SunDim v-if="isPinnedToday(task.id)" class="size-3.5" /><Sun v-else class="size-3.5" />
-        {{ isPinnedToday(task.id) ? 'Remove from Today' : 'Add to Today' }}<ContextMenuShortcut>T</ContextMenuShortcut>
+      <ContextMenuItem @select="togglePin(task.id)">
+        <PinOff v-if="isPinned(task.id)" class="size-3.5" /><Pin v-else class="size-3.5" />
+        {{ isPinned(task.id) ? 'Unpin' : 'Pin' }}<ContextMenuShortcut>T</ContextMenuShortcut>
       </ContextMenuItem>
       <ContextMenuSeparator />
       <ContextMenuSub>

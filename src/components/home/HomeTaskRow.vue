@@ -8,7 +8,7 @@ import { dateLabel, isOverdue, taskKey } from '@/lib/meta'
 import { cn } from '@/lib/utils'
 import { peekTaskId, project } from '@/stores/workspace'
 
-/** A flat 36px Home row (Today, My work, In review): project icon, key, status, title, optional due date; opens the task panel; right-click = the task context menu. `struck` = done (Today). */
+/** A flat 36px Home row (Pinned, My work, In review): project icon, key, status, title, optional due date; opens the task panel; right-click = the task context menu. `struck` = done (Pinned). */
 const props = defineProps<{ task: Task; due?: boolean; struck?: boolean }>()
 const taskProject = computed(() => project(props.task.project_id))
 const dueText = computed(() => (props.due ? dateLabel(props.task.due_date, { relative: true }) : ''))

@@ -32,7 +32,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 - [x] Task relations: blocks / blocked by / relates to / duplicate of; show on panel, warn when closing blocked
 - [x] Task checklist inside description (TipTap task list) + progress on cards/rows and in the task panel
 - [ ] Recurring tasks (daily/weekly/monthly) and due-date reminders
-- [x] Home "Today" focus list: pin tasks for the day, carry over unfinished ones (U)
+- [x] Home "Pinned" list: pin tasks (menus or `T` on a hovered task), persists until unpinned (U)
 - [x] New task modal title syntax: dates, p1–p4, @assignee, #label, +PROJECT (U)
 - [x] Inbox snooze (right-click / `h`), Snoozed view, live resurfacing (U)
 - [x] Estimates (points) as first-class with totals per group/column (per-project scale off / points / linear)

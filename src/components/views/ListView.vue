@@ -21,7 +21,7 @@ import GroupIcon from './GroupIcon.vue'
 import TaskRowProps from './TaskRowProps.vue'
 import TaskContextMenu from './TaskContextMenu.vue'
 import BulkActionBar from './BulkActionBar.vue'
-import { toggleToday } from '@/stores/today'
+import { togglePin } from '@/stores/pinned'
 
 // `tasks`/`defaults`: render a subset (e.g. one cycle, CycleDetail.vue) instead of the project view.
 const props = defineProps<{ tasks?: Task[]; defaults?: Partial<TaskCreate>; hideCycle?: boolean }>()
@@ -105,9 +105,10 @@ function onKeydown(e: KeyboardEvent) {
   } else if (e.key.toLowerCase() === 'x' && focusedId.value != null && canEdit.value) {
     e.preventDefault()
     toggleOne(focusedId.value)
-  } else if (e.key === 't' && !e.metaKey && !e.ctrlKey && !e.altKey && focusedId.value != null && focusedId.value > 0) {
+  } else if (e.key === 't' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.defaultPrevented && focusedId.value != null && focusedId.value > 0) {
+    // A hovered row wins (stores/pinned.ts handles it first, capture phase); else the focused row.
     e.preventDefault()
-    toggleToday(focusedId.value) // Home "Today" pin
+    togglePin(focusedId.value) // Home "Pinned"
   }
 }
 onMounted(() => window.addEventListener('keydown', onKeydown))

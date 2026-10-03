@@ -8,7 +8,7 @@ import TaskContextMenu from '@/components/views/TaskContextMenu.vue'
 import HomeTaskRow from '@/components/home/HomeTaskRow.vue'
 import HomeFilterMenu from '@/components/home/HomeFilterMenu.vue'
 import HomeScratchpad from '@/components/home/HomeScratchpad.vue'
-import HomeToday from '@/components/home/HomeToday.vue'
+import HomePinned from '@/components/home/HomePinned.vue'
 import { useQuickAdd } from '@/components/home/quickAdd'
 import { RENDER_PAGE, useRenderLimit } from '@/components/views/renderLimit'
 import type { InboxNotification } from '@/lib/types'
@@ -23,7 +23,7 @@ import { recentTasks } from '@/stores/recentTasks'
 
 /*
  * Home = my work first, on the full page width, flat sections (no cards except "Needs you").
- * Top of the left column: Today — the tasks I pinned for today (HomeToday.vue).
+ * Top of the left column: Pinned — the tasks I pinned (HomePinned.vue).
  * Left: My work — all my open tasks by urgency (filterable, quick add below); this IS the task list
  * (there is no separate My tasks page). Right: Needs you (unread mentions / assignments / due
  * reminders; the rest stays in the Inbox), In review, my scratchpad, recently opened tasks.
@@ -97,9 +97,9 @@ const reviewShown = computed(() => inReview.value.slice(0, reviewCount.value))
 <template>
   <div class="min-h-0 flex-1 overflow-y-auto">
     <div class="grid grid-cols-[minmax(0,1fr)] items-start gap-x-6 gap-y-[22px] px-4 py-5 sm:px-8 sm:py-6 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
-      <!-- ============ Today + My work ============ -->
+      <!-- ============ Pinned + My work ============ -->
       <section>
-        <HomeToday />
+        <HomePinned />
         <header class="mb-1.5 flex min-h-7 flex-wrap items-center gap-1.5">
           <h2 class="mr-1 text-sm font-semibold">My work <span class="ml-1.5 font-normal text-faint">· {{ filtered.length }}</span></h2>
           <HomeFilterMenu :model-value="homeFilters" :tasks="mine" :assigned="assigned" @update:model-value="setFilters" />

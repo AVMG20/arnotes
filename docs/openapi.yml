@@ -2170,7 +2170,7 @@ paths:
   /me/today:
     get:
       tags: [Profile]
-      summary: My Today pins (Home → Today)
+      summary: My pinned tasks (Home → Pinned)
       description: |
         Private to the member, in the active workspace, oldest day first. `day` is the client's local date when the
         task was pinned; open pins from an earlier day are offered for carry-over. Pins on trashed or no longer
@@ -3244,7 +3244,7 @@ components:
         image/*:
           schema: { type: string, format: binary }
     TodayList:
-      description: My Today pins
+      description: My pinned tasks
       content:
         application/json:
           schema:

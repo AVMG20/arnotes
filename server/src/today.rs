@@ -1,11 +1,12 @@
-// Today / Focus list (Home → Today): tasks a member pinned for their day, private to them.
+// Home "Pinned" (was "Today"; the routes keep their `/me/today` names): tasks a member pinned,
+// private to them, until they unpin.
 //
 // `member_today(member_id, task_id, day, position)`, one row per (member, task). `day` is the
-// member's *local* calendar day as sent by the client (the server never guesses time zones):
-// open pins from an earlier day are what Home offers to carry over or clear. The workspace is
-// implied by the task's project; reads re-check project access, so a pin on a task the member can
-// no longer see is hidden (not deleted) and comes back with the access. Deleting the task or the
-// account cascades; trashed tasks are hidden.
+// member's *local* calendar day the task was pinned on, as sent by the client (the server never
+// guesses time zones); the UI no longer expires pins by day. The workspace is implied by the task's
+// project; reads re-check project access, so a pin on a task the member can no longer see is hidden
+// (not deleted) and comes back with the access. Deleting the task or the account cascades; trashed
+// tasks are hidden.
 // Realtime: `today_changed` targeted at the member (their other tabs refetch), never broadcast.
 use axum::{extract::{Path, State}, http::HeaderMap, Json};
 use rusqlite::{params, Connection, OptionalExtension};
