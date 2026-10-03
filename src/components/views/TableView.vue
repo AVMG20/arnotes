@@ -209,7 +209,7 @@ function submitAdd() {
             <td v-for="c in visibleColumns" :key="c.key" class="border-b border-r p-0">
               <FieldValueEditor v-if="c.kind === 'field'" :field="c.field" :model-value="t.fields[String(c.field.id)]" variant="cell" :disabled="!canEdit" @update:model-value="v => setField(t.id, c.field.id, v)" />
               <div v-else class="flex h-9 items-center gap-1 overflow-hidden px-2">
-                <StatusPicker v-if="c.key === 'status'" :model-value="t.state_id" :project-id="t.project_id" :status="t.status" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { state_id: v })" />
+                <StatusPicker v-if="c.key === 'status'" :model-value="t.state_id" :project-id="t.project_id" :status="t.status" :task-id="t.id" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { state_id: v })" />
                 <PriorityPicker v-else-if="c.key === 'priority'" :model-value="t.priority" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { priority: v })" />
                 <AssigneePicker v-else-if="c.key === 'assignee'" :model-value="t.assignee_id" :project-id="t.project_id" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { assignee_id: v })" />
                 <LabelPicker v-else-if="c.key === 'labels'" :model-value="t.label_ids" compact :disabled="!canEdit" @update:model-value="v => updateTask(t.id, { label_ids: v })" />

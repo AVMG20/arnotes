@@ -40,7 +40,7 @@ async function submit() {
       <!-- Same right-click menu as board/list cards; its "Open" swaps the panel to the sub-task (Back returns here). -->
       <TaskContextMenu v-for="s in subtasks" :key="tempIdOf(s.id) ?? s.id" :task="s">
         <div class="group flex h-9 items-center gap-2 px-2 hover:bg-hover data-[state=open]:bg-hover" :class="isFreshTask(s.id) && 'row-fresh'">
-          <StatusPicker :model-value="s.state_id" :project-id="s.project_id" :status="s.status" compact :disabled="!canEdit" @update:model-value="updateTask(s.id, { state_id: $event })" />
+          <StatusPicker :model-value="s.state_id" :project-id="s.project_id" :status="s.status" :task-id="s.id" compact :disabled="!canEdit" @update:model-value="updateTask(s.id, { state_id: $event })" />
           <span class="task-key">{{ taskKey(s, project(s.project_id)) }}</span>
           <button type="button" class="min-w-0 flex-1 truncate text-left text-[13px]" :class="isClosed(s.status) ? 'text-muted-foreground line-through' : ''" @click="emit('open', s.id)">
             {{ s.title }}

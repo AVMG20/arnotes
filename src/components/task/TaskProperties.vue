@@ -50,7 +50,7 @@ const creator = () => member(props.task.created_by)
         <template v-for="entry in properties" :key="entry.key">
         <div v-if="entry.key === 'status'" class="flex h-8 items-center gap-2">
           <span class="w-[86px] shrink-0 text-xs text-muted-foreground">Status</span>
-          <StatusPicker :model-value="task.state_id" :project-id="task.project_id" :status="task.status" :disabled="!canEdit" @update:model-value="patch({ state_id: $event })" />
+          <StatusPicker :model-value="task.state_id" :project-id="task.project_id" :status="task.status" :task-id="task.id" :disabled="!canEdit" @update:model-value="patch({ state_id: $event })" />
         </div>
         <div v-else-if="entry.key === 'priority'" class="flex h-8 items-center gap-2">
           <span class="w-[86px] shrink-0 text-xs text-muted-foreground">Priority</span>

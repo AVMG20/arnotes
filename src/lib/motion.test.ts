@@ -1,13 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
-import { collapseOut, listMotion } from './motion'
+import { collapseOut, expandIn, listMotion, reveal } from './motion'
 
 /** A stand-in element: `animate` records calls and returns an Animation whose onfinish we fire by hand. */
 function fakeEl(height = 36) {
   const anims: { onfinish: (() => void) | null; oncancel: (() => void) | null; cancel: () => void }[] = []
   const el = {
-    offsetHeight: height, style: { overflow: '' },
+    offsetHeight: height, style: { overflow: '' }, getBoundingClientRect: () => ({ height: height / 2 }),
     animate: vi.fn(() => {
-      const a = { onfinish: null as (() => void) | null, oncancel: null as (() => void) | null, cancel: () => a.oncancel?.() }
+      // Like browsers: cancel() stops the effect now, the cancel event arrives later.
+      const a = { onfinish: null as (() => void) | null, oncancel: null as (() => void) | null, cancel: () => queueMicrotask(() => a.oncancel?.()) }
       anims.push(a)
       return a
     }),
@@ -34,15 +35,20 @@ describe('collapseOut', () => {
     expect(animate).not.toHaveBeenCalled()
     expect(done).toHaveBeenCalledOnce()
   })
-  it('a second run cancels the first (no stacked animations, overflow restored once)', () => {
-    const { el, anims } = fakeEl()
+  it('a second run cancels the first; overflow ends as it was (cancel reports late)', async () => {
+    const { el, anims, animate } = fakeEl()
+    el.style.overflow = 'auto'
     const first = vi.fn(), second = vi.fn()
     collapseOut(el, first)
-    collapseOut(el, second)
+    expandIn(el, second)
+    // The replacement starts from the interrupted height, not from zero.
+    expect((animate.mock.calls[1] as unknown as [Keyframe[]])[0][0].height).toBe('18px')
+    await tick()
     expect(first).toHaveBeenCalledOnce()
+    expect(el.style.overflow).toBe('hidden')
     anims[1].onfinish?.()
     expect(second).toHaveBeenCalledOnce()
-    expect(el.style.overflow).toBe('')
+    expect(el.style.overflow).toBe('auto')
   })
 })
 
@@ -73,5 +79,14 @@ describe('listMotion', () => {
     await tick()
     for (const r of rows) expect(r.animate).not.toHaveBeenCalled()
     for (const d of dones) expect(d).toHaveBeenCalledOnce()
+  })
+})
+
+describe('reveal', () => {
+  it('skips the animation when many blocks open at once', async () => {
+    const rows = [fakeEl(), fakeEl(), fakeEl(), fakeEl()]
+    for (const r of rows) reveal.onEnter(r.el, () => {})
+    await tick()
+    for (const r of rows) expect(r.animate).not.toHaveBeenCalled()
   })
 })

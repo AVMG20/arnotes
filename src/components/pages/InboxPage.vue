@@ -1,15 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { AlarmClock, Archive, CheckCheck, Inbox as InboxIcon } from '@lucide/vue'
-import NotificationRow from '@/components/inbox/NotificationRow.vue'
-import NotificationEvents from '@/components/inbox/NotificationEvents.vue'
-import InboxContextMenu from '@/components/inbox/InboxContextMenu.vue'
+import InboxListItem from '@/components/inbox/InboxListItem.vue'
+import { inboxListState } from '@/components/inbox/listState'
 import SnoozeDateDialog from '@/components/inbox/SnoozeDateDialog.vue'
 import type { InboxNotification } from '@/lib/types'
 import { groupByTask, sortTime, type TaskGroup } from '@/lib/inboxGroups'
 import { snoozeUntil } from '@/lib/snooze'
 import { addDays, todayISO } from '@/lib/meta'
-import { listMotion, reveal } from '@/lib/motion'
+import { listMotion } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 import { filters, peekTaskId, stepTask } from '@/stores/workspace'
 import {
@@ -75,6 +74,7 @@ const order = computed(() => dayGroups.value.flatMap(d => d.items.map(g => g.key
 const selected = ref<string | null>(null)
 /** Rows whose individual events are listed under them (their "+N" pill). */
 const expanded = ref(new Set<string>())
+provide(inboxListState, { selected, expanded })
 function toggleEvents(key: string) {
   const next = new Set(expanded.value)
   if (!next.delete(key)) next.add(key)
@@ -187,17 +187,10 @@ const emptyText = computed(() => (q.value ? 'Nothing matches your search' : show
           <section v-for="d in dayGroups" :key="d.id" class="mb-2">
             <p class="section-label px-2 pt-2 pb-1">{{ d.label }}</p>
             <TransitionGroup tag="div" :css="false" @enter="rowMotion.onEnter" @leave="rowMotion.onLeave">
-              <div v-for="g in d.items" :key="g.key">
-                <InboxContextMenu :group="g" @open="open(g)" @toggle-read="toggleRead(g)" @toggle-archive="toggleArchive(g)"
-                  @snooze="until => snoozeRow(g, until)" @pick-date="pickFor = g" @unsnooze="unsnoozeRow(g)">
-                  <NotificationRow :data-inbox-task="g.key" :group="g" :selected="selected === g.key" :expanded="expanded.has(g.key)"
-                    @open="open(g)" @toggle-read="toggleRead(g)" @toggle-archive="toggleArchive(g)" @toggle-events="toggleEvents(g.key)"
-                    @snooze="showSnoozed ? unsnoozeRow(g) : snoozeRow(g, snoozeUntil('tomorrow'))" />
-                </InboxContextMenu>
-                <Transition :css="false" @enter="reveal.onEnter" @leave="reveal.onLeave">
-                  <NotificationEvents v-if="expanded.has(g.key)" :items="g.items" />
-                </Transition>
-              </div>
+              <InboxListItem v-for="g in d.items" :key="g.key" :group="g"
+                @open="open(g)" @toggle-read="toggleRead(g)" @toggle-archive="toggleArchive(g)" @toggle-events="toggleEvents(g.key)"
+                @snooze="until => snoozeRow(g, until)" @quick-snooze="showSnoozed ? unsnoozeRow(g) : snoozeRow(g, snoozeUntil('tomorrow'))"
+                @pick-date="pickFor = g" @unsnooze="unsnoozeRow(g)" />
             </TransitionGroup>
           </section>
         </TransitionGroup>

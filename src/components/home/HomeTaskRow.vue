@@ -20,7 +20,7 @@ const dueText = computed(() => (props.due ? dateLabel(props.task.due_date, { rel
       @click="peekTaskId = task.id">
       <ProjectIcon v-if="taskProject" :project="taskProject" :size="13" class="shrink-0" :title="taskProject.name" />
       <span class="task-key w-14 shrink-0 truncate">{{ taskKey(task, taskProject) }}</span>
-      <StatusIcon :status="task.status" :state-id="task.state_id" :size="13" class="shrink-0" />
+      <StatusIcon :status="task.status" :state-id="task.state_id" :task-id="task.id" :size="13" class="shrink-0" />
       <span :class="cn('min-w-0 flex-1 truncate text-[13px]', struck && 'line-through decoration-faint')">{{ task.title }}</span>
       <span v-if="dueText" class="shrink-0 text-xs tabular-nums" :class="isOverdue(task) ? 'text-destructive' : 'text-muted-foreground'">{{ dueText }}</span>
     </button>

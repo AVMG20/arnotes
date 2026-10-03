@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { StateCategory, Status } from '@/lib/types'
 import { categoryMeta, categoryOfStatus, statusMeta } from '@/lib/meta'
 import { stateById } from '@/stores/states'
+import { reducedMotion } from '@/lib/motion'
 import { justCompleted } from '@/stores/workspace'
 
 // Linear/Plane-style status glyphs: the ring fills up as work progresses. The shape comes from the
@@ -13,10 +14,20 @@ const cat = computed<StateCategory>(() => props.category ?? state.value?.categor
 const color = computed(() => props.color ?? state.value?.color ?? (props.status ? statusMeta(props.status).color : categoryMeta(cat.value).color))
 const label = computed(() => state.value?.name ?? (props.status ? statusMeta(props.status).label : categoryMeta(cat.value).label))
 const fill = computed(() => ({ backlog: 0, unstarted: 0, started: .5, review: .75, completed: 1, cancelled: 1 }[cat.value]))
-// Becoming "completed" plays a short pop + check draw (style.css `.status-pop`): in place, or on mount
-// when `taskId` was just completed by me (grouped views move the row, which remounts the icon).
-const popping = ref(cat.value === 'completed' && props.taskId != null && justCompleted(props.taskId))
-watch(cat, (now, before) => { if (now === 'completed' && before !== 'completed') popping.value = true })
+// When I just completed task `taskId` its icon plays a short pop + check draw (style.css `.status-pop`):
+// in place, or on mount where the row landed (grouped views remount it). Not when the icon merely shows
+// another task (the task panel reuses it on j/k), for others' realtime changes, or for bulk changes.
+const popping = ref(false)
+let popTimer: ReturnType<typeof setTimeout> | undefined
+function pop() {
+  if (cat.value !== 'completed' || props.taskId == null || !justCompleted(props.taskId) || reducedMotion()) return
+  popping.value = true
+  clearTimeout(popTimer)
+  popTimer = setTimeout(() => { popping.value = false }, 350) // not animationend: it never fires while hidden
+}
+pop()
+watch(cat, (now, before) => { if (before !== 'completed') pop(); else if (now !== 'completed') popping.value = false })
+onBeforeUnmount(() => clearTimeout(popTimer))
 // Pie wedge path for partial progress, drawn inside a 14x14 box around (7,7) with r=3.5.
 const wedge = computed(() => {
   const angle = fill.value * Math.PI * 2 - Math.PI / 2
@@ -26,7 +37,7 @@ const wedge = computed(() => {
 </script>
 
 <template>
-  <svg :width="size" :height="size" viewBox="0 0 14 14" fill="none" :class="['shrink-0', popping && 'status-pop']" :aria-label="label" role="img" @animationend.self="popping = false">
+  <svg :width="size" :height="size" viewBox="0 0 14 14" fill="none" :class="['shrink-0', popping && 'status-pop']" :aria-label="label" role="img">
     <template v-if="cat === 'completed'">
       <circle cx="7" cy="7" r="6.25" :fill="color" />
       <path d="M4.4 7.2 6.2 9 9.7 5.3" pathLength="1" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />

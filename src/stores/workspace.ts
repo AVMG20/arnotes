@@ -402,15 +402,23 @@ const idSwapListeners = new Set<(tempId: number, realId: number) => void>()
 export function onTaskIdSwap(fn: (tempId: number, realId: number) => void) { idSwapListeners.add(fn); return () => { idSwapListeners.delete(fn) } }
 /** The placeholder id a server task replaced in this session, if any (stable keys across the swap). */
 export const tempIdOf = (id: number) => tempOfReal.get(id)
-/** When I last completed a task here: its status icon pops even when the row moved (grouped views remount it). */
+/** When I last completed a task here: its status icon pops, also where the row moved (grouped views remount it). */
 const completedAt = new Map<number, number>()
-export const justCompleted = (id: number) => performance.now() - (completedAt.get(id) ?? -Infinity) < 600
+const COMPLETE_POP_MS = 600
+function markCompleted(id: number) {
+  const now = performance.now()
+  for (const [k, t] of completedAt) if (now - t >= COMPLETE_POP_MS) completedAt.delete(k)
+  completedAt.set(id, now)
+}
+/** I completed `id` a moment ago, and not as part of a bulk change (more than 8 at once stay quiet). */
+export const justCompleted = (id: number) => completedAt.size <= 8 && performance.now() - (completedAt.get(id) ?? -Infinity) < COMPLETE_POP_MS
 /** When each placeholder was made (performance.now()), for the "just created" row flash. */
 const createdAt = new Map<number, number>()
 /** A task I created in the last moment (placeholder or its server copy): rows flash once where it landed (style.css `.row-fresh`). */
+const FRESH_MS = 1500
 export const isFreshTask = (id: number) => {
   const t = createdAt.get(tempIdOf(id) ?? id)
-  return t != null && performance.now() - t < 1500
+  return t != null && performance.now() - t < FRESH_MS
 }
 /** True while `id` is a placeholder whose POST hasn't answered (no comments, uploads, relations yet). */
 export const isPendingTask = (id: number | null | undefined) => id != null && pendingCreates.has(id)
@@ -471,7 +479,9 @@ export function createTask(input: TaskCreate, send?: (body: TaskCreate) => Promi
   const entry: PendingCreate = { input, patch: null, deleted: false }
   pendingCreates.set(tempId, entry)
   createdHere.value = new Set(createdHere.value).add(tempId)
-  createdAt.set(tempId, performance.now())
+  const now = performance.now()
+  for (const [k, t] of createdAt) if (now - t >= FRESH_MS) createdAt.delete(k)
+  createdAt.set(tempId, now)
   entry.done = (async () => {
     try {
       let body = input
@@ -524,7 +534,7 @@ export async function updateTask(id: number, changes: TaskPatch): Promise<Task |
     replaceTask(optimistic)
     // Closing a task that still has open blockers: warn, don't block.
     if (!isClosed(before.status) && optimistic.status === 'done') {
-      completedAt.set(id, performance.now())
+      markCompleted(id)
       const blockers = (data.value.relations ?? []).filter(r => r.kind === 'blocks' && r.related_id === id)
         .map(r => taskById.value.get(r.task_id)).filter(t => t && !isClosed(t.status))
       if (blockers.length) toast.warning(`Completed while blocked by ${blockers.length} open task${blockers.length === 1 ? '' : 's'}`, { description: blockers.map(t => t!.title).slice(0, 3).join(', ') })
