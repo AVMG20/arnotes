@@ -4,10 +4,16 @@ import type { InboxNotification, NotificationKind } from './types'
  * Pure inbox helpers (Inbox split view + Home "Needs you"): group notifications by task, pick the ones
  * that need me, keep rows read in this session on the Unread tab, and the one-line event text.
  */
-type Note = Pick<InboxNotification, 'id' | 'task_id' | 'kind' | 'created_at' | 'read_at'>
+type Note = Pick<InboxNotification, 'id' | 'task_id' | 'kind' | 'created_at' | 'read_at'> & Pick<Partial<InboxNotification>, 'resurfaced_at' | 'note_id'>
+
+/** Row identity: `t12` (task 12) or `n5` (note 5 — note comment notifications group by note). */
+export const groupKey = (n: Pick<Note, 'task_id' | 'note_id'>) => (n.note_id != null ? `n${n.note_id}` : `t${n.task_id}`)
 
 export interface TaskGroup<T extends Note = InboxNotification> {
-  taskId: number
+  key: string
+  /** The row's task, or null for a note row (`noteId`). */
+  taskId: number | null
+  noteId: number | null
   /** Newest notification of the task (what the row describes). */
   latest: T
   /** All notifications of the task, newest first. */
@@ -17,19 +23,24 @@ export interface TaskGroup<T extends Note = InboxNotification> {
   unread: boolean
 }
 
-const newestFirst = (a: Pick<Note, 'id' | 'created_at'>, b: Pick<Note, 'id' | 'created_at'>) =>
-  b.created_at.localeCompare(a.created_at) || b.id - a.id
+/** When it counts as having happened: an ended snooze (`resurfaced_at`) puts it back on top. */
+export const sortTime = (n: Pick<Note, 'created_at' | 'resurfaced_at'>) =>
+  n.resurfaced_at && n.resurfaced_at > n.created_at ? n.resurfaced_at : n.created_at
 
-/** One row per task (newest activity first); read/archive on a row applies to all its `ids`. */
+const newestFirst = (a: Pick<Note, 'id' | 'created_at' | 'resurfaced_at'>, b: Pick<Note, 'id' | 'created_at' | 'resurfaced_at'>) =>
+  sortTime(b).localeCompare(sortTime(a)) || b.created_at.localeCompare(a.created_at) || b.id - a.id
+
+/** One row per task / note (newest activity first); read/archive on a row applies to all its `ids`. */
 export function groupByTask<T extends Note>(list: T[]): TaskGroup<T>[] {
-  const byTask = new Map<number, T[]>()
+  const byKey = new Map<string, T[]>()
   for (const n of [...list].sort(newestFirst)) {
-    const items = byTask.get(n.task_id)
-    if (items) items.push(n); else byTask.set(n.task_id, [n])
+    const key = groupKey(n), items = byKey.get(key)
+    if (items) items.push(n); else byKey.set(key, [n])
   }
-  return [...byTask.entries()].map(([taskId, items]) => {
+  return [...byKey.entries()].map(([key, items]) => {
     const unreadIds = items.filter(n => !n.read_at).map(n => n.id)
-    return { taskId, latest: items[0], items, ids: items.map(n => n.id), unreadIds, unread: unreadIds.length > 0 }
+    const noteId = items[0].note_id ?? null
+    return { key, taskId: noteId == null ? items[0].task_id : null, noteId, latest: items[0], items, ids: items.map(n => n.id), unreadIds, unread: unreadIds.length > 0 }
   })
 }
 
@@ -44,12 +55,12 @@ export const NEEDS_YOU_KINDS: NotificationKind[] = ['mentioned', 'assigned', 'du
 export function needsYou<T extends Note & Pick<InboxNotification, 'archived_at'>>(list: T[], limit = 5): { items: T[]; others: number } {
   const live = list.filter(n => !n.archived_at)
   const unread = live.filter(n => !n.read_at)
-  const seen = new Set<number>()
+  const seen = new Set<string>()
   const items: T[] = []
   for (const n of [...live].sort(newestFirst)) {
     if (items.length >= limit) break
-    if (!NEEDS_YOU_KINDS.includes(n.kind) || seen.has(n.task_id)) continue
-    seen.add(n.task_id)
+    if (!NEEDS_YOU_KINDS.includes(n.kind) || seen.has(groupKey(n))) continue
+    seen.add(groupKey(n))
     items.push(n)
   }
   const shown = new Set(items.map(n => n.id))
@@ -78,9 +89,9 @@ export function dueLabel(n: Pick<InboxNotification, 'source' | 'snippet'>, today
 /** What happened, without the actor: "moved it to In Review", "commented", "Due tomorrow". */
 export function eventVerb(n: Pick<InboxNotification, 'kind' | 'source' | 'snippet'>, today: string) {
   switch (n.kind) {
-    case 'mentioned': return n.source === 'description' ? 'mentioned you in the description' : 'mentioned you'
+    case 'mentioned': return n.source === 'description' ? 'mentioned you in the description' : n.source === 'note_comment' ? 'mentioned you in a comment' : 'mentioned you'
     case 'assigned': return 'assigned it to you'
-    case 'commented': return 'commented'
+    case 'commented': return n.source === 'note_reply' ? 'replied to a thread' : 'commented'
     case 'status_changed': {
       const to = n.snippet.split(' → ')[1] ?? n.snippet
       return to ? `moved it to ${to}` : 'changed the status'

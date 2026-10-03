@@ -74,7 +74,8 @@ export function initials(name: string) {
   return name.split(/\s+/).filter(Boolean).map(part => part[0]).slice(0, 2).join('').toUpperCase()
 }
 export function taskKey(task: Task, project?: Project) {
-  return `${project?.identifier ?? 'T'}-${task.seq ?? task.id}`
+  // Placeholder of an optimistic create (negative id): no number until the server assigns one.
+  return `${project?.identifier ?? 'T'}-${task.id < 0 ? '…' : task.seq ?? task.id}`
 }
 
 export const todayISO = () => new Date().toLocaleDateString('en-CA')

@@ -18,7 +18,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 - [x] Description inline, formatting via floating selection toolbar (bubble menu) + "/" block menu (U)
 - [x] `@` mention autocomplete in comments and descriptions, limited to people with access to the project (U)
 - [x] Inbox as the personal hub replacing My tasks: notification cards (who mentioned/assigned you + message excerpt), Assigned / Mentioned / Created task tabs, manage tasks of any project from there (U) — the task tabs were later replaced by Home's My work (next line)
-- [x] Inbox = notifications only: a centered list, one row per task, opening the task sheet; no My tasks page/tabs — Home's My work is the task list (filters, quick add), plus Needs you, In review, personal scratchpad, Jump back in (U)
+- [x] Inbox = notifications only: a full-width list (project line above key + title), right-click snooze, opening the task sheet; no My tasks page/tabs — Home's My work is the task list (filters, quick add), plus Needs you, In review, personal scratchpad, Jump back in (U)
 - [x] Profile settings: change name, avatar colour, password, away/busy status (U)
 - [x] Project permissions: access must be granted per project (viewer/editor/admin); clients and employees only see granted projects (U)
 - [x] Attachments: upload, drag & drop, paste, previews (U)
@@ -32,6 +32,9 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 - [x] Task relations: blocks / blocked by / relates to / duplicate of; show on panel, warn when closing blocked
 - [x] Task checklist inside description (TipTap task list) + progress on cards/rows and in the task panel
 - [ ] Recurring tasks (daily/weekly/monthly) and due-date reminders
+- [x] Home "Today" focus list: pin tasks for the day, carry over unfinished ones (U)
+- [x] New task modal title syntax: dates, p1–p4, @assignee, #label, +PROJECT (U)
+- [x] Inbox snooze (right-click / `h`), Snoozed view, live resurfacing (U)
 - [x] Estimates (points) as first-class with totals per group/column (per-project scale off / points / linear)
 - [x] Saved views / custom filters per user (name, filters, grouping, layout), shareable — follow-ups: sidebar list of shared views, reorder
 - [x] Global search endpoint — `GET /api/search` (in-memory engine in `server/src/search/`: tasks incl. descriptions, comments, notes, projects; typo tolerant, prefix, highlights, access-filtered) + Ctrl/Cmd K palette with scope / project / `#tag` filters; follow-ups: attachment names and custom field values, saved searches, a "search in this project" entry point from the TopBar
@@ -70,10 +73,10 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 - [x] Custom hex colour input for projects/labels (existing pale legacy colours aren't in the palette) — `HexColorInput.vue` in project dialog/settings + label colours
 - [ ] Empty states with one-click sample actions; first-run onboarding checklist
 - [x] Skeleton loaders instead of spinners — workspace/view load (`WorkspaceSkeleton.vue`); the tiny auth-boot spinner in App.vue and button spinners remain
-- [ ] Optimistic creates (show task instantly, reconcile)
-- [ ] Virtualised lists for large projects (1k+ tasks)
+- [x] Optimistic creates (show task instantly, reconcile)
+- [~] Virtualised lists for large projects (1k+ tasks) — render caps everywhere (20 per group + Show more), lean snapshot (no descriptions) + gzip/br; true server-side per-group paging deliberately not built (see CHANGELOG 2026-10-03)
 - [x] Right-click context menu on board cards & calendar pills (list already has it)
-- [~] Timeline: zoom levels (day/week/month) and bar labels done; dependencies arrows still open
+- [x] Timeline: zoom levels (day/week/month), bar labels, dependency arrows
 - [ ] Calendar: week view, drag to resize multi-day tasks
 - [~] Theme: light/dark/system option done (Profile → Appearance; not in the command palette); accent colour choice still open
 - [ ] Accessibility audit (focus order, aria on pickers, reduced motion, contrast)
@@ -114,4 +117,4 @@ Contract: `docs/NOTES_SPEC.md`.
 - [x] Notes: live "X is editing" presence (`note_editing` socket message, note audience only); live content drafts intentionally not broadcast (autosave + `note` events reload)
 - [ ] Editor: block drag handle inside task descriptions (simple preset, document variant) (L)
 - [ ] Docs: add `draft-description` + `note_editing` to `docs/openapi.yml` (documented in CHANGELOG / NOTES_SPEC for now)
-- [x] Notes: inline comments (U) — select text → Comment (bubble / Mod+Alt+M), `commentAnchor` mark + `note_comments` table, comments rail (xl) / sheet with resolve · reopen · edit · delete, realtime `note_comment`; viewers comment with a quote only — follow-ups: replies/threads, @mentions + inbox notifications for comments, cards aligned with their anchor's height; MCP tools for comments done (`add_note_comment`, `resolve_note_comment`, comments in `get_note`)
+- [x] Notes: inline comments (U) — select text → Comment (bubble / Mod+Alt+M), `commentAnchor` mark + `note_comments` table, comments rail (xl) / sheet with resolve · reopen · edit · delete, realtime `note_comment`; viewers comment with a quote only — replies/threads and @mentions + inbox notifications done (U); follow-up: cards aligned with their anchor's height; MCP tools for comments done (`add_note_comment`, `resolve_note_comment`, comments in `get_note`)

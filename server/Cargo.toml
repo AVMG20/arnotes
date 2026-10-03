@@ -10,7 +10,7 @@ tokio = { version = "1", features = ["full"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tower-http = { version = "0.6", features = ["fs", "catch-panic", "trace", "request-id", "util"] }
+tower-http = { version = "0.6", features = ["fs", "catch-panic", "trace", "request-id", "util", "compression-gzip", "compression-br"] }
 tokio-util = { version = "0.7", features = ["io"] }
 sha2 = "0.10"
 # S3-compatible backup upload (s3.rs): AWS SigV4 signing

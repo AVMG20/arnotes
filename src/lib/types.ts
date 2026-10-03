@@ -15,11 +15,17 @@ export interface Member {
 }
 export type NotificationKind = 'assigned' | 'mentioned' | 'commented' | 'status_changed' | 'due_soon'
 export interface InboxNotification {
-  id: number; kind: NotificationKind; source: '' | 'comment' | 'description' | 'tomorrow' | 'today' | 'overdue'
-  task_id: number; project_id: number; actor_id: number | null; comment_id: number | null
+  id: number; kind: NotificationKind; source: '' | 'comment' | 'description' | 'tomorrow' | 'today' | 'overdue' | 'note_comment' | 'note_reply'
+  /** About a task, or (`note_id` set) a note comment — then the task fields are null and `comment_id` is the note comment. */
+  task_id: number | null; project_id: number | null; actor_id: number | null; comment_id: number | null
   snippet: string; created_at: string; read_at: string | null; archived_at: string | null
-  task: { id: number; project_id: number; seq: number; title: string; status: Status; priority: Priority; identifier: string; state_id?: number | null }
+  /** Snoozed until (UTC); set only in the Snoozed view. `resurfaced_at`: when a snooze ended — the sort time from then on. */
+  snoozed_until?: string | null; resurfaced_at?: string | null
+  task: { id: number; project_id: number; seq: number; title: string; status: Status; priority: Priority; identifier: string; state_id?: number | null } | null
+  note_id?: number | null; note?: { id: number; title: string } | null
 }
+/** A Home "Today" pin (today.rs): `day` = the member's local day it was pinned for. */
+export interface TodayPin { task_id: number; day: string; position: number }
 export interface Group { id: number; name: string; role: Role; cycles_enabled?: boolean }
 /** A pending (unused, unexpired) workspace invite. The link itself cannot be recovered: tokens are stored hashed. */
 export interface PendingInvite { id: number; email: string | null; created_at: string; expires_at: string; created_by: number | null; created_by_name: string | null }
@@ -50,6 +56,10 @@ export interface Task {
   /** Estimate on the project's scale (null = none) and cycle of the same project (server: cycles.rs). */
   estimate?: number | null
   cycle_id?: number | null
+  /** Snapshot tasks only: `description` is sent as "" and this says whether there is one (loadTaskDescription). */
+  has_description?: boolean
+  /** Snapshot tasks only: checklist [done, total] of the left-out description. */
+  checklist?: [number, number]
 }
 /** Per-project estimate scale: off | points (1,2,3,5,8,13) | linear (0–10). */
 export type EstimateScale = 'off' | 'points' | 'linear'
@@ -135,4 +145,6 @@ export interface NoteUpload { id: number; name: string; mime: string; size: numb
 export interface NoteComment {
   id: number; note_id: number; author_id: number | null; anchor: string | null; quote: string; body: string
   resolved_at: string | null; resolved_by: number | null; created_at: string; updated_at: string
+  /** Top-level comment this replies to (one level; replies have no anchor / quote). */
+  parent_id?: number | null
 }

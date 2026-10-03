@@ -35,7 +35,7 @@ const kind = ref<AddKind>('blocked_by')
 const pickerOpen = ref(false)
 // Any task I can see (all accessible projects), searchable by key and title.
 const candidates = computed(() => data.value.tasks
-  .filter(t => t.id !== props.task.id && !linkedIds.value.has(t.id))
+  .filter(t => t.id !== props.task.id && t.id > 0 && !linkedIds.value.has(t.id)) // no placeholders (optimistic creates)
   .map(t => ({ value: t.id, label: `${taskKey(t, project(t.project_id))} ${t.title}` })))
 function start() { adding.value = true; pickerOpen.value = true }
 async function pick(relatedId: number) {

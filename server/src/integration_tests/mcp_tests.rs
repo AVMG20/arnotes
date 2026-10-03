@@ -1039,3 +1039,42 @@ async fn inbox_rest_endpoints_on_the_shared_functions() {
     let unread_hidden: i64 = t.exec(|db| db.query_row("SELECT COUNT(*) FROM notifications WHERE member_id=? AND read_at IS NULL", [bob_id], |r| r.get(0)).unwrap());
     assert_eq!(unread_hidden, 0, "like before: `all` is not limited to visible projects");
 }
+
+#[tokio::test]
+async fn mcp_note_comment_replies_and_inbox() {
+    let t = &TestApp::new(188);
+    let (group, admin_id, admin, _) = t.workspace("mcpncinbox").await;
+    let mia_id = t.member("Mia", "mia@ncinbox.example", None);
+    t.join(group, mia_id, "Member");
+    let mia = t.session(mia_id, Some(group));
+    let shared = t.call("POST", "/api/notes", Some(&admin), Some(json!({"title":"Plan","visibility":"workspace"}))).await.body["id"].as_i64().unwrap();
+    let other = t.call("POST", "/api/notes", Some(&admin), Some(json!({"title":"Other","visibility":"workspace"}))).await.body["id"].as_i64().unwrap();
+    let top = t.call("POST", &format!("/api/notes/{shared}/comments"), Some(&mia), Some(json!({"body":"Ship Friday?"}))).await.body["id"].as_i64().unwrap();
+    let (_, admin_tok) = make_token(t, &admin, full()).await;
+
+    // reply_to: threads the comment; the thread's author gets a note inbox row.
+    let (err, out) = tool(t, &admin_tok, "add_note_comment", json!({"note": shared, "text": "Yes", "reply_to": top})).await;
+    assert!(!err, "{out}");
+    assert_eq!(out["reply_to"].as_i64(), Some(top));
+    let (err, msg) = tool(t, &admin_tok, "add_note_comment", json!({"note": other, "text": "x", "reply_to": top})).await;
+    assert!(err && msg.as_str().unwrap().contains("not found"), "{msg}");
+    assert!(tool(t, &admin_tok, "add_note_comment", json!({"note": shared, "text": "x", "reply_to": "abc"})).await.0);
+    let (_, note) = tool(t, &admin_tok, "get_note", json!({"note": shared})).await;
+    assert_eq!(note["comments"][1]["reply_to"].as_i64(), Some(top));
+
+    let (_, mia_tok) = make_token(t, &mia, full()).await;
+    let (err, inbox) = tool(t, &mia_tok, "list_inbox", json!({})).await;
+    assert!(!err, "{inbox}");
+    let row = &inbox["notifications"][0];
+    assert_eq!((row["kind"].as_str(), row["source"].as_str(), row["note"].as_i64(), row["title"].as_str(), row.get("task")), (Some("commented"), Some("note_reply"), Some(shared), Some("Plan"), None));
+    assert_eq!((row["from"].as_str(), inbox["unread"].as_i64()), (Some("Admin"), Some(1)));
+    // A token scoped to other notes neither sees nor changes it (and doesn't count it).
+    let (_, narrow) = make_token(t, &mia, scopes(json!("all"), "write", json!([other]), "write")).await;
+    let (_, scoped) = tool(t, &narrow, "list_inbox", json!({})).await;
+    assert_eq!((scoped["notifications"].as_array().unwrap().len(), scoped["unread"].as_i64()), (0, Some(0)));
+    let (_, out) = tool(t, &narrow, "mark_read", json!({"ids": [row["id"]]})).await;
+    assert_eq!(out["matched"].as_i64(), Some(0));
+    let (_, out) = tool(t, &mia_tok, "mark_read", json!({"ids": [row["id"]]})).await;
+    assert_eq!((out["matched"].as_i64(), out["unread"].as_i64()), (Some(1), Some(0)));
+    let _ = admin_id;
+}

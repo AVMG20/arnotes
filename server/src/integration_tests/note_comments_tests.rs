@@ -146,3 +146,170 @@ async fn note_comments_validation_and_cascade() {
     assert_eq!(t.call("DELETE", &format!("/api/notes/{note}/permanent"), Some(&cookie), None).await.status, StatusCode::NO_CONTENT);
     assert_eq!(count(note), 0);
 }
+
+/// A TipTap comment body: `text` then a mention node per (id, label).
+fn mention_body(text: &str, people: &[(i64, &str)]) -> String {
+    let mut content = vec![json!({"type":"text","text":text})];
+    for (id, label) in people { content.push(json!({"type":"mention","attrs":{"id":id.to_string(),"label":label}})); content.push(json!({"type":"text","text":" "})); }
+    json!({"type":"doc","content":[{"type":"paragraph","content":content}]}).to_string()
+}
+async fn inbox(t: &TestApp, cookie: &str, query: &str) -> Res { t.call("GET", &format!("/api/inbox?{query}"), Some(cookie), None).await }
+fn note_rows(res: &Res) -> Vec<Value> {
+    res.body["notifications"].as_array().unwrap_or_else(|| panic!("{:?}", res.body)).iter().filter(|n| !n["note_id"].is_null()).cloned().collect()
+}
+
+#[tokio::test]
+async fn note_comment_replies_and_mentions_reach_the_inbox() {
+    let t = &TestApp::new(186);
+    let (group, _admin, admin_cookie, project) = t.workspace("ncinbox").await;
+    let mk = |name: &str, role: &str| { let id = t.member(name, &format!("{name}@ncinbox.example"), None); t.join(group, id, role); (id, t.session(id, Some(group))) };
+    let (author, author_cookie) = mk("Author", "Member");
+    let (olivia, olivia_cookie) = mk("Olivia", "Member");
+    let (lana, lana_cookie) = mk("Lana", "Member");
+    let (client, client_cookie) = mk("Client", "Client");
+    t.grant(project, author, "editor");
+    t.grant(project, client, "viewer");
+    let note = |body: Value| { let c = author_cookie.clone(); async move { t.call("POST", "/api/notes", Some(&c), Some(body)).await.body["id"].as_i64().unwrap() } };
+    let team = note(json!({"title":"Team plan","visibility":"workspace"})).await;
+
+    // A mention notifies (never the author themselves, never a Client who can't see notes).
+    let mut rx = t.state.events.subscribe();
+    let body = mention_body("Ping ", &[(olivia, "Olivia"), (author, "Author"), (client, "Client")]);
+    let top = cid(&post_comment(t, &author_cookie, team, json!({"anchor":"inbox_anchor1","quote":"plan","body":body})).await);
+    let events = drain_events(&mut rx);
+    let notes: Vec<_> = events.iter().filter(|(_, v)| v["type"] == "notification").collect();
+    assert_eq!(notes.len(), 1, "{:?}", notes.iter().map(|(_, v)| v).collect::<Vec<_>>());
+    let (ev, v) = notes[0];
+    assert_eq!((ev.target_member_id, ev.project_id), (Some(olivia), None), "targeted, no project ACL");
+    assert_eq!((v["kind"].as_str(), v["source"].as_str(), v["note_id"].as_i64(), v["comment_id"].as_i64()), (Some("mentioned"), Some("note_comment"), Some(team), Some(top)));
+    let list = inbox(t, &olivia_cookie, "filter=all").await;
+    let rows = note_rows(&list);
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0]["note"]["title"].as_str(), rows[0]["note"]["id"].as_i64(), rows[0]["task"].clone(), rows[0]["task_id"].clone(), rows[0]["project_id"].clone()),
+        (Some("Team plan"), Some(team), Value::Null, Value::Null, Value::Null));
+    assert_eq!(rows[0]["snippet"].as_str(), Some("Ping @Olivia @Author @Client"));
+    assert_eq!(list.body["unread"].as_i64(), Some(1));
+    assert_eq!(t.call("GET", "/api/inbox/count", Some(&olivia_cookie), None).await.body["unread"].as_i64(), Some(1));
+    assert_eq!(note_rows(&inbox(t, &olivia_cookie, "filter=mentions").await).len(), 1, "mentions tab");
+    assert!(note_rows(&inbox(t, &client_cookie, "filter=all").await).is_empty());
+    assert!(note_rows(&inbox(t, &author_cookie, "filter=all").await).is_empty());
+
+    // Replies: one level; the thread's author and earlier repliers hear about them (`commented`).
+    let reply = post_comment(t, &olivia_cookie, team, json!({"body":"On it","parent_id":top,"anchor":"ignored_anchor","quote":"ignored"})).await;
+    assert_eq!((reply.body["parent_id"].as_i64(), reply.body["anchor"].clone(), reply.body["quote"].as_str()), (Some(top), Value::Null, Some("")));
+    let nested = post_comment(t, &lana_cookie, team, json!({"body":"Me too","parent_id":cid(&reply)})).await;
+    assert_eq!(nested.body["parent_id"].as_i64(), Some(top), "a reply to a reply joins the thread");
+    let res = t.call("PATCH", &format!("/api/note-comments/{}", cid(&reply)), Some(&olivia_cookie), Some(json!({"resolved":true}))).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST, "resolve is about the thread, not a reply");
+    let author_rows = note_rows(&inbox(t, &author_cookie, "filter=all").await);
+    assert_eq!(author_rows.len(), 1, "collapsed: one unread `commented` per note");
+    assert_eq!((author_rows[0]["kind"].as_str(), author_rows[0]["source"].as_str(), author_rows[0]["comment_id"].as_i64(), author_rows[0]["actor_id"].as_i64()),
+        (Some("commented"), Some("note_reply"), Some(cid(&nested)), Some(lana)));
+    let olivia_rows = note_rows(&inbox(t, &olivia_cookie, "filter=all").await);
+    assert_eq!(olivia_rows.iter().map(|r| r["kind"].as_str().unwrap()).collect::<Vec<_>>(), vec!["commented", "mentioned"]);
+    assert!(note_rows(&inbox(t, &lana_cookie, "filter=all").await).is_empty(), "Lana wasn't in the thread before");
+    let other_note = note(json!({"title":"Other","visibility":"workspace"})).await;
+    let stray = post_comment(t, &olivia_cookie, other_note, json!({"body":"x","parent_id":top})).await;
+    assert_eq!(stray.status, StatusCode::BAD_REQUEST, "parent on another note");
+
+    // Read / archive work on note rows; the unread count follows.
+    let ids: Vec<i64> = olivia_rows.iter().map(|r| r["id"].as_i64().unwrap()).collect();
+    let res = t.call("POST", "/api/inbox/read", Some(&olivia_cookie), Some(json!({"ids": [ids[0]]}))).await;
+    assert_eq!(res.body["unread"].as_i64(), Some(1));
+    let res = t.call("POST", "/api/inbox/archive", Some(&olivia_cookie), Some(json!({"ids": ids}))).await;
+    assert_eq!(res.body["unread"].as_i64(), Some(0));
+    assert_eq!(note_rows(&inbox(t, &olivia_cookie, "archived=1").await).len(), 2);
+
+    // Edits notify only added mentions.
+    let edit = |id: i64, body: String| { let c = author_cookie.clone(); async move { t.call("PATCH", &format!("/api/note-comments/{id}"), Some(&c), Some(json!({"body": body}))).await } };
+    assert_eq!(edit(top, mention_body("Ping ", &[(olivia, "Olivia"), (lana, "Lana")])).await.status, StatusCode::OK);
+    let lana_rows = note_rows(&inbox(t, &lana_cookie, "filter=all").await);
+    assert_eq!((lana_rows.len(), lana_rows[0]["kind"].as_str()), (1, Some("mentioned")));
+    assert!(note_rows(&inbox(t, &olivia_cookie, "filter=all").await).is_empty(), "Olivia was mentioned before (and archived it)");
+
+    // Visibility: a trashed note hides its rows (count too); restoring brings them back.
+    assert_eq!(t.call("DELETE", &format!("/api/notes/{team}"), Some(&author_cookie), None).await.status, StatusCode::NO_CONTENT);
+    assert!(note_rows(&inbox(t, &lana_cookie, "filter=all").await).is_empty());
+    assert_eq!(t.call("GET", "/api/inbox/count", Some(&lana_cookie), None).await.body["unread"].as_i64(), Some(0));
+    assert_eq!(t.call("POST", &format!("/api/notes/{team}/restore"), Some(&author_cookie), None).await.status, StatusCode::OK);
+    assert_eq!(t.call("GET", "/api/inbox/count", Some(&lana_cookie), None).await.body["unread"].as_i64(), Some(1));
+
+    // Nobody who can't see the note is notified: private notes, project notes without access.
+    let private = note(json!({"title":"Mine"})).await;
+    post_comment(t, &author_cookie, private, json!({"body": mention_body("hey ", &[(olivia, "Olivia")])})).await;
+    let spec = note(json!({"title":"Spec","visibility":"project","project_id":project})).await;
+    post_comment(t, &author_cookie, spec, json!({"body": mention_body("hey ", &[(olivia, "Olivia")])})).await;
+    assert!(note_rows(&inbox(t, &olivia_cookie, "filter=all").await).is_empty());
+    // Losing access later hides existing rows.
+    t.grant(project, olivia, "viewer");
+    post_comment(t, &author_cookie, spec, json!({"body": mention_body("now ", &[(olivia, "Olivia")])})).await;
+    assert_eq!(note_rows(&inbox(t, &olivia_cookie, "filter=all").await).len(), 1);
+    t.exec(|db| db.execute("DELETE FROM project_members WHERE project_id=? AND member_id=?", params![project, olivia]).unwrap());
+    assert!(note_rows(&inbox(t, &olivia_cookie, "filter=all").await).is_empty());
+    assert_eq!(t.call("GET", "/api/inbox/count", Some(&olivia_cookie), None).await.body["unread"].as_i64(), Some(0));
+
+    // Task notifications are unaffected: a task mention lists next to note rows, and deleting a task
+    // comment never takes a note notification with the same comment id.
+    let task = t.task(&admin_cookie, project, "Ship it").await["id"].as_i64().unwrap();
+    t.grant(project, lana, "editor");
+    let res = t.call("POST", &format!("/api/tasks/{task}/comments"), Some(&admin_cookie), Some(json!({"content": mention_body("see ", &[(lana, "Lana")])}))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    let all = inbox(t, &lana_cookie, "filter=all").await;
+    let task_row = all.body["notifications"].as_array().unwrap().iter().find(|n| n["task_id"].as_i64() == Some(task)).cloned().unwrap();
+    assert_eq!((task_row["note"].clone(), task_row["task"]["title"].as_str()), (Value::Null, Some("Ship it")));
+    assert_eq!(note_rows(&all).len(), 1);
+    t.exec(|db| crate::inbox::on_comment_deleted(db, top));
+    assert_eq!(note_rows(&inbox(t, &lana_cookie, "filter=all").await).len(), 1);
+
+    // Snoozed note rows stay hidden until new activity on the note ends the snooze (like tasks).
+    let snoozed = t.call("POST", "/api/inbox/snooze", Some(&author_cookie), Some(json!({"ids": [note_rows(&inbox(t, &author_cookie, "filter=all").await)[0]["id"]], "until": t.exec(|db| db.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%SZ','now','+3 day')", [], |r| r.get::<_, String>(0)).unwrap())}))).await;
+    assert_eq!(snoozed.status, StatusCode::OK, "{:?}", snoozed.body);
+    assert!(note_rows(&inbox(t, &author_cookie, "filter=all").await).is_empty());
+    assert_eq!(note_rows(&inbox(t, &author_cookie, "snoozed=1").await).len(), 1);
+    post_comment(t, &olivia_cookie, team, json!({"body":"One more thing","parent_id":top})).await;
+    let woke = note_rows(&inbox(t, &author_cookie, "filter=all").await);
+    assert_eq!((woke.len(), woke[0]["snoozed_until"].clone()), (1, Value::Null), "new reply ends the snooze");
+    assert!(note_rows(&inbox(t, &author_cookie, "snoozed=1").await).is_empty());
+    // Deleting a thread removes its replies and their notifications.
+    let mut rx = t.state.events.subscribe();
+    assert_eq!(t.call("DELETE", &format!("/api/note-comments/{top}"), Some(&author_cookie), None).await.status, StatusCode::NO_CONTENT);
+    let deleted: Vec<i64> = drain_events(&mut rx).iter().filter(|(_, v)| v["type"] == "note_comment" && v["deleted"] == true).map(|(_, v)| v["id"].as_i64().unwrap()).collect();
+    assert_eq!(deleted.len(), 4, "thread + 3 replies");
+    assert!(note_rows(&inbox(t, &lana_cookie, "filter=all").await).is_empty());
+    assert!(note_rows(&inbox(t, &author_cookie, "filter=all&archived=all").await).is_empty());
+    assert_eq!(ids_of(&t.call("GET", &format!("/api/notes/{team}/comments"), Some(&author_cookie), None).await), Vec::<i64>::new());
+}
+fn ids_of(res: &Res) -> Vec<i64> { res.body.as_array().unwrap().iter().map(|c| c["id"].as_i64().unwrap()).collect() }
+
+#[tokio::test]
+async fn notifications_rebuild_keeps_rows_and_columns() {
+    // A database from before note notifications: NOT NULL task_id / project_id, an extra column.
+    let t = &TestApp::new(187);
+    let (group, admin, admin_cookie, project) = t.workspace("ncrebuild").await;
+    let task = t.task(&admin_cookie, project, "Old").await["id"].as_i64().unwrap();
+    t.exec(|db| {
+        db.execute_batch("DROP TABLE notifications;
+            CREATE TABLE notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+              group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE, task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+              project_id INTEGER NOT NULL, actor_id INTEGER REFERENCES members(id) ON DELETE SET NULL, kind TEXT NOT NULL, source TEXT NOT NULL DEFAULT '',
+              comment_id INTEGER, snippet TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')), read_at TEXT, archived_at TEXT, extra TEXT);
+            CREATE INDEX idx_notifications_member ON notifications(member_id,group_id,id);").unwrap();
+        db.execute("INSERT INTO notifications(member_id,group_id,task_id,project_id,kind,extra) VALUES(?,?,?,?,'assigned','kept')", params![admin, group, task, project]).unwrap();
+        // A deleted row with a higher id: its id must not be handed out again after the rebuild.
+        db.execute("INSERT INTO notifications(id,member_id,group_id,task_id,project_id,kind) VALUES(500,?,?,?,?,'assigned')", params![admin, group, task, project]).unwrap();
+        db.execute("DELETE FROM notifications WHERE id=500", []).unwrap();
+        crate::note_comments::init_schema(db).unwrap();
+        crate::note_comments::init_schema(db).unwrap(); // idempotent
+        let (n, extra): (i64, String) = db.query_row("SELECT COUNT(*), MAX(extra) FROM notifications", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((n, extra.as_str()), (1, "kept"));
+        let nullable: i64 = db.query_row("SELECT COUNT(*) FROM pragma_table_info('notifications') WHERE name IN ('task_id','project_id') AND \"notnull\"=0", [], |r| r.get(0)).unwrap();
+        assert_eq!(nullable, 2);
+        assert!(crate::db::has_column(db, "notifications", "note_id").unwrap());
+        let idx: i64 = db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_notifications_member'", [], |r| r.get(0)).unwrap();
+        assert_eq!(idx, 1, "indexes are recreated");
+        db.execute("INSERT INTO notifications(member_id,group_id,task_id,project_id,kind) VALUES(?,?,?,?,'assigned')", params![admin, group, task, project]).unwrap();
+        assert_eq!(db.last_insert_rowid(), 501, "AUTOINCREMENT counter survives the rebuild");
+        let fk: i64 = db.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+        assert_eq!(fk, 1, "foreign keys back on");
+    });
+}

@@ -8,19 +8,22 @@ import TaskContextMenu from '@/components/views/TaskContextMenu.vue'
 import HomeTaskRow from '@/components/home/HomeTaskRow.vue'
 import HomeFilterMenu from '@/components/home/HomeFilterMenu.vue'
 import HomeScratchpad from '@/components/home/HomeScratchpad.vue'
+import HomeToday from '@/components/home/HomeToday.vue'
 import { useQuickAdd } from '@/components/home/quickAdd'
+import { RENDER_PAGE, useRenderLimit } from '@/components/views/renderLimit'
 import type { InboxNotification } from '@/lib/types'
 import { isClosed, taskKey, todayISO } from '@/lib/meta'
 import { BUCKETS, bucketOf, compareByDue, type Bucket } from '@/lib/taskBuckets'
-import { groupByTask, needsYou, type TaskGroup } from '@/lib/inboxGroups'
+import { groupByTask, groupKey, needsYou, type TaskGroup } from '@/lib/inboxGroups'
 import { emptyHomeFilters, HOME_FILTERS_KEY, matchesHomeFilters, readHomeFilters, writeHomeFilters, type ColumnRef, type HomeFilters } from '@/lib/homeFilters'
 import { data, me, peekTaskId, project, taskById } from '@/stores/workspace'
 import { stateById } from '@/stores/states'
-import { inboxFilter, liveTask, loadInbox, markRead, notifications, openInbox, showArchived } from '@/stores/inbox'
+import { inboxFilter, liveTask, loadInbox, markRead, notifications, openInbox, openNotification, showArchived, showSnoozed } from '@/stores/inbox'
 import { recentTasks } from '@/stores/recentTasks'
 
 /*
  * Home = my work first, on the full page width, flat sections (no cards except "Needs you").
+ * Top of the left column: Today — the tasks I pinned for today (HomeToday.vue).
  * Left: My work — all my open tasks by urgency (filterable, quick add below); this IS the task list
  * (there is no separate My tasks page). Right: Needs you (unread mentions / assignments / due
  * reminders; the rest stays in the Inbox), In review, my scratchpad, recently opened tasks.
@@ -32,6 +35,7 @@ const LABELS: Partial<Record<Bucket, string>> = { today: 'Today & tomorrow' }
 onMounted(() => {
   inboxFilter.value = 'all'   // Needs you keeps read items too (they must not vanish once opened)
   showArchived.value = false
+  showSnoozed.value = false
   void loadInbox()
 })
 
@@ -64,15 +68,18 @@ const sections = computed(() => {
   ].filter(s => s.tasks.length)
 })
 const { options: projectOptions, projectId: addProjectId, title: addTitle, add: addTask } = useQuickAdd()
+// 20 rows per section (+ "Show more"), like the project views: thousands of assigned tasks took seconds.
+const limit = useRenderLimit(() => JSON.stringify(homeFilters.value))
 
 // ---------- needs you ----------
 // Tasks that are done / cancelled need nothing any more.
-const needs = computed(() => needsYou(notifications.value.filter(n => !isClosed(liveTask(n).status)), 5))
+// Note comment mentions (no task) always count.
+const needs = computed(() => needsYou(notifications.value.filter(n => { const t = liveTask(n); return !t || !isClosed(t.status) }), 5))
 const needsGroups = computed(() => groupByTask(needs.value.items))
 function openNeed(g: TaskGroup<InboxNotification>) {
-  peekTaskId.value = g.taskId
-  // Reading it here reads the whole task's unread notifications (the Inbox shows one row per task).
-  void markRead(notifications.value.filter(n => n.task_id === g.taskId && !n.read_at).map(n => n.id))
+  openNotification(g.latest)
+  // Reading it here reads the whole task's / note's unread notifications (the Inbox shows one row per task / note).
+  void markRead(notifications.value.filter(n => groupKey(n) === g.key && !n.read_at).map(n => n.id))
 }
 
 // ---------- in review: open review-category tasks I'm assigned to, created, or follow (inbox updates) ----------
@@ -82,15 +89,17 @@ const followed = computed(() => new Set(notifications.value.map(n => n.task_id))
 const inReview = computed(() => data.value.tasks
   .filter(t => t.status === 'in_review' && (t.assignee_id === me.value?.id || t.created_by === me.value?.id || followed.value.has(t.id)))
   .sort((a, b) => b.updated_at.localeCompare(a.updated_at)))
-const reviewExpanded = ref(false)
-const reviewShown = computed(() => (reviewExpanded.value ? inReview.value : inReview.value.slice(0, REVIEW_LIMIT)))
+/** Rows shown: REVIEW_LIMIT, then 20 more per click (a big workspace can have thousands in review). */
+const reviewCount = ref(REVIEW_LIMIT)
+const reviewShown = computed(() => inReview.value.slice(0, reviewCount.value))
 </script>
 
 <template>
   <div class="min-h-0 flex-1 overflow-y-auto">
     <div class="grid grid-cols-[minmax(0,1fr)] items-start gap-x-6 gap-y-[22px] px-4 py-5 sm:px-8 sm:py-6 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
-      <!-- ============ My work ============ -->
+      <!-- ============ Today + My work ============ -->
       <section>
+        <HomeToday />
         <header class="mb-1.5 flex min-h-7 flex-wrap items-center gap-1.5">
           <h2 class="mr-1 text-sm font-semibold">My work <span class="ml-1.5 font-normal text-faint">· {{ filtered.length }}</span></h2>
           <HomeFilterMenu :model-value="homeFilters" :tasks="mine" :assigned="assigned" @update:model-value="setFilters" />
@@ -98,7 +107,10 @@ const reviewShown = computed(() => (reviewExpanded.value ? inReview.value : inRe
 
         <div v-for="s in sections" :key="s.id" class="mt-3 first:mt-0">
           <p class="section-label flex items-center gap-1.5 px-1.5 pb-1" :class="s.id === 'overdue' ? 'text-destructive' : ''">{{ s.label }} <span class="text-faint">{{ s.tasks.length }}</span></p>
-          <HomeTaskRow v-for="t in s.tasks" :key="t.id" :task="t" due />
+          <HomeTaskRow v-for="t in limit.visible(s.id, s.tasks)" :key="t.id" :task="t" due />
+          <button v-if="limit.hidden(s.id, s.tasks.length)" type="button" class="flex h-8 w-full items-center gap-1 px-1.5 text-xs text-muted-foreground hover:text-foreground" @click="limit.more(s.id)">
+            Show {{ Math.min(RENDER_PAGE, limit.hidden(s.id, s.tasks.length)) }} more <span class="text-faint">· {{ limit.hidden(s.id, s.tasks.length) }} hidden</span>
+          </button>
         </div>
         <p v-if="!sections.length" class="flex items-center gap-2 px-1.5 py-3 text-xs text-muted-foreground">
           <Sparkles class="size-3.5 text-faint" />{{ hidden ? 'Everything is hidden by your filters' : 'Nothing assigned to you' }}
@@ -128,8 +140,8 @@ const reviewShown = computed(() => (reviewExpanded.value ? inReview.value : inRe
             <button type="button" class="chip ml-auto h-6 px-1.5" title="Open Inbox" aria-label="Open Inbox" @click="openInbox()"><Bell class="size-3.5" /></button>
           </header>
           <div v-if="needsGroups.length || needs.others" class="divide-y overflow-hidden rounded-lg border bg-card">
-            <template v-for="g in needsGroups" :key="g.taskId">
-              <TaskContextMenu v-if="taskById.get(g.taskId)" :task="taskById.get(g.taskId)!">
+            <template v-for="g in needsGroups" :key="g.key">
+              <TaskContextMenu v-if="g.taskId != null && taskById.get(g.taskId)" :task="taskById.get(g.taskId)!">
                 <NotificationRow :group="g" compact :selected="peekTaskId === g.taskId" @open="openNeed(g)" />
               </TaskContextMenu>
               <NotificationRow v-else :group="g" compact :selected="peekTaskId === g.taskId" @open="openNeed(g)" />
@@ -148,8 +160,8 @@ const reviewShown = computed(() => (reviewExpanded.value ? inReview.value : inRe
           </header>
           <HomeTaskRow v-for="t in reviewShown" :key="t.id" :task="t" />
           <button v-if="inReview.length > REVIEW_LIMIT" type="button" class="flex h-8 w-full items-center border-t px-1.5 text-xs text-muted-foreground hover:text-foreground"
-            @click="reviewExpanded = !reviewExpanded">
-            {{ reviewExpanded ? 'Show less' : `+ ${inReview.length - REVIEW_LIMIT} more in review` }}
+            @click="reviewCount = reviewCount < inReview.length ? reviewCount + RENDER_PAGE : REVIEW_LIMIT">
+            {{ reviewCount >= inReview.length ? 'Show less' : `+ ${inReview.length - reviewCount} more in review` }}
           </button>
         </section>
 

@@ -711,6 +711,12 @@ paths:
         assignees of the tasks they can see — and every `email` but their own is `''` (a Client never learns the
         roster or addresses of employees and other Clients on unrelated projects). `project_members` lists
         explicit rows only — workspace Admins without a row still have access.
+
+        **Lean tasks**: snapshot tasks carry `description: ""` plus `has_description` and, when the description
+        has a checklist, `checklist: [done, total]` (descriptions were ~45% of the payload). Every other Task
+        response (`GET` / `POST` / `PATCH /tasks…`, realtime `task_changed`) has the full `description` and
+        neither field; the task panel loads it from `GET /tasks/{id}`. JSON responses ≥ 1 KB are gzip / br
+        compressed when the client sends `Accept-Encoding` (websocket, AI stream, downloads and exports never are).
       responses:
         "200":
           description: Snapshot
@@ -1089,6 +1095,17 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
   /tasks/{id}:
     parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      tags: [Tasks]
+      summary: One task in full (viewer+)
+      description: The live task with its full `description` (the snapshot leaves descriptions out). Trashed or invisible = 404.
+      responses:
+        "200":
+          description: Task
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "404": { $ref: "#/components/responses/NotFound" }
     patch:
       tags: [Tasks]
       summary: Update a task (project editor+)
@@ -2060,10 +2077,14 @@ paths:
     get:
       tags: [Inbox]
       summary: List notifications
-      description: Newest first, max 300.
+      description: |
+        Newest first (an ended snooze counts from its end, `resurfaced_at`), max 300. Snoozed notifications are
+        left out (and out of the unread count) until `snoozed_until`; `snoozed=1` lists only those, soonest first.
+        Rows about a note comment have `note_id` + `note` and null `task_id` / `project_id` / `task`.
       parameters:
         - { name: filter, in: query, schema: { type: string, enum: [all, unread, mentions, assigned], default: all } }
         - { name: archived, in: query, schema: { type: string, enum: ["0", "1", all], default: "0" } }
+        - { name: snoozed, in: query, schema: { type: string, enum: ["0", "1"], default: "0" } }
       responses:
         "200":
           description: Notifications
@@ -2114,6 +2135,90 @@ paths:
       requestBody: { $ref: "#/components/requestBodies/Ids" }
       responses:
         "200": { $ref: "#/components/responses/UnreadCount" }
+  /inbox/snooze:
+    post:
+      tags: [Inbox]
+      summary: Snooze notifications
+      description: |
+        Hidden until `until` (ISO 8601, `Z` or offset; in the future, at most a year ahead), then back unread on top.
+        Widens to the member's other non-archived notifications on the same task / note; un-archives. New activity
+        on the task / note ends the snooze. A server job wakes due snoozes every 30 s and sends the member's tabs a
+        `notification` event with `read_sync: true`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids, until]
+              properties:
+                ids: { type: array, items: { type: integer }, maxItems: 500 }
+                until: { type: string, format: date-time }
+      responses:
+        "200": { $ref: "#/components/responses/UnreadCount" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /inbox/unsnooze:
+    post:
+      tags: [Inbox]
+      summary: End a snooze now
+      description: Snoozed rows (same widening as snooze) come back now, unread, on top.
+      requestBody: { $ref: "#/components/requestBodies/Ids" }
+      responses:
+        "200": { $ref: "#/components/responses/UnreadCount" }
+
+  # ---------------------------------------------------------------- Today
+  /me/today:
+    get:
+      tags: [Profile]
+      summary: My Today pins (Home → Today)
+      description: |
+        Private to the member, in the active workspace, oldest day first. `day` is the client's local date when the
+        task was pinned; open pins from an earlier day are offered for carry-over. Pins on trashed or no longer
+        visible tasks are hidden (not deleted). Realtime: `today_changed`, only to the member's own sockets.
+      responses:
+        "200": { $ref: "#/components/responses/TodayList" }
+    put:
+      tags: [Profile]
+      summary: Pin / move several tasks to a day (carry over)
+      description: Max 200; tasks the member can't see are skipped.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [day, task_ids]
+              properties:
+                day: { type: string, format: date }
+                task_ids: { type: array, items: { type: integer }, maxItems: 200 }
+      responses:
+        "200": { $ref: "#/components/responses/TodayList" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /me/today/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    put:
+      tags: [Profile]
+      summary: Pin a task for a day (viewer+)
+      description: A new pin goes to the end; an existing one keeps its place and moves to `day`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [day]
+              properties:
+                day: { type: string, format: date }
+      responses:
+        "200": { $ref: "#/components/responses/TodayList" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Profile]
+      summary: Unpin a task
+      description: Removing a pin that isn't there is a no-op.
+      responses:
+        "200": { $ref: "#/components/responses/TodayList" }
 
   # ---------------------------------------------------------------- Realtime
   /ws:
@@ -3138,6 +3243,23 @@ components:
           schema: { type: string, format: binary }
         image/*:
           schema: { type: string, format: binary }
+    TodayList:
+      description: My Today pins
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [items]
+            properties:
+              items:
+                type: array
+                items:
+                  type: object
+                  required: [task_id, day, position]
+                  properties:
+                    task_id: { type: integer }
+                    day: { type: string, format: date }
+                    position: { type: integer }
     UnreadCount:
       description: Unread count
       content:
@@ -3250,16 +3372,24 @@ components:
 
     Notification:
       type: object
-      required: [id, kind, source, task_id, project_id, actor_id, comment_id, snippet, created_at, read_at, archived_at, task]
+      required: [id, kind, source, task_id, project_id, note_id, actor_id, comment_id, snippet, created_at, read_at, archived_at, snoozed_until, resurfaced_at, task]
       properties:
         id: { type: integer }
         kind: { $ref: "#/components/schemas/NotificationKind" }
         source:
           type: string
-          enum: ["", comment, description, tomorrow, today, overdue]
-          description: Where a mention happened; for `due_soon` the stage.
-        task_id: { type: integer }
-        project_id: { type: integer }
+          enum: ["", comment, description, tomorrow, today, overdue, note_comment, note_reply]
+          description: Where a mention happened; for `due_soon` the stage; `note_comment` / `note_reply` for note rows.
+        task_id: { type: [integer, "null"], description: Null for note rows. }
+        project_id: { type: [integer, "null"], description: Null for note rows. }
+        note_id: { type: [integer, "null"], description: "Note rows: the note (`comment_id` is then the note comment)." }
+        note:
+          type: [object, "null"]
+          properties:
+            id: { type: integer }
+            title: { type: string }
+        snoozed_until: { type: [string, "null"], description: UTC; hidden from the lists until then. }
+        resurfaced_at: { type: [string, "null"], description: When a snooze ended (its sort time). }
         actor_id: { type: [integer, "null"] }
         comment_id: { type: [integer, "null"] }
         snippet:
@@ -3270,7 +3400,7 @@ components:
         read_at: { type: [string, "null"] }
         archived_at: { type: [string, "null"] }
         task:
-          type: object
+          type: [object, "null"]
           required: [id, project_id, seq, title, status, priority, identifier]
           properties:
             id: { type: integer }
@@ -3290,7 +3420,7 @@ components:
         description: { type: string }
         color: { $ref: "#/components/schemas/Color" }
         icon: { type: string, pattern: "^[a-z0-9-]{1,40}$" }
-        identifier: { type: string, pattern: "^[A-Z0-9]{2,5}$", description: Unique per group, e.g. "WEB". }
+        identifier: { type: string, pattern: "^[A-Z0-9]{2,5}$", description: 'Unique per group, e.g. "WEB".' }
         lead_id: { type: [integer, "null"] }
         created_at: { type: string }
         property_order:
@@ -3415,6 +3545,13 @@ components:
         state_id: { type: [integer, "null"], description: "Workflow state; `status` = legacy status of its category." }
         estimate: { type: [integer, "null"], description: On the project's estimate scale. }
         cycle_id: { type: [integer, "null"], description: Cycle of the same project. }
+        has_description: { type: boolean, description: "Snapshot only (`description` is `''` there): whether the task has one." }
+        checklist:
+          type: array
+          items: { type: integer }
+          minItems: 2
+          maxItems: 2
+          description: "Snapshot only, when the description has a checklist: `[done, total]`."
     TaskCreate:
       type: object
       required: [project_id, title]
@@ -3691,7 +3828,7 @@ components:
       properties:
         type: { type: string, enum: [task, comment, note, project] }
         id: { type: integer }
-        task_id: { type: integer, description: Task, and the parent task of a comment. }
+        task_id: { type: integer, description: "Task, and the parent task of a comment." }
         project_id: { type: integer, description: Task / comment (its task's) / project / project note. }
         note_id: { type: integer }
         key: { type: string, description: "Task key (comment: its task's), project identifier." }

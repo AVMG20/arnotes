@@ -1,7 +1,7 @@
-import { shallowRef, watch } from 'vue'
+import { ref, shallowRef, watch } from 'vue'
 import { del, get, patch, post } from '@/lib/api'
 import type { NoteComment } from '@/lib/types'
-import { connected, data, me } from '@/stores/workspace'
+import { connected, data, me, navigate } from '@/stores/workspace'
 import { onServerEvent } from '@/stores/realtime'
 import { fail } from '@/stores/notes'
 
@@ -9,7 +9,8 @@ import { fail } from '@/stores/notes'
  * Inline note comments (server/src/note_comments.rs). Comments are loaded per open note and kept
  * in `commentsByNote`; realtime `note_comment` events ({note_id, comment} / {note_id, id,
  * deleted}) patch whichever notes are loaded. The anchor marks live in the note content
- * (lib/editor/comments.ts); NoteEditor ties both together.
+ * (lib/editor/comments.ts); NoteEditor ties both together. Replies (`parent_id`, one level) live in
+ * the same list. `commentFocus` asks the open NoteEditor to reveal a comment (Inbox → note).
  */
 export const commentsByNote = shallowRef<Record<number, NoteComment[]>>({})
 
@@ -45,7 +46,14 @@ export function unloadComments(noteId: number) {
   commentsByNote.value = next
 }
 
-export async function addComment(noteId: number, input: { anchor: string | null; quote: string; body: string }) {
+/** Inbox / toast → open the note and focus that comment (NoteEditor consumes `commentFocus`). */
+export const commentFocus = ref<{ noteId: number; commentId: number | null } | null>(null)
+export function openNoteComment(noteId: number, commentId: number | null) {
+  commentFocus.value = { noteId, commentId }
+  navigate({ name: 'notes', noteId })
+}
+
+export async function addComment(noteId: number, input: { anchor: string | null; quote: string; body: string; parent_id?: number }) {
   try {
     const comment = await post<NoteComment>(`/notes/${noteId}/comments`, input)
     upsert(comment)

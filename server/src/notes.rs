@@ -531,6 +531,15 @@ fn list_visible(db: &Connection, v: &Viewer) -> Result<Vec<NoteSummary>, ApiErro
     Ok(db.prepare(&sql)?.query_map(&sql_params(v)[..], summary_row)?.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+/// The live notes among `ids` the member can see (inbox.rs: note notifications), any order.
+pub fn visible_among(db: &Connection, member_id: i64, group_id: i64, role: &str, ids: impl IntoIterator<Item = i64>) -> Result<Vec<NoteSummary>, ApiError> {
+    let list = crate::db::id_list(ids);
+    if list == "NULL" { return Ok(Vec::new()); }
+    let v = viewer_of(member_id, group_id, role);
+    let sql = format!("SELECT {SUMMARY_COLS} FROM notes n WHERE n.id IN ({list}) AND n.deleted_at IS NULL AND {}", Viewer::VISIBLE);
+    Ok(db.prepare(&sql)?.query_map(&sql_params(&v)[..], summary_row)?.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
 /// `GET /notes` for an authenticated member (MCP tools, mcp/tools.rs).
 pub fn list_as(db: &Connection, member_id: i64, group_id: i64, role: &str) -> Result<Vec<NoteSummary>, ApiError> {
     list_visible(db, &viewer_of(member_id, group_id, role))

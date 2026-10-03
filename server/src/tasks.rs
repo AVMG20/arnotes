@@ -69,6 +69,13 @@ pub struct Task {
     pub estimate: Option<i64>,
     /// Cycle / sprint of the same project (cycles.rs).
     pub cycle_id: Option<i64>,
+    /// Workspace snapshot only (`summarize_descriptions`): the description is sent as "" and this
+    /// says whether the task has one (the task panel loads it with `GET /tasks/{id}`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_description: Option<bool>,
+    /// Workspace snapshot only: `[done, total]` of the left-out description's checklist (absent = none).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checklist: Option<[i64; 2]>,
 }
 
 #[derive(Debug, Serialize)]
@@ -89,7 +96,41 @@ fn task_row(row: &rusqlite::Row) -> rusqlite::Result<Task> {
         label_ids: Vec::new(), fields: serde_json::Map::new(), attachments: 0,
         created_by: row.get(12)?, created_at: row.get(13)?, updated_at: row.get(14)?, completed_at: row.get(15)?,
         state_id: row.get(16)?, estimate: row.get(17)?, cycle_id: row.get(18)?,
+        has_description: None, checklist: None,
     })
+}
+
+/// Checklist progress of a TipTap description (`taskItem` nodes, `attrs.checked`), like the
+/// frontend's `checklistProgress`; None without a checklist (or for legacy non-JSON text).
+pub fn checklist_of(description: &str) -> Option<[i64; 2]> {
+    if !description.contains("taskItem") { return None; }
+    fn walk(node: &serde_json::Value, acc: &mut [i64; 2]) {
+        if node.get("type").and_then(|t| t.as_str()) == Some("taskItem") {
+            acc[1] += 1;
+            if node.pointer("/attrs/checked").and_then(|c| c.as_bool()) == Some(true) { acc[0] += 1; }
+        }
+        if let Some(children) = node.get("content").and_then(|c| c.as_array()) { for c in children { walk(c, acc); } }
+    }
+    let doc: serde_json::Value = serde_json::from_str(description).ok()?;
+    let mut acc = [0, 0];
+    walk(&doc, &mut acc);
+    (acc[1] > 0).then_some(acc)
+}
+
+/// For the workspace snapshot: drops each description (45% of the payload with real content),
+/// keeping what lists and cards show — `has_description` and the checklist counts.
+pub fn summarize_descriptions(tasks: &mut [Task]) {
+    for t in tasks {
+        t.checklist = checklist_of(&t.description);
+        t.has_description = Some(!t.description.is_empty());
+        t.description = String::new();
+    }
+}
+
+/// `GET /tasks/{id}`: one live task in full (incl. its description, which the snapshot leaves out).
+pub async fn get_task_handler(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> ApiResult<Task> {
+    let (actor, group_id, role) = active_group(&state, &headers)?;
+    state.read(move |db| Ok(access::require_task(db, actor.id, group_id, &role, id, ProjectRole::Viewer)?.0)).await.map(Json)
 }
 const TASK_COLUMNS: &str = "id,project_id,seq,parent_id,title,description,status,priority,assignee_id,start_date,due_date,position,created_by,created_at,updated_at,completed_at,state_id,estimate,cycle_id";
 

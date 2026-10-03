@@ -27,7 +27,7 @@ import {
   deleteNote, exportNote, fail, fetchNote, focusTitleOf, noteById, projectTagHints, suggestTags as tagSuggestions, remoteNote, saveNote, saveNoteOnUnload,
   setPinned, uploadNoteFile,
 } from '@/stores/notes'
-import { addComment, commentsByNote, deleteComment, loadComments, unloadComments } from '@/stores/noteComments'
+import { addComment, commentFocus, commentsByNote, deleteComment, loadComments, unloadComments } from '@/stores/noteComments'
 
 /*
  * Right pane: one note. Title + RichEditor (full preset). Debounced autosave (PATCH after 600 ms
@@ -252,8 +252,14 @@ const anchors = computed(() => {
   const stored = parseStored(content.value)
   return stored && 'doc' in stored ? anchorOrder(stored.doc) : []
 })
-const orderedComments = computed(() => orderComments(comments.value, anchors.value))
-const openCount = computed(() => comments.value.filter(c => !c.resolved_at).length)
+/** Threads: top-level comments in reading order; replies (one level) by their parent, oldest first. */
+const orderedComments = computed(() => orderComments(comments.value.filter(c => c.parent_id == null), anchors.value))
+const repliesOf = computed(() => {
+  const out: Record<number, NoteComment[]> = {}
+  for (const c of comments.value) if (c.parent_id != null) (out[c.parent_id] ??= []).push(c)
+  return out
+})
+const openCount = computed(() => orderedComments.value.filter(c => !c.resolved_at).length)
 const commentState = computed<CommentState>(() => {
   const state: CommentState = {}
   for (const c of comments.value) if (c.anchor) state[c.anchor] = c.resolved_at ? 'resolved' : 'open'
@@ -297,8 +303,29 @@ function selectComment(c: NoteComment) {
   if (sheetOpen.value) sheetOpen.value = false
   nextTick(() => editorRef.value?.revealCommentAnchor(c.anchor!))
 }
+async function onReply(parent: NoteComment, body: string) {
+  const created = await addComment(props.noteId, { anchor: null, quote: '', body, parent_id: parent.id })
+  if (created) activeCommentId.value = parent.id
+}
+/** Comment to flash (a reply opened from the Inbox); cleared after the highlight. */
+const flashId = ref<number | null>(null)
+let flashTimer: ReturnType<typeof setTimeout> | undefined
+// Inbox / toast → reveal the comment (its thread) once this note's comments are loaded.
+watch([commentFocus, () => commentsByNote.value[props.noteId], () => note.value?.id], ([req, list, loaded]) => {
+  if (!req || req.noteId !== props.noteId || !list || loaded !== props.noteId) return
+  commentFocus.value = null
+  const c = req.commentId == null ? undefined : list.find(x => x.id === req.commentId)
+  if (!c) { if (list.length) revealComments(); if (req.commentId != null) toast('That comment was deleted'); return }
+  const top = (c.parent_id != null && list.find(x => x.id === c.parent_id)) || c
+  revealComments()
+  selectComment(top)
+  flashId.value = c.id
+  clearTimeout(flashTimer)
+  flashTimer = setTimeout(() => { flashId.value = null }, 2400)
+}, { immediate: true })
 async function removeComment(c: NoteComment) {
-  const ok = await confirmDialog({ title: 'Delete comment?', description: 'The comment is removed for everyone. This can’t be undone.', confirmLabel: 'Delete' })
+  const n = repliesOf.value[c.id]?.length ?? 0
+  const ok = await confirmDialog({ title: 'Delete comment?', description: `The comment${n ? ` and its ${n} ${n === 1 ? 'reply' : 'replies'} are` : ' is'} removed for everyone. This can’t be undone.`, confirmLabel: 'Delete' })
   if (!ok || !(await deleteComment(c))) return
   if (activeCommentId.value === c.id) activeCommentId.value = null
   if (c.anchor && canEdit.value) editorRef.value?.removeCommentAnchor(c.anchor)
@@ -385,9 +412,9 @@ async function removeComment(c: NoteComment) {
       <div v-else class="grid h-full place-items-center text-xs text-faint"><NotebookPen class="size-5" /></div>
     </div>
     <aside v-if="note && showRail" class="w-[300px] shrink-0 border-l bg-canvas">
-      <NoteCommentsPanel :comments="orderedComments" :anchors="anchors" :active-id="activeCommentId" :can-edit-note="canEdit"
+      <NoteCommentsPanel :comments="orderedComments" :replies="repliesOf" :mentionables="mentionables" :flash-id="flashId" :anchors="anchors" :active-id="activeCommentId" :can-edit-note="canEdit"
         :note-author-id="note.author_id" :private-note="note.visibility === 'private'" closable
-        @select="selectComment" @remove="removeComment" @close="railOpen = false" />
+        @select="selectComment" @remove="removeComment" @reply="onReply" @close="railOpen = false" />
     </aside>
     </div>
 
@@ -395,9 +422,9 @@ async function removeComment(c: NoteComment) {
       <SheetContent side="right" class="w-[340px] max-w-[90vw] gap-0 p-0" :show-close-button="false">
         <SheetTitle class="sr-only">Comments</SheetTitle>
         <SheetDescription class="sr-only">Comments on this note</SheetDescription>
-        <NoteCommentsPanel :comments="orderedComments" :anchors="anchors" :active-id="activeCommentId" :can-edit-note="canEdit"
+        <NoteCommentsPanel :comments="orderedComments" :replies="repliesOf" :mentionables="mentionables" :flash-id="flashId" :anchors="anchors" :active-id="activeCommentId" :can-edit-note="canEdit"
           :note-author-id="note.author_id" :private-note="note.visibility === 'private'" closable
-          @select="selectComment" @remove="removeComment" @close="sheetOpen = false" />
+          @select="selectComment" @remove="removeComment" @reply="onReply" @close="sheetOpen = false" />
       </SheetContent>
     </Sheet>
   </section>

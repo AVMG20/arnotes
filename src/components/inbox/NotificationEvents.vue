@@ -19,7 +19,7 @@ function quoteParts(text: string) {
 </script>
 
 <template>
-  <ul class="mb-1 ml-[34px] mr-2 border-l pl-3">
+  <ul class="mb-1 ml-[34px] mr-2 max-w-3xl border-l pl-3">
     <li v-for="n in items" :key="n.id" class="flex gap-2 py-1">
       <span v-if="n.kind === 'due_soon' || !member(n.actor_id)" class="grid size-4 shrink-0 place-items-center rounded-full bg-muted text-muted-foreground"><Clock class="size-2.5" /></span>
       <MemberAvatar v-else :member="member(n.actor_id)" :size="16" class="shrink-0" />

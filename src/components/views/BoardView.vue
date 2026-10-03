@@ -57,20 +57,22 @@ function toggleCollapse(id: string) {
 
 const addingGroupId = ref<string | null>(null)
 const addingValue = ref('')
-const addInputEl = ref<HTMLInputElement>()
+// Inside the column v-for, so Vue fills the ref with an array (one input at a time is rendered).
+const addInputEl = ref<HTMLInputElement[]>([])
+const focusAddInput = () => nextTick(() => addInputEl.value[0]?.focus())
 function startAdd(group: TaskGroup) {
   if (!canEdit.value) return
   if (collapsed(group.id)) toggleCollapse(group.id)
   addingGroupId.value = group.id
   addingValue.value = ''
-  nextTick(() => addInputEl.value?.focus())
+  focusAddInput()
 }
 function submitAdd(group: TaskGroup) {
   const title = addingValue.value.trim()
   if (!title || !activeProject.value) return
   createTask({ project_id: activeProject.value.id, title, ...group.addDefaults })
   addingValue.value = ''
-  nextTick(() => addInputEl.value?.focus())
+  focusAddInput()
 }
 
 const { onDragStart, onItemDragOver, onGroupDragOver, onDrop, resetDrag, isDropBefore, isDropEnd, dragTask } = useDragReorder()

@@ -12,6 +12,12 @@
 // Reads always re-check project access against the task's *current* project, so moving a task or
 // losing project access hides its notifications.
 //
+// Snooze: `snoozed_until` (UTC) hides a notification from the lists and the unread count; a task row
+// snoozes all its notifications. When the time passes (`wake_snoozed`: on reads and from the
+// `spawn_snooze_waker` job, which tells open clients) they come back unread with `resurfaced_at` =
+// the snooze end, which is their sort time from then on. New activity on the task ends its snooze
+// at once; due reminders inherit it (a snoozed task stays quiet).
+//
 // Mentions are TipTap nodes `{"type":"mention","attrs":{"id":"<member id>","label":"<name>"}}` inside
 // the stored TipTap JSON of comments and task descriptions. For descriptions only newly added
 // mention ids (after minus before) notify.
@@ -42,7 +48,15 @@ pub fn init_schema(db: &Connection) -> rusqlite::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_notifications_member ON notifications(member_id,group_id,id);
         CREATE INDEX IF NOT EXISTS idx_notifications_task ON notifications(task_id);",
-    )
+    )?;
+    if !crate::db::has_column(db, "notifications", "snoozed_until")? {
+        db.execute("ALTER TABLE notifications ADD COLUMN snoozed_until TEXT", [])?;
+    }
+    if !crate::db::has_column(db, "notifications", "resurfaced_at")? {
+        db.execute("ALTER TABLE notifications ADD COLUMN resurfaced_at TEXT", [])?;
+    }
+    db.execute("CREATE INDEX IF NOT EXISTS idx_notifications_snoozed ON notifications(snoozed_until) WHERE snoozed_until IS NOT NULL", [])?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -161,6 +175,9 @@ impl Batch {
                     db.last_insert_rowid()
                 }
             };
+            // New activity ends the task's snooze for this recipient (the row shows up again now).
+            db.execute("UPDATE notifications SET snoozed_until=NULL WHERE member_id=? AND group_id=? AND task_id=? AND snoozed_until IS NOT NULL",
+                params![member_id, self.group_id, self.task_id])?;
             // `target_member_id`: the websocket relay only delivers this to that member's sockets.
             state.emit(serde_json::json!({
                 "type": "notification", "group_id": self.group_id, "project_id": self.project_id,
@@ -243,7 +260,76 @@ pub fn on_comment_edited(state: &AppState, db: &Connection, group_id: i64, actor
 
 /// A deleted comment takes its notifications with it.
 pub fn on_comment_deleted(db: &Connection, comment_id: i64) {
-    if let Err(e) = db.execute("DELETE FROM notifications WHERE comment_id=?", [comment_id]) { tracing::error!(error = %e, "notification error"); }
+    if let Err(e) = db.execute("DELETE FROM notifications WHERE comment_id=? AND note_id IS NULL", [comment_id]) { tracing::error!(error = %e, "notification error"); }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Note comments (note_comments.rs): rows with `note_id` + `comment_id` (a note comment id) and no
+// task (`task_id` / `project_id` NULL; the columns were made nullable by note_comments::init_schema).
+// ---------------------------------------------------------------------------------------------
+
+/// A note comment notifies the members it mentions (`mentioned`, source `note_comment`) and, when it
+/// is a reply, the thread's author and earlier repliers (`commented`, source `note_reply`). One row
+/// per recipient (strongest kind wins); the actor never notifies themselves; recipients must still
+/// see the note (notes.rs visibility with their own role, so never Clients); `commented` collapses
+/// into the recipient's unread one for the same note.
+pub fn on_note_comment(state: &AppState, db: &Connection, group_id: i64, actor_id: i64, note_id: i64, comment_id: i64, mentioned: &HashSet<i64>, thread: &[i64], body: &str) {
+    let mut items: BTreeMap<i64, (Kind, &'static str)> = BTreeMap::new();
+    for id in thread { items.insert(*id, (Kind::Commented, "note_reply")); }
+    for id in mentioned { items.insert(*id, (Kind::Mentioned, "note_comment")); }
+    items.remove(&actor_id);
+    let text = snippet(&crate::note_comments::text_of(body));
+    if let Err(e) = write_note(state, db, group_id, actor_id, note_id, comment_id, items, &text) { tracing::error!(error = ?e, "notification error"); }
+}
+
+fn write_note(state: &AppState, db: &Connection, group_id: i64, actor_id: i64, note_id: i64, comment_id: i64, items: BTreeMap<i64, (Kind, &'static str)>, text: &str) -> Result<(), ApiError> {
+    for (member_id, (kind, source)) in items {
+        let role: Option<String> = db.query_row("SELECT role FROM group_members WHERE group_id=? AND member_id=?", params![group_id, member_id], |r| r.get(0)).ok();
+        let Some(role) = role else { continue };
+        if crate::notes::access_as(db, member_id, group_id, &role, note_id).is_err() { continue; }
+        // New activity ends the note's snooze for this recipient, like a task's.
+        db.execute("UPDATE notifications SET snoozed_until=NULL WHERE member_id=? AND group_id=? AND note_id=? AND snoozed_until IS NOT NULL", params![member_id, group_id, note_id])?;
+        let existing: Option<i64> = if kind.collapses() {
+            db.query_row("SELECT id FROM notifications WHERE member_id=? AND group_id=? AND note_id=? AND kind=? AND read_at IS NULL AND archived_at IS NULL AND snoozed_until IS NULL ORDER BY id DESC LIMIT 1",
+                params![member_id, group_id, note_id, kind.as_str()], |r| r.get(0)).ok()
+        } else { None };
+        let id = match existing {
+            Some(id) => {
+                db.execute("UPDATE notifications SET actor_id=?,snippet=?,comment_id=?,source=?,created_at=datetime('now') WHERE id=?", params![actor_id, text, comment_id, source, id])?;
+                id
+            }
+            None => {
+                db.execute("INSERT INTO notifications(member_id,group_id,task_id,project_id,note_id,actor_id,kind,source,comment_id,snippet) VALUES(?,?,NULL,NULL,?,?,?,?,?,?)",
+                    params![member_id, group_id, note_id, actor_id, kind.as_str(), source, comment_id, text])?;
+                db.last_insert_rowid()
+            }
+        };
+        state.emit(serde_json::json!({
+            "type": "notification", "group_id": group_id, "target_member_id": member_id, "member_id": member_id, "notification_id": id,
+            "kind": kind.as_str(), "source": source, "note_id": note_id, "comment_id": comment_id, "actor_id": actor_id,
+        }));
+    }
+    Ok(())
+}
+
+/// An edited note comment only notifies mentions added by the edit.
+pub fn on_note_comment_edited(state: &AppState, db: &Connection, group_id: i64, actor_id: i64, note_id: i64, comment_id: i64, before: &str, after: &str) {
+    let added: HashSet<i64> = mention_ids(after).difference(&mention_ids(before)).copied().collect();
+    if !added.is_empty() { on_note_comment(state, db, group_id, actor_id, note_id, comment_id, &added, &[], after); }
+}
+
+/// Deleted note comments take their notifications with them.
+pub fn on_note_comments_deleted(db: &Connection, note_id: i64, comment_ids: &[i64]) {
+    let sql = format!("DELETE FROM notifications WHERE note_id=? AND comment_id IN ({})", crate::db::id_list(comment_ids.iter().copied()));
+    if let Err(e) = db.execute(&sql, [note_id]) { tracing::error!(error = %e, "notification error"); }
+}
+
+/// The notes of the member's note notifications that they can still see (live, visible), narrowed
+/// by `keep` (MCP: the token's note scope). Feeds `list_as` / `update_as` / the unread count.
+pub fn visible_notes(db: &Connection, member_id: i64, group_id: i64, role: &str, keep: impl Fn(&crate::notes::NoteSummary) -> bool) -> Result<HashSet<i64>, ApiError> {
+    let ids: Vec<i64> = db.prepare("SELECT DISTINCT note_id FROM notifications WHERE member_id=? AND group_id=? AND note_id IS NOT NULL")?
+        .query_map(params![member_id, group_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    Ok(crate::notes::visible_among(db, member_id, group_id, role, ids)?.into_iter().filter(|n| keep(n)).map(|n| n.id).collect())
 }
 
 /// Lazily creates `due_soon` reminders for open tasks assigned to the member, one per day stage
@@ -271,13 +357,21 @@ fn generate_due_soon(db: &Connection, member_id: i64, group_id: i64) -> rusqlite
            AND NOT EXISTS(SELECT 1 FROM notifications n WHERE n.member_id=?1 AND n.task_id=x.id AND n.kind='due_soon' AND n.snippet=x.due_date AND n.source=x.stage)",
         params![member_id, group_id],
     )?;
+    // A new stage of a snoozed task stays snoozed (before the delete below drops the old stage) — only a
+    // snooze still running: an elapsed one the waker hasn't reached yet must not swallow the alert.
+    db.execute(
+        "UPDATE notifications SET snoozed_until=(SELECT MAX(o.snoozed_until) FROM notifications o WHERE o.member_id=?1 AND o.group_id=?2 AND o.task_id=notifications.task_id AND o.snoozed_until > datetime('now'))
+         WHERE id>?3 AND member_id=?1 AND group_id=?2 AND kind='due_soon'",
+        params![member_id, group_id, last],
+    )?;
     db.execute(
         "DELETE FROM notifications WHERE member_id=?1 AND group_id=?2 AND kind='due_soon'
            AND EXISTS(SELECT 1 FROM notifications n WHERE n.member_id=?1 AND n.task_id=notifications.task_id AND n.kind='due_soon' AND n.id>notifications.id)",
         params![member_id, group_id],
     )?;
     // The inserts above are the only rows past `last` for this member (the delete never removes the newest).
-    let mut stmt = db.prepare("SELECT id,task_id,project_id,source FROM notifications WHERE id>? AND member_id=? AND group_id=? AND kind='due_soon' ORDER BY id")?;
+    // Snoozed ones are stored but not announced.
+    let mut stmt = db.prepare("SELECT id,task_id,project_id,source FROM notifications WHERE id>? AND member_id=? AND group_id=? AND kind='due_soon' AND snoozed_until IS NULL ORDER BY id")?;
     let rows = stmt.query_map(params![last, member_id, group_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect();
     rows
 }
@@ -341,15 +435,22 @@ pub fn spawn_due_sweeper(state: AppState) {
 pub struct InboxTask { pub id: i64, pub project_id: i64, pub seq: i64, pub title: String, pub status: String, pub priority: String, pub identifier: String, pub state_id: Option<i64> }
 
 #[derive(Serialize)]
+pub struct InboxNote { pub id: i64, pub title: String }
+
+/// About a task (`task_id` / `project_id` / `task`) or a note comment (`note_id` / `note`, with
+/// `comment_id` the note comment); the other side is null.
+#[derive(Serialize)]
 pub struct Notification {
     pub id: i64, pub kind: String, pub source: String,
-    pub task_id: i64, pub project_id: i64, pub actor_id: Option<i64>, pub comment_id: Option<i64>,
+    pub task_id: Option<i64>, pub project_id: Option<i64>, pub actor_id: Option<i64>, pub comment_id: Option<i64>,
     pub snippet: String, pub created_at: String, pub read_at: Option<String>, pub archived_at: Option<String>,
-    pub task: InboxTask,
+    pub snoozed_until: Option<String>, pub resurfaced_at: Option<String>,
+    pub task: Option<InboxTask>,
+    pub note_id: Option<i64>, pub note: Option<InboxNote>,
 }
 
 #[derive(Deserialize)]
-pub struct InboxQuery { #[serde(default)] filter: Option<String>, #[serde(default)] archived: Option<String> }
+pub struct InboxQuery { #[serde(default)] filter: Option<String>, #[serde(default)] archived: Option<String>, #[serde(default)] snoozed: Option<String> }
 
 #[derive(Serialize)]
 pub struct InboxOutput { notifications: Vec<Notification>, unread: i64 }
@@ -357,31 +458,37 @@ pub struct InboxOutput { notifications: Vec<Notification>, unread: i64 }
 #[derive(Serialize)]
 pub struct CountOutput { unread: i64 }
 
-/// Unread, unarchived notifications in accessible projects.
-fn unread_count(db: &Connection, member_id: i64, group_id: i64, visible: &HashSet<i64>) -> rusqlite::Result<i64> {
-    let mut stmt = db.prepare("SELECT t.project_id FROM notifications n JOIN tasks t ON t.id=n.task_id WHERE n.member_id=? AND n.group_id=? AND t.deleted_at IS NULL AND n.read_at IS NULL AND n.archived_at IS NULL")?;
-    let rows = stmt.query_map(params![member_id, group_id], |r| r.get::<_, i64>(0))?;
+/// Unread, unarchived notifications in accessible projects / about visible `notes` (`visible_notes`).
+fn unread_count(db: &Connection, member_id: i64, group_id: i64, visible: &HashSet<i64>, notes: &HashSet<i64>) -> rusqlite::Result<i64> {
+    let mut stmt = db.prepare("SELECT t.project_id,n.note_id FROM notifications n LEFT JOIN tasks t ON t.id=n.task_id WHERE n.member_id=? AND n.group_id=? AND (n.note_id IS NOT NULL OR t.deleted_at IS NULL) AND n.read_at IS NULL AND n.archived_at IS NULL AND n.snoozed_until IS NULL")?;
+    let rows = stmt.query_map(params![member_id, group_id], |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?)))?;
     let mut n = 0;
-    for pid in rows { if visible.contains(&pid?) { n += 1; } }
+    for row in rows {
+        let ok = match row? { (_, Some(note)) => notes.contains(&note), (Some(pid), None) => visible.contains(&pid), _ => false };
+        if ok { n += 1; }
+    }
     Ok(n)
 }
 
-/// `GET /inbox?filter=all|unread|mentions|assigned&archived=0|1|all`
+/// `GET /inbox?filter=all|unread|mentions|assigned&archived=0|1|all&snoozed=0|1` (`snoozed=1`: only the snoozed ones, soonest first)
 pub async fn list(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<InboxQuery>) -> ApiResult<InboxOutput> {
     let (member, group_id, role) = active_group(&state, &headers)?;
     let st = state.clone();
     state.write(move |db| {
         let visible = access::accessible_project_ids(&db, member.id, group_id, &role)?;
-        let (notifications, unread) = list_as(&st, &db, member.id, group_id, &visible, q.filter.as_deref(), q.archived.as_deref(), 300)?;
+        let notes = visible_notes(&db, member.id, group_id, &role, |_| true)?;
+        let snoozed = matches!(q.snoozed.as_deref(), Some("1" | "true"));
+        let (notifications, unread) = list_as(&st, &db, member.id, group_id, &visible, &notes, q.filter.as_deref(), q.archived.as_deref(), snoozed, 300)?;
         Ok(Json(InboxOutput { notifications, unread }))
     }).await
 }
 
 /// The member's notifications (newest first, at most `limit`) and unread count, limited to tasks in
-/// `visible` projects (the member's access; the MCP tools narrow it to the token's scope).
+/// `visible` projects and to `notes` (`visible_notes`; the MCP tools narrow both to the token's scope).
 /// Generates due reminders first, so it needs the writer. `filter`: all | unread | mentions |
-/// assigned (default all); `archived`: 0 | 1 | all (default 0).
-pub fn list_as(state: &AppState, db: &Connection, member_id: i64, group_id: i64, visible: &HashSet<i64>, filter: Option<&str>, archived: Option<&str>, limit: usize) -> Result<(Vec<Notification>, i64), ApiError> {
+/// assigned (default all); `archived`: 0 | 1 | all (default 0). Snoozed notifications are left out,
+/// or with `snoozed` they are the only ones listed (soonest wake-up first; `archived` is ignored).
+pub fn list_as(state: &AppState, db: &Connection, member_id: i64, group_id: i64, visible: &HashSet<i64>, notes: &HashSet<i64>, filter: Option<&str>, archived: Option<&str>, snoozed: bool, limit: usize) -> Result<(Vec<Notification>, i64), ApiError> {
     let filter = match filter.unwrap_or("all") {
         "all" => "", "unread" => " AND n.read_at IS NULL", "mentions" => " AND n.kind='mentioned'", "assigned" => " AND n.kind='assigned'",
         _ => return Err(bad_request("Invalid filter")),
@@ -390,26 +497,38 @@ pub fn list_as(state: &AppState, db: &Connection, member_id: i64, group_id: i64,
         "0" | "false" => " AND n.archived_at IS NULL", "1" | "true" => " AND n.archived_at IS NOT NULL", "all" => "",
         _ => return Err(bad_request("Invalid archived value")),
     };
+    let (archived, order) = if snoozed { (" AND n.snoozed_until IS NOT NULL", "n.snoozed_until, n.id DESC") }
+        else { (archived, "MAX(n.created_at, COALESCE(n.resurfaced_at,'')) DESC, n.id DESC") };
+    let archived = if snoozed { archived.to_string() } else { format!("{archived} AND n.snoozed_until IS NULL") };
+    wake_snoozed(state, db, Some((member_id, group_id)))?;
     refresh_due_soon(state, db, member_id, group_id)?;
     // Visibility is applied in SQL so the limit counts only rows the caller may see.
-    let projects = crate::db::id_list(visible.iter().copied());
+    let (projects, note_ids) = (crate::db::id_list(visible.iter().copied()), crate::db::id_list(notes.iter().copied()));
     let sql = format!(
         "SELECT n.id,n.kind,n.source,n.task_id,n.actor_id,n.comment_id,n.snippet,n.created_at,n.read_at,n.archived_at,
-                t.project_id,t.seq,t.title,t.status,t.priority,p.identifier,t.state_id
-         FROM notifications n JOIN tasks t ON t.id=n.task_id JOIN projects p ON p.id=t.project_id
-         WHERE n.member_id=? AND n.group_id=? AND p.group_id=n.group_id AND t.deleted_at IS NULL AND t.project_id IN ({projects}){filter}{archived}
-         ORDER BY n.created_at DESC, n.id DESC LIMIT ?");
+                t.project_id,t.seq,t.title,t.status,t.priority,p.identifier,t.state_id,n.snoozed_until,n.resurfaced_at,n.note_id,nt.title
+         FROM notifications n LEFT JOIN tasks t ON t.id=n.task_id LEFT JOIN projects p ON p.id=t.project_id LEFT JOIN notes nt ON nt.id=n.note_id
+         WHERE n.member_id=? AND n.group_id=?
+           AND ((n.note_id IS NULL AND p.group_id=n.group_id AND t.deleted_at IS NULL AND t.project_id IN ({projects})) OR n.note_id IN ({note_ids})){filter}{archived}
+         ORDER BY {order} LIMIT ?");
     let notifications = db.prepare(&sql)?
         .query_map(params![member_id, group_id, limit as i64], |r| {
-            let project_id: i64 = r.get(10)?;
+            let note_id: Option<i64> = r.get(19)?;
+            let (project_id, task, note) = match note_id {
+                Some(id) => (None, None, Some(InboxNote { id, title: r.get(20)? })),
+                None => {
+                    let project_id: i64 = r.get(10)?;
+                    (Some(project_id), Some(InboxTask { id: r.get(3)?, project_id, seq: r.get(11)?, title: r.get(12)?, status: r.get(13)?, priority: r.get(14)?, identifier: r.get(15)?, state_id: r.get(16)? }), None)
+                }
+            };
             Ok(Notification {
                 id: r.get(0)?, kind: r.get(1)?, source: r.get(2)?, task_id: r.get(3)?, project_id, actor_id: r.get(4)?,
                 comment_id: r.get(5)?, snippet: r.get(6)?, created_at: r.get(7)?, read_at: r.get(8)?, archived_at: r.get(9)?,
-                task: InboxTask { id: r.get(3)?, project_id, seq: r.get(11)?, title: r.get(12)?, status: r.get(13)?, priority: r.get(14)?, identifier: r.get(15)?, state_id: r.get(16)? },
+                snoozed_until: r.get(17)?, resurfaced_at: r.get(18)?, task, note_id, note,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let unread = unread_count(db, member_id, group_id, visible)?;
+    let unread = unread_count(db, member_id, group_id, visible, notes)?;
     Ok((notifications, unread))
 }
 
@@ -418,14 +537,16 @@ pub async fn count(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
     let (member, group_id, role) = active_group(&state, &headers)?;
     let st = state.clone();
     state.write(move |db| {
+        wake_snoozed(&st, &db, Some((member.id, group_id)))?;
         refresh_due_soon(&st, &db, member.id, group_id)?;
         let visible = access::accessible_project_ids(&db, member.id, group_id, &role)?;
-        Ok(Json(CountOutput { unread: unread_count(&db, member.id, group_id, &visible)? }))
+        let notes = visible_notes(&db, member.id, group_id, &role, |_| true)?;
+        Ok(Json(CountOutput { unread: unread_count(&db, member.id, group_id, &visible, &notes)? }))
     }).await
 }
 
 #[derive(Deserialize)]
-pub struct IdsInput { #[serde(default)] ids: Option<Vec<i64>>, #[serde(default)] all: Option<bool>, #[serde(default)] unread: Option<bool> }
+pub struct IdsInput { #[serde(default)] ids: Option<Vec<i64>>, #[serde(default)] all: Option<bool>, #[serde(default)] unread: Option<bool>, #[serde(default)] until: Option<String> }
 
 /// Applies `set` to the caller's notifications in the active group: `ids` (max 500) or `all`.
 async fn bulk(state: &AppState, headers: &HeaderMap, input: IdsInput, change: Change, all_allowed: bool) -> ApiResult<CountOutput> {
@@ -435,34 +556,41 @@ async fn bulk(state: &AppState, headers: &HeaderMap, input: IdsInput, change: Ch
     state.clone().write_tx(move |db| {
         let visible = access::accessible_project_ids(db, member.id, group_id, &role)?;
         let ids = if input.all == Some(true) { None } else { Some(input.ids.unwrap_or_default()) };
-        let (_, unread) = update_as(&st, db, member.id, group_id, &visible, None, ids.as_deref(), change)?;
+        let notes = visible_notes(db, member.id, group_id, &role, |_| true)?;
+        let (_, unread) = update_as(&st, db, member.id, group_id, &visible, &notes, None, ids.as_deref(), change)?;
         Ok(Json(CountOutput { unread }))
     }).await
 }
 
-/// What [`update_as`] does to the selected notifications (archiving also marks read).
+/// What [`update_as`] does to the selected notifications (archiving also marks read and ends a
+/// snooze; snoozing un-archives). `Snooze` = until that unix time; `Unsnooze` wakes them now.
 #[derive(Clone, Copy)]
-pub enum Change { Read, Unread, Archive, Unarchive }
+pub enum Change { Read, Unread, Archive, Unarchive, Snooze(i64), Unsnooze }
 
 impl Change {
-    fn set(self) -> &'static str {
+    fn set(self) -> String {
         match self {
-            Change::Read => "read_at=COALESCE(read_at,datetime('now'))",
-            Change::Unread => "read_at=NULL",
-            Change::Archive => "archived_at=COALESCE(archived_at,datetime('now')),read_at=COALESCE(read_at,datetime('now'))",
-            Change::Unarchive => "archived_at=NULL",
+            Change::Read => "read_at=COALESCE(read_at,datetime('now'))".into(),
+            Change::Unread => "read_at=NULL".into(),
+            Change::Archive => "archived_at=COALESCE(archived_at,datetime('now')),read_at=COALESCE(read_at,datetime('now')),snoozed_until=NULL".into(),
+            Change::Unarchive => "archived_at=NULL".into(),
+            Change::Snooze(until) => format!("snoozed_until=datetime({until},'unixepoch'),archived_at=NULL"),
+            // Only rows that were snoozed: back on top, unread (like an ended snooze).
+            Change::Unsnooze => "resurfaced_at=CASE WHEN snoozed_until IS NULL THEN resurfaced_at ELSE datetime('now') END,
+                read_at=CASE WHEN snoozed_until IS NULL THEN read_at ELSE NULL END,snoozed_until=NULL".into(),
         }
     }
 }
 
 /// Applies `change` to the member's notifications in the group: the given `ids` (max 500), or all
-/// of them when `ids` is None. `only` limits it to live tasks in those projects (the MCP token's
-/// scope); None = no limit. Tells the member's other tabs and returns (rows matched, the new unread
-/// count over `visible`).
-pub fn update_as(state: &AppState, db: &Connection, member_id: i64, group_id: i64, visible: &HashSet<i64>, only: Option<&HashSet<i64>>, ids: Option<&[i64]>, change: Change) -> Result<(usize, i64), ApiError> {
+/// of them when `ids` is None. `only` limits it to live tasks in those projects and to `notes` (the
+/// MCP token's scope); None = no limit. Tells the member's other tabs and returns (rows matched, the
+/// new unread count over `visible` + `notes`).
+pub fn update_as(state: &AppState, db: &Connection, member_id: i64, group_id: i64, visible: &HashSet<i64>, notes: &HashSet<i64>, only: Option<&HashSet<i64>>, ids: Option<&[i64]>, change: Change) -> Result<(usize, i64), ApiError> {
     let mut sql = format!("UPDATE notifications SET {} WHERE member_id=? AND group_id=?", change.set());
     if let Some(projects) = only {
-        sql.push_str(&format!(" AND task_id IN (SELECT id FROM tasks WHERE project_id IN ({}) AND deleted_at IS NULL)", crate::db::id_list(projects.iter().copied())));
+        sql.push_str(&format!(" AND (task_id IN (SELECT id FROM tasks WHERE project_id IN ({}) AND deleted_at IS NULL) OR note_id IN ({}))",
+            crate::db::id_list(projects.iter().copied()), crate::db::id_list(notes.iter().copied())));
     }
     let changed = match ids {
         None => db.execute(&sql, params![member_id, group_id])?,
@@ -472,10 +600,22 @@ pub fn update_as(state: &AppState, db: &Connection, member_id: i64, group_id: i6
             let placeholders = vec!["?"; ids.len()].join(",");
             let mut values: Vec<i64> = vec![member_id, group_id];
             values.extend_from_slice(ids);
-            db.execute(&format!("{sql} AND id IN ({placeholders})"), params_from_iter(values))?
+            // A snooze is about the whole row (task / note), not only the notifications the client had
+            // loaded (filter tab, search, list cap): widen to the member's other rows on the same target.
+            let filter = if matches!(change, Change::Snooze(_) | Change::Unsnooze) {
+                values.extend_from_slice(ids);
+                values.extend_from_slice(ids);
+                // (Archived siblings stay archived: snoozing un-archives, and they'd come back later as unread.)
+                format!(" AND (id IN ({placeholders}) OR (archived_at IS NULL AND (
+                    task_id IN (SELECT task_id FROM notifications WHERE member_id=?1 AND task_id IS NOT NULL AND id IN ({placeholders}))
+                    OR note_id IN (SELECT note_id FROM notifications WHERE member_id=?1 AND note_id IS NOT NULL AND id IN ({placeholders})))))")
+            } else {
+                format!(" AND id IN ({placeholders})")
+            };
+            db.execute(&format!("{sql}{filter}"), params_from_iter(values))?
         }
     };
-    let unread = unread_count(db, member_id, group_id, visible)?;
+    let unread = unread_count(db, member_id, group_id, visible, notes)?;
     // Other tabs / devices of the same member refresh their inbox + badge.
     state.emit(serde_json::json!({"type":"notification","group_id":group_id,"target_member_id":member_id,"member_id":member_id,"actor_id":member_id,"read_sync":true}));
     Ok((changed, unread))
@@ -493,6 +633,50 @@ pub async fn archive(State(state): State<AppState>, headers: HeaderMap, Json(inp
 /// `POST /inbox/unarchive {ids}`
 pub async fn unarchive(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<IdsInput>) -> ApiResult<CountOutput> {
     bulk(&state, &headers, input, Change::Unarchive, false).await
+}
+/// `POST /inbox/snooze {ids, until}` — `until`: an ISO 8601 time (UTC `Z` or offset), in the future
+/// and at most a year ahead. The client computes "tomorrow 09:00" etc. in the member's time zone.
+pub async fn snooze(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<IdsInput>) -> ApiResult<CountOutput> {
+    let until = input.until.clone().ok_or_else(|| bad_request("until required"))?;
+    let (at, now): (Option<i64>, i64) = state.read(move |db| Ok(db.query_row(
+        "SELECT CAST(strftime('%s', ?) AS INTEGER), CAST(strftime('%s','now') AS INTEGER)", [until], |r| Ok((r.get(0)?, r.get(1)?)))?)).await?;
+    let at = at.ok_or_else(|| bad_request("Invalid until"))?;
+    if at <= now || at > now + 366 * 86400 { return Err(bad_request("until must be in the future (within a year)")); }
+    bulk(&state, &headers, input, Change::Snooze(at), false).await
+}
+/// `POST /inbox/unsnooze {ids}`
+pub async fn unsnooze(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<IdsInput>) -> ApiResult<CountOutput> {
+    bulk(&state, &headers, input, Change::Unsnooze, false).await
+}
+
+/// Ends every snooze that is due (`only`: one member + workspace; None = everyone): the rows come back
+/// unread with `resurfaced_at` = their snooze end, and each member's clients get a `read_sync`
+/// `notification` event (refresh list + badge, no toast / desktop alert). Returns rows woken.
+pub fn wake_snoozed(state: &AppState, db: &Connection, only: Option<(i64, i64)>) -> rusqlite::Result<usize> {
+    let scope = if only.is_some() { " AND member_id=?1 AND group_id=?2" } else { "" };
+    let values: Vec<i64> = only.map(|(m, g)| vec![m, g]).unwrap_or_default();
+    let pairs: Vec<(i64, i64)> = db.prepare(&format!("SELECT DISTINCT member_id,group_id FROM notifications WHERE snoozed_until<=datetime('now'){scope}"))?
+        .query_map(params_from_iter(&values), |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    if pairs.is_empty() { return Ok(0); }
+    let woken = db.execute(&format!("UPDATE notifications SET resurfaced_at=snoozed_until,read_at=NULL,snoozed_until=NULL WHERE snoozed_until<=datetime('now'){scope}"), params_from_iter(&values))?;
+    for (member_id, group_id) in pairs {
+        state.emit(serde_json::json!({"type":"notification","group_id":group_id,"target_member_id":member_id,"member_id":member_id,"actor_id":null,"read_sync":true,"snooze_ended":true}));
+    }
+    Ok(woken)
+}
+
+/// Background task: every 30 s, wakes due snoozes (a cheap read first; the writer only when one is due).
+pub fn spawn_snooze_waker(state: AppState) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
+        loop {
+            tick.tick().await;
+            let due = state.read(|db| Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM notifications WHERE snoozed_until<=datetime('now'))", [], |r| r.get::<_, bool>(0))?)).await;
+            if !matches!(due, Ok(true)) { continue; }
+            let st = state.clone();
+            if let Err(e) = state.write(move |db| Ok(wake_snoozed(&st, db, None)?)).await { tracing::warn!(error = ?e, "snooze wake failed"); }
+        }
+    });
 }
 
 #[cfg(test)]

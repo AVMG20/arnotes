@@ -14,7 +14,8 @@ import { taskUploader } from '@/lib/attachments'
 import { isNarrow } from '@/lib/viewport'
 import { useResizableWidth } from '@/lib/resizable'
 import type { Member } from '@/lib/types'
-import { canEditTask, member, memberHasAccess, peekTaskId, people, taskById, updateTask } from '@/stores/workspace'
+import { descriptionLoaded } from '@/lib/taskDescription'
+import { canEditTask, isPendingTask, loadTaskDescription, member, memberHasAccess, peekTaskId, people, realIdOf, taskById, tempIdOf, updateTask } from '@/stores/workspace'
 import { draftFor, sendDraft } from '@/stores/realtime'
 
 /*
@@ -27,6 +28,13 @@ const props = defineProps<{ taskId: number }>()
 
 const task = computed(() => taskById.value.get(props.taskId))
 const canEdit = computed(() => canEditTask(task.value))
+/** Optimistic create still saving: title, description, properties and sub-tasks work; the rest waits for the real id. */
+const pending = computed(() => isPendingTask(task.value?.id))
+/** The snapshot leaves descriptions out: fetched on open; the editor stays read-only until then. */
+const descReady = computed(() => !!task.value && descriptionLoaded(task.value))
+watch(() => (task.value && !descReady.value ? task.value.id : null), id => { if (id != null && id > 0) void loadTaskDescription(id) }, { immediate: true })
+/** Same across the placeholder → server task swap, so the editor isn't remounted mid-typing. */
+const stableKey = computed(() => (task.value ? tempIdOf(task.value.id) ?? task.value.id : 0))
 
 // ---------- own width: properties column vs stacked ----------
 const root = ref<HTMLElement>()
@@ -81,7 +89,7 @@ let descTimer: ReturnType<typeof setTimeout> | undefined
 const remoteDesc = computed(() => (task.value ? draftFor(task.value.id, 'description') : null))
 const descShown = computed(() => (descFocused.value || descDirty.value ? descLocal.value : (remoteDesc.value?.content ?? task.value?.description ?? '')))
 function onDescInput(value: string) {
-  if (!task.value || !canEdit.value) return
+  if (!task.value || !canEdit.value || !descReady.value) return
   descLocal.value = value
   descDirty.value = true
   const id = task.value.id
@@ -93,8 +101,8 @@ function saveDescription(id: number) {
   clearTimeout(descTimer)
   if (!descDirty.value) return
   descDirty.value = false
-  const current = taskById.value.get(id)
-  if (current && current.description !== descLocal.value) updateTask(id, { description: descLocal.value })
+  const current = taskById.value.get(realIdOf(id)) // a placeholder's timer may fire after the swap
+  if (current && current.description !== descLocal.value) updateTask(current.id, { description: descLocal.value })
 }
 function onDescFocus() { descLocal.value = descShown.value; descFocused.value = true }
 function onDescBlur() { descFocused.value = false; if (task.value) saveDescription(task.value.id) }
@@ -113,7 +121,7 @@ const conflict = computed(() => (descFocused.value && !!remoteDesc.value) || (ti
 /** People with access to this task's project (for @mentions). */
 const mentionables = computed(() => (task.value ? people.value.filter(m => memberHasAccess(m.id, task.value!.project_id)) : []))
 /** Images/files pasted, dropped or attached in the description become task attachments shown inline. */
-const upload = computed(() => (task.value ? taskUploader(task.value.id) : undefined))
+const upload = computed(() => (task.value && !pending.value ? taskUploader(task.value.id) : undefined))
 
 // ---------- private notes (employees only), collapsed, lazy-loaded ----------
 const notesOpen = ref(false)
@@ -139,6 +147,7 @@ watch(notesDraft, value => {
 
 // Reset all per-task local state whenever the shown task changes.
 watch(() => task.value?.id, (id, old) => {
+  if (id != null && old != null && tempIdOf(id) === old) return // placeholder became the server task: same task
   if (old != null && old !== id) saveDescription(old)
   if (id === undefined) return
   descFocused.value = false; descDirty.value = false; titleFocused.value = false
@@ -174,21 +183,21 @@ onUnmounted(() => { if (task.value) saveDescription(task.value.id); clearTimeout
       <!-- Narrow: properties under the title instead of a side column -->
       <TaskProperties v-if="stacked" :task="task" class="-mx-4 mb-4 border-y" :style="{ width: 'auto', borderLeftWidth: '0', overflow: 'visible' }" />
 
-      <RichEditor :key="task.id" preset="simple" :model-value="descShown" placeholder="Add description, or type / for blocks…" label="Description"
-        :editable="canEdit" :mentionables="mentionables" :upload="upload" ai
+      <RichEditor :key="stableKey" preset="simple" :model-value="descShown" :placeholder="descReady ? 'Add description, or type / for blocks…' : 'Loading description…'" label="Description"
+        :editable="canEdit && descReady" :mentionables="mentionables" :upload="upload" ai
         @update:model-value="onDescInput" @focus="onDescFocus" @blur="onDescBlur" />
 
-      <TaskAttachments :task="task" class="mt-5" />
+      <TaskAttachments v-if="!pending" :task="task" class="mt-5" />
 
       <div class="mt-5">
         <TaskSubtasks :task="task" @open="peekTaskId = $event" />
       </div>
 
-      <div class="mt-5">
+      <div v-if="!pending" class="mt-5">
         <TaskRelations :task="task" @open="peekTaskId = $event" />
       </div>
 
-      <div v-if="canEdit" class="mt-5">
+      <div v-if="canEdit && !pending" class="mt-5">
         <button type="button" class="flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground" @click="toggleNotes">
           <Lock class="size-3" /> Private notes <span class="text-faint">{{ notesOpen ? '' : '(employees only)' }}</span>
         </button>
@@ -197,7 +206,8 @@ onUnmounted(() => { if (task.value) saveDescription(task.value.id); clearTimeout
       </div>
 
       <div class="mt-6 flex flex-1 flex-col border-t pt-4">
-        <TaskActivity :task-id="task.id" :mentionables="mentionables" />
+        <p v-if="pending" class="text-xs text-faint">Saving…</p>
+        <TaskActivity v-else :task-id="task.id" :mentionables="mentionables" />
       </div>
     </div>
 

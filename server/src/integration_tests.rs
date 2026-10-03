@@ -1192,3 +1192,53 @@ mod agents_tests;
 
 // Adversarial security suite: attacks on API keys, agents, MCP, CORS/CSRF, IDOR and search.
 mod adversarial_tests;
+
+// Inbox snooze (inbox.rs) + Home "Today" pins (today.rs).
+mod snooze_today_tests;
+
+// Snapshot without descriptions (tasks.rs `summarize_descriptions`) + GET /tasks/{id} + JSON compression.
+#[tokio::test]
+async fn snapshot_leaves_descriptions_out_and_json_is_compressed() {
+    let t = TestApp::new(77);
+    let (_, _, cookie, project) = t.workspace("desc").await;
+    let doc = json!({"type":"doc","content":[{"type":"taskList","content":[
+        {"type":"taskItem","attrs":{"checked":true},"content":[{"type":"paragraph","content":[{"type":"text","text":"a"}]}]},
+        {"type":"taskItem","attrs":{"checked":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"b"}]}]}]}]}).to_string();
+    let res = t.call("POST", "/api/tasks", Some(&cookie), Some(json!({"project_id":project,"title":"With checklist","description":doc}))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    assert_eq!(res.body["description"], doc); // full task outside the snapshot
+    assert!(res.body.get("has_description").is_none());
+    let id = res.body["id"].as_i64().unwrap();
+    let plain = t.task(&cookie, project, "Plain").await["id"].as_i64().unwrap();
+
+    let ws = t.call("GET", "/api/workspace", Some(&cookie), None).await;
+    let tasks = ws.body["tasks"].as_array().unwrap();
+    let get = |id: i64| tasks.iter().find(|x| x["id"] == id).unwrap().clone();
+    assert_eq!(get(id)["description"], "");
+    assert_eq!(get(id)["has_description"], true);
+    assert_eq!(get(id)["checklist"], json!([1, 2]));
+    assert_eq!(get(plain)["has_description"], false);
+    assert!(get(plain).get("checklist").is_none());
+
+    let full = t.call("GET", &format!("/api/tasks/{id}"), Some(&cookie), None).await;
+    assert_eq!(full.status, StatusCode::OK);
+    assert_eq!(full.body["description"], doc);
+    // Other workspaces / trashed tasks: 404.
+    let (_, _, other, _) = t.workspace("desc-other").await;
+    assert_eq!(t.call("GET", &format!("/api/tasks/{id}"), Some(&other), None).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(t.call("DELETE", &format!("/api/tasks/{plain}"), Some(&cookie), None).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(t.call("GET", &format!("/api/tasks/{plain}"), Some(&cookie), None).await.status, StatusCode::NOT_FOUND);
+
+    // JSON is compressed when asked for; small bodies and non-JSON aren't.
+    for _ in 0..30 { t.task(&cookie, project, "Padding task to make the snapshot larger than a kilobyte").await; }
+    let req = |enc: &str| Request::builder().method("GET").uri("/api/workspace").header("host", "localhost:3001").header("cookie", &cookie).header("accept-encoding", enc).body(Body::empty()).unwrap();
+    for enc in ["gzip", "br"] {
+        let mut r = req(enc);
+        r.extensions_mut().insert(ConnectInfo(SocketAddr::from(([10, 1, 0, 77], 40000))));
+        let res = t.app.clone().oneshot(r).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers().get("content-encoding").unwrap(), enc);
+    }
+    let me = t.call("GET", "/api/auth/me", Some(&cookie), None).await;
+    assert!(me.headers.get("content-encoding").is_none()); // no accept-encoding sent
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { eventLine, groupByTask, mergeSticky, needsYou } from './inboxGroups'
+import { eventLine, groupByTask, mergeSticky, needsYou, sortTime } from './inboxGroups'
 import type { NotificationKind } from './types'
 
 let nextId = 1
@@ -78,5 +78,17 @@ describe('eventLine', () => {
     expect(eventLine({ kind: 'due_soon', source: 'tomorrow', snippet: '2026-10-01' }, '', today)).toBe('Due tomorrow')
     expect(eventLine({ kind: 'due_soon', source: 'overdue', snippet: '2026-09-28' }, '', today)).toBe('Overdue')
     expect(eventLine({ kind: 'due_soon', source: '', snippet: '2026-09-30' }, '', today)).toBe('Due today')
+  })
+})
+
+describe('snooze resurfacing', () => {
+  it('an ended snooze sorts the row at its end time', () => {
+    const old = { ...n(7, 'assigned', '2026-09-28 10:00:00', { id: 70 }), resurfaced_at: '2026-10-01 07:00:00' }
+    const fresh = n(8, 'commented', '2026-09-30 12:00:00', { id: 80 })
+    expect(sortTime(old)).toBe('2026-10-01 07:00:00')
+    expect(sortTime(fresh)).toBe('2026-09-30 12:00:00')
+    expect(groupByTask([fresh, old]).map(g => g.taskId)).toEqual([7, 8])
+    // A later event beats an older snooze end.
+    expect(sortTime({ created_at: '2026-10-02 09:00:00', resurfaced_at: '2026-10-01 07:00:00' })).toBe('2026-10-02 09:00:00')
   })
 })

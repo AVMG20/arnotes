@@ -472,7 +472,7 @@ defineExpose({
       @edit-link="bubble?.editLink()" @attach="pickFiles"><slot name="toolbar" /></EditorToolbar>
 
     <EditorBubbleMenu v-if="editor && (editable || commentable)" ref="bubble" :editor="editor" :preset="preset" :ai="aiAvailable" :suppressed="ai.busy.value"
-      :comment="commentable" @improve="improve" @comment="submitComment" />
+      :comment="commentable" :mentionables="mentionables" @improve="improve" @comment="submitComment" />
     <BlockHandle v-if="editor && editable && full" :editor="editor" :root="root" />
     <TableControls v-if="editor && editable && full" :editor="editor" :root="root" />
 

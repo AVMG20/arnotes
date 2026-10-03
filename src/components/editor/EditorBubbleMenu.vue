@@ -16,11 +16,12 @@ import {
 import { toast } from 'vue-sonner'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import type { Preset } from '@/lib/editor/schema'
+import type { Member } from '@/lib/types'
 import HighlightPicker from './HighlightPicker.vue'
 import CommentForm from './CommentForm.vue'
 import LinkForm from './LinkForm.vue'
 
-const props = withDefaults(defineProps<{ editor: Editor; preset: Preset; ai: boolean; suppressed: boolean; comment?: boolean }>(), { comment: false })
+const props = withDefaults(defineProps<{ editor: Editor; preset: Preset; ai: boolean; suppressed: boolean; comment?: boolean; mentionables?: Member[] }>(), { comment: false, mentionables: () => [] })
 const emit = defineEmits<{ improve: []; comment: [draft: { body: string; from: number; to: number }] }>()
 
 const PLUGIN_KEY = 'richBubble'
@@ -109,7 +110,7 @@ function onCommentBlur(e: FocusEvent) {
   if (next && bubble?.contains(next)) return
   // Keep a half-written comment when focus merely left for a moment (another window, a click on
   // the page); an empty composer just closes.
-  const draft = (e.currentTarget as HTMLElement).querySelector('textarea')?.value.trim()
+  const draft = (e.currentTarget as HTMLElement).querySelector('.ProseMirror')?.textContent?.trim()
   if (!next && draft) return
   closeComment()
 }
@@ -183,7 +184,7 @@ function onLinkCancel() { backToText() }
 
       <!-- Comment composer -->
       <div v-else-if="face === 'comment'" class="w-72 p-1" @focusout="onCommentBlur">
-        <CommentForm @submit="submitComment" @cancel="closeComment(true)" />
+        <CommentForm :mentionables="mentionables" @submit="submitComment" @cancel="closeComment(true)" />
       </div>
 
       <!-- Read-only document: commenting only -->

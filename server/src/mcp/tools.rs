@@ -175,23 +175,25 @@ const TOOLS: &[ToolDef] = &[
             "project": s_ref("Project key/name/id to share the note with (implies visibility project)"),
         }), &["note"]) },
     ToolDef { name: "add_note_comment", title: "Comment on note", needs: Needs::NoteComment,
-        description: "Leave a comment on a note (plain text), like the comments rail in the app. `quote` is the passage it is about (shown above the comment). get_note lists a note's comments.",
+        description: "Leave a comment on a note (plain text), like the comments rail in the app. `quote` is the passage it is about (shown above the comment); `reply_to` answers an existing comment in its thread instead (the thread's people get an inbox notification). get_note lists a note's comments.",
         schema: || obj(json!({
             "note": {"type": "integer", "description": "Note id"},
             "text": s_str("The comment (plain text, max 5000 characters)"),
-            "quote": s_str("The passage of the note the comment is about (optional, max 500 characters)"),
+            "quote": s_str("The passage of the note the comment is about (optional, max 500 characters; ignored for replies)"),
+            "reply_to": {"type": "integer", "description": "Comment id (from get_note) to reply to"},
         }), &["note", "text"]) },
     ToolDef { name: "resolve_note_comment", title: "Resolve note comment", needs: Needs::NoteComment,
-        description: "Mark a note comment as resolved (or reopen it with resolved: false). Allowed for the comment's author and for people who can edit the note.",
+        description: "Mark a note comment thread as resolved (or reopen it with resolved: false); pass the top-level comment id, not a reply. Allowed for the comment's author and for people who can edit the note.",
         schema: || obj(json!({
             "comment": {"type": "integer", "description": "Comment id (from get_note)"},
             "resolved": {"type": "boolean", "description": "Default true; false reopens it"},
         }), &["comment"]) },
     ToolDef { name: "list_inbox", title: "List inbox", needs: Needs::Read,
-        description: "Your inbox, newest first: someone mentioned you (`mentioned`, in a comment or a description), assigned a task to you (`assigned`), commented on or moved a task you follow (`commented`, `status_changed`), or a task of yours is due (`due_soon`: tomorrow / today / overdue). Unread only unless filter says otherwise. Open the task with get_task (`comment_id` is the comment that notified you), then mark_read what you handled.",
+        description: "Your inbox, newest first: someone mentioned you (`mentioned`, in a comment or a description), assigned a task to you (`assigned`), commented on or moved a task you follow (`commented`, `status_changed`), or a task of yours is due (`due_soon`: tomorrow / today / overdue). Note comments notify too: a mention (`mentioned`, source `note_comment`) or a reply in your thread (`commented`, source `note_reply`); those rows have `note` (open it with get_note) instead of `task`. Unread only unless filter says otherwise. Open the task with get_task (`comment_id` is the comment that notified you), then mark_read what you handled.",
         schema: || obj(json!({
             "filter": {"type": "string", "enum": ["unread", "all", "mentions", "assigned"], "description": "Default unread"},
             "include_archived": {"type": "boolean", "description": "Also list archived notifications (default false)"},
+            "snoozed": {"type": "boolean", "description": "List only the notifications you snoozed in the app (hidden from the inbox until `snoozed_until`); default false leaves them out"},
             "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Default 50"},
         }), &[]) },
     ToolDef { name: "mark_read", title: "Mark notifications read", needs: Needs::Inbox,
@@ -409,6 +411,11 @@ fn compact(v: Value) -> Value {
 // ---------------------------------------------------------------------------------------------
 
 /// Projects visible to the token: the owner's accessible projects ∩ the token's project scope.
+/// Notes of the owner's note notifications that they see and the token's note scope allows (inbox).
+fn token_notes(db: &Connection, a: &TokenAuth) -> Result<HashSet<i64>, ApiError> {
+    crate::inbox::visible_notes(db, a.member_id, a.group_id, &a.role, |n| a.scopes.note_allowed(n.id, &n.visibility, n.project_id))
+}
+
 fn visible_projects(db: &Connection, a: &TokenAuth) -> Result<HashSet<i64>, ApiError> {
     let mut ids = access::accessible_project_ids(db, a.member_id, a.group_id, &a.role)?;
     ids.retain(|id| a.scopes.project_allowed(*id));
@@ -831,7 +838,8 @@ fn get_note(db: &Connection, a: &TokenAuth, args: &Args) -> Result<Value, ApiErr
         let names = member_names(db, a.group_id)?;
         v["comments"] = json!(comments.iter().map(|c| compact(json!({
             "id": c.id, "author": c.author_id.map(|id| member_label(&names, id)),
-            "quote": Some(&c.quote).filter(|q| !q.is_empty()), "text": c.body, "resolved": c.resolved_at.is_some(), "created_at": c.created_at,
+            "quote": Some(&c.quote).filter(|q| !q.is_empty()), "text": crate::note_comments::text_of(&c.body), "reply_to": c.parent_id,
+            "resolved": c.resolved_at.is_some(), "created_at": c.created_at,
         }))).collect::<Vec<_>>());
     }
     Ok(v)
@@ -1396,7 +1404,9 @@ fn list_cycles(db: &Connection, a: &TokenAuth, args: &Args) -> Result<Value, Api
 
 impl Ctx {
     async fn list_inbox(&self, args: Args) -> Result<Value, ApiError> {
-        let filter = opt_str(&args, "filter")?.map(norm).unwrap_or_else(|| "unread".into());
+        let snoozed = opt_bool(&args, "snoozed");
+        // Snoozed rows are mostly read already: list them all unless a filter is given.
+        let filter = opt_str(&args, "filter")?.map(norm).unwrap_or_else(|| (if snoozed { "all" } else { "unread" }).into());
         if !INBOX_FILTERS.contains(&filter.as_str()) { return Err(fail(format!("filter must be one of: {}", INBOX_FILTERS.join(", ")))); }
         let archived = if opt_bool(&args, "include_archived") { "all" } else { "0" };
         let max = limit(&args, "limit", DEFAULT_LIMIT, MAX_LIMIT);
@@ -1404,14 +1414,17 @@ impl Ctx {
         // Writes: reading the inbox creates due-date reminders, like in the app.
         self.state.write(move |db| {
             let visible = visible_projects(db, &a)?;
-            let (rows, unread) = crate::inbox::list_as(&st, db, a.member_id, a.group_id, &visible, Some(&filter), Some(archived), max)?;
+            let notes = token_notes(db, &a)?;
+            let (rows, unread) = crate::inbox::list_as(&st, db, a.member_id, a.group_id, &visible, &notes, Some(&filter), Some(archived), snoozed, max)?;
             let names = member_names(db, a.group_id)?;
             let notifications: Vec<Value> = rows.iter().map(|n| compact(json!({
                 "id": n.id, "kind": n.kind, "source": Some(&n.source).filter(|s| !s.is_empty()),
-                "task": format!("{}-{}", n.task.identifier, n.task.seq), "title": n.task.title,
+                // A task (key) or a note comment (note id; open it with get_note, `comment_id` = its comment).
+                "task": n.task.as_ref().map(|t| format!("{}-{}", t.identifier, t.seq)), "note": n.note_id,
+                "title": n.task.as_ref().map(|t| &t.title).or(n.note.as_ref().map(|x| &x.title)),
                 "from": n.actor_id.map(|id| member_label(&names, id)),
                 "text": Some(&n.snippet).filter(|s| !s.is_empty()), "comment_id": n.comment_id,
-                "at": n.created_at, "read": n.read_at.is_some(), "archived": n.archived_at.is_some().then_some(true),
+                "at": n.created_at, "read": n.read_at.is_some(), "archived": n.archived_at.is_some().then_some(true), "snoozed_until": n.snoozed_until,
             }))).collect();
             Ok(json!({"unread": unread, "notifications": notifications}))
         }).await
@@ -1432,7 +1445,8 @@ impl Ctx {
         let (a, st) = (self.auth.clone(), self.state.clone());
         self.state.write_tx(move |db| {
             let visible = visible_projects(db, &a)?;
-            let (matched, unread) = crate::inbox::update_as(&st, db, a.member_id, a.group_id, &visible, Some(&visible), ids.as_deref(), change)?;
+            let notes = token_notes(db, &a)?;
+            let (matched, unread) = crate::inbox::update_as(&st, db, a.member_id, a.group_id, &visible, &notes, Some(&visible), ids.as_deref(), change)?;
             Ok(json!({"matched": matched, "unread": unread}))
         }).await
     }
@@ -1490,11 +1504,20 @@ impl Ctx {
         let id = note_id_arg(&args)?;
         let body = opt_str(&args, "text")?.ok_or_else(|| fail("`text` is required"))?.to_string();
         let quote = opt_str(&args, "quote")?.map(str::to_string);
+        let parent_id = match args.get("reply_to") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_i64().ok_or_else(|| fail("`reply_to` must be a comment id (number)"))?),
+        };
         let a2 = a.clone();
-        self.state.read(move |db| scoped_note(db, &a2, id).map(|_| ())).await?;
-        let input = crate::note_comments::CreateInput { anchor: None, quote, body };
+        self.state.read(move |db| {
+            scoped_note(db, &a2, id)?;
+            // A comment of another note reads as missing, like an unknown id.
+            if let Some(pid) = parent_id { if crate::note_comments::note_of(db, pid)? != Some(id) { return Err(fail(format!("Note comment {pid} not found on note {id}"))); } }
+            Ok(())
+        }).await?;
+        let input = crate::note_comments::CreateInput { anchor: None, quote, body, parent_id };
         let comment = crate::note_comments::create_as(&self.state, a.member_id, a.group_id, a.role.clone(), id, input).await?;
-        Ok(json!({"id": comment.id, "note": id, "created_at": comment.created_at}))
+        Ok(compact(json!({"id": comment.id, "note": id, "reply_to": comment.parent_id, "created_at": comment.created_at})))
     }
 
     async fn resolve_note_comment(&self, args: Args) -> Result<Value, ApiError> {

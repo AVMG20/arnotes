@@ -1,7 +1,9 @@
-import { computed, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, reactive, ref, shallowReactive, shallowRef, toRaw, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { ApiError, api, del, get, patch, post, put } from '@/lib/api'
 import { isClosed, statusOfCategory } from '@/lib/meta'
+import { descriptionLoaded, keepLoadedDescriptions, withDescription } from '@/lib/taskDescription'
+import { clampTitle, createsUnder, isTempId, matchesPending, mergePatch, mergeSnapshot, swapTemp, tempTask } from '@/lib/optimisticCreate'
 import { orderedProperties } from '@/lib/propertyOrder'
 import { layoutPrefs, sameLayout, sidebarLayout, toggleFavorite, type SidebarLayout } from '@/lib/sidebarOrder'
 import { connectRealtime, disconnectRealtime } from '@/stores/realtime'
@@ -185,14 +187,39 @@ export const assigneePeople = computed(() => {
   return data.value.members.filter(m => !m.hidden || assigned.has(m.id))
 })
 export const labelById = computed(() => new Map(data.value.labels.map(l => [l.id, l])))
-export const taskById = computed(() => new Map(data.value.tasks.map(t => [t.id, t])))
+/*
+ * Task index, kept in step with `data.value.tasks` incrementally: a realtime upsert of one task sets
+ * one key (readers of other ids don't re-run) instead of rebuilding a 20k-entry Map; `taskIndex`
+ * finds a task's array slot in O(1) for replaceTask.
+ */
+const taskMap = shallowReactive(new Map<number, Task>())
+const taskIndex = new Map<number, number>()
+function syncTaskIndex(tasks: Task[]) {
+  const raw = toRaw(taskMap)
+  for (let i = 0; i < tasks.length; i++) {
+    const t = tasks[i]
+    if (taskIndex.get(t.id) !== i) taskIndex.set(t.id, i)
+    if (raw.get(t.id) !== t) taskMap.set(t.id, t)
+  }
+  if (taskIndex.size > tasks.length) {
+    for (const [id, i] of taskIndex) if (tasks[i]?.id !== id) { taskIndex.delete(id); taskMap.delete(id) }
+  }
+}
+watch(() => data.value.tasks, syncTaskIndex, { flush: 'sync', immediate: true })
+export const taskById = computed<ReadonlyMap<number, Task>>(() => taskMap)
 export const project = (id: number | null | undefined) => (id == null ? undefined : projectById.value.get(id))
 export const member = (id: number | null | undefined) => (id == null ? undefined : memberById.value.get(id))
 export const label = (id: number) => labelById.value.get(id)
 export const fieldsFor = (projectId: number | null | undefined) =>
   data.value.fields.filter(f => f.project_id === projectId).sort((a, b) => a.position - b.position || a.id - b.id)
-export const subtasksOf = (taskId: number) =>
-  data.value.tasks.filter(t => t.parent_id === taskId).sort((a, b) => a.position - b.position || a.id - b.id)
+/** Sub-tasks per parent, built once per change (cards ask for every task's sub-tasks on each render). */
+const childrenByParent = computed(() => {
+  const map = new Map<number, Task[]>()
+  for (const t of data.value.tasks) if (t.parent_id != null) { const list = map.get(t.parent_id); if (list) list.push(t); else map.set(t.parent_id, [t]) }
+  for (const list of map.values()) list.sort((a, b) => a.position - b.position || a.id - b.id)
+  return map
+})
+export const subtasksOf = (taskId: number): Task[] => childrenByParent.value.get(taskId)?.slice() ?? []
 
 // ---------- filters & display (per session, shared by all views) ----------
 export const filters = reactive<Filters>({ search: '', statuses: [], states: [], cycles: [], priorities: [], assignees: [], labels: [], showCompleted: true, showSubtasks: false })
@@ -231,7 +258,11 @@ function fail(e: unknown) { toast.error(e instanceof Error ? e.message : String(
 export async function refresh() {
   try {
     const snapshot = await get<Workspace>('/workspace')
-    data.value = { ...snapshot, project_members: snapshot.project_members ?? [] }
+    // Creates in flight: keep their placeholders, hold back their server copies (lib/optimisticCreate.ts).
+    const merged = mergeSnapshot(snapshot.tasks, data.value.tasks, [...pendingCreates.values()].map(p => p.input), me.value?.id ?? null)
+    for (const t of merged.held) heldTasks.set(t.id, t)
+    // Descriptions aren't in the snapshot (lib/taskDescription.ts): keep the ones already loaded.
+    data.value = { ...snapshot, tasks: keepLoadedDescriptions(merged.tasks, data.value.tasks), project_members: snapshot.project_members ?? [] }
     noWorkspace.value = false
     loadError.value = ''
   } catch (e) {
@@ -336,32 +367,149 @@ export function onWorkspaceDeleted(groupId: number) {
 
 // ---------- tasks ----------
 function replaceTask(task: Task) {
-  const tasks = data.value.tasks
-  const i = tasks.findIndex(t => t.id === task.id)
-  data.value = { ...data.value, tasks: i === -1 ? [...tasks, task] : tasks.map(t => (t.id === task.id ? task : t)) }
+  const tasks = data.value.tasks.slice()
+  const i = taskIndex.get(task.id)
+  if (i !== undefined && tasks[i]?.id === task.id) tasks[i] = task
+  else tasks.push(task)
+  data.value = { ...data.value, tasks }
 }
-export async function createTask(input: TaskCreate) {
-  try {
-    const task = await post<Task>('/tasks', input)
-    replaceTask(task)
-    return task
-  } catch (e) { fail(e) }
+/*
+ * Optimistic creates (pure rules: lib/optimisticCreate.ts). A placeholder with a negative id shows at
+ * once; the POST's answer replaces it (same place, open panel / selection follow the id). Edits to a
+ * placeholder are applied locally and replayed as one PATCH on the real id; deleting it deletes the
+ * real task once it exists. My own `task_changed` echo (or a snapshot row) that looks like a pending
+ * create is held back until the POST answers, so the task never shows twice.
+ */
+interface PendingCreate { input: TaskCreate; patch: TaskPatch | null; deleted: boolean; replay?: Promise<Task | undefined>; done?: Promise<Task | undefined> }
+const pendingCreates = new Map<number, PendingCreate>()
+/** Placeholder id → server id, for late callers (a description saved on blur after the swap). */
+const resolvedTemp = new Map<number, number>()
+const tempOfReal = new Map<number, number>()
+const heldTasks = new Map<number, Task>()
+/** Tasks deleted (realtime) while creates were in flight: a POST answering with one of them must not re-add it. */
+const removedWhileCreating = new Set<number>()
+let tempSeq = 0
+/** Tasks created in this session (placeholder ids, then real ids): views keep them visible past their render cap. */
+export const createdHere = shallowRef(new Set<number>())
+function swapCreated(from: number, to: number | null) {
+  const next = new Set(createdHere.value)
+  next.delete(from)
+  if (to != null) next.add(to)
+  createdHere.value = next
+}
+const idSwapListeners = new Set<(tempId: number, realId: number) => void>()
+/** Called when a placeholder becomes the server task (e.g. views/selection.ts swaps selected ids). */
+export function onTaskIdSwap(fn: (tempId: number, realId: number) => void) { idSwapListeners.add(fn); return () => { idSwapListeners.delete(fn) } }
+/** The placeholder id a server task replaced in this session, if any (stable keys across the swap). */
+export const tempIdOf = (id: number) => tempOfReal.get(id)
+/** True while `id` is a placeholder whose POST hasn't answered (no comments, uploads, relations yet). */
+export const isPendingTask = (id: number | null | undefined) => id != null && pendingCreates.has(id)
+/** The server id of a placeholder that has been swapped; any other id unchanged. */
+export const realIdOf = (id: number) => resolvedTemp.get(id) ?? id
+
+function releaseHeld() {
+  if (!pendingCreates.size) removedWhileCreating.clear()
+  const pending = [...pendingCreates.values()].map(p => p.input)
+  for (const [id, task] of heldTasks) {
+    if (pending.some(p => matchesPending(task, p, me.value?.id ?? null))) continue
+    heldTasks.delete(id)
+    const current = taskById.value.get(id)
+    if (!current || current.updated_at < task.updated_at) replaceTask(task)
+  }
+}
+function settleCreate(tempId: number, server: Task) {
+  const entry = pendingCreates.get(tempId)
+  pendingCreates.delete(tempId)
+  const held = heldTasks.get(server.id)
+  heldTasks.delete(server.id)
+  const real = held && held.updated_at > server.updated_at ? held : server
+  const removedRemotely = removedWhileCreating.has(server.id)
+  if (entry?.deleted || removedRemotely) {
+    data.value = { ...data.value, tasks: data.value.tasks.filter(t => t.id !== tempId && t.id !== server.id) }
+    if (!removedRemotely) del(`/tasks/${server.id}`).catch(fail)
+    if (entry) entry.deleted = true
+    if (peekTaskId.value === tempId) peekTaskId.value = null
+    swapCreated(tempId, null)
+  } else {
+    resolvedTemp.set(tempId, server.id)
+    tempOfReal.set(server.id, tempId)
+    data.value = { ...data.value, tasks: swapTemp(data.value.tasks, tempId, real) }
+    if (peekTaskId.value === tempId) stepTask(server.id)
+    swapCreated(tempId, server.id)
+    for (const fn of idSwapListeners) { try { fn(tempId, server.id) } catch (e) { console.error(e) } }
+    if (entry?.patch) entry.replay = updateTask(server.id, entry.patch)
+  }
+  releaseHeld()
+}
+function dropCreate(tempId: number) {
+  pendingCreates.delete(tempId)
+  swapCreated(tempId, null)
+  data.value = { ...data.value, tasks: data.value.tasks.filter(t => t.id !== tempId) }
+  if (peekTaskId.value === tempId) peekTaskId.value = null
+  releaseHeld()
+}
+/**
+ * Creates a task optimistically; resolves to the server task (undefined after a failure toast).
+ * `send` replaces the plain POST /tasks for other creating requests (duplicate, template), with
+ * `input` describing the placeholder; `placeholder` overrides placeholder fields (e.g. a copy's
+ * not-yet-loaded description summary, so its description can't be edited before the copy exists).
+ */
+export function createTask(input: TaskCreate, send?: (body: TaskCreate) => Promise<Task>, placeholder?: Partial<Task>): Promise<Task | undefined> & { tempId: number } {
+  const tempId = --tempSeq
+  input = { ...input, title: clampTitle(input.title.trim()) }
+  replaceTask({ ...tempTask(tempId, input, { tasks: data.value.tasks, states: data.value.states ?? [], me: me.value?.id ?? null, now: new Date().toISOString().replace('T', ' ').slice(0, 19) }), ...placeholder })
+  const entry: PendingCreate = { input, patch: null, deleted: false }
+  pendingCreates.set(tempId, entry)
+  createdHere.value = new Set(createdHere.value).add(tempId)
+  entry.done = (async () => {
+    try {
+      let body = input
+      // A sub-task of a placeholder waits for its parent's real id.
+      if (isTempId(input.parent_id)) {
+        const parentEntry = pendingCreates.get(input.parent_id)
+        const parent = resolvedTemp.get(input.parent_id) ?? (await parentEntry?.done)?.id
+        if (parent == null && parentEntry?.deleted) { dropCreate(tempId); return }
+        if (parent == null) throw new Error('The parent task could not be created')
+        body = { ...input, parent_id: parent }
+        entry.input = body
+      }
+      const task = await (send ? send(body) : post<Task>('/tasks', body))
+      settleCreate(tempId, task)
+      return entry.deleted ? undefined : task
+    } catch (e) { dropCreate(tempId); if (!entry.deleted) fail(e) } // a removed placeholder's failure is moot
+  })()
+  return Object.assign(entry.done, { tempId })
 }
 // In-flight PATCHes per task: realtime payloads for these tasks must not clobber optimistic state.
 const pendingPatches = new Map<number, number>()
 const remoteWhilePending = new Set<number>()
-export async function updateTask(id: number, changes: TaskPatch) {
+/** `before` with a PATCH applied locally (custom fields merge; status and workflow state follow each other). */
+function withChanges(before: Task, changes: TaskPatch): Task {
+  let optimistic: Task = { ...before, ...changes, fields: changes.fields ? { ...before.fields, ...changes.fields } : before.fields } as Task
+  if (changes.description !== undefined) optimistic = withDescription(optimistic, changes.description)
+  // Workflow states: status follows the state's category (stores/states.ts).
+  const state = changes.state_id != null ? data.value.states?.find(s => s.id === changes.state_id) : undefined
+  if (state) optimistic.status = statusOfCategory(state.category)
+  else if (changes.status && changes.status !== before.status) {
+    const first = (data.value.states ?? []).filter(s => s.project_id === optimistic.project_id && statusOfCategory(s.category) === changes.status)
+      .sort((a, b) => a.position - b.position || a.id - b.id)[0]
+    if (first) optimistic.state_id = first.id
+  }
+  return optimistic
+}
+export async function updateTask(id: number, changes: TaskPatch): Promise<Task | undefined> {
+  id = realIdOf(id)
+  const creating = pendingCreates.get(id)
+  if (creating) {
+    // Placeholder: show the edit now, send it as one PATCH once the task exists.
+    creating.patch = mergePatch(creating.patch, changes)
+    const before = taskById.value.get(id)
+    if (before) replaceTask(withChanges(before, changes))
+    return creating.done!.then(() => creating.replay)
+  }
   const before = taskById.value.get(id)
   if (before) {
-    const optimistic: Task = { ...before, ...changes, fields: changes.fields ? { ...before.fields, ...changes.fields } : before.fields } as Task
-    // Workflow states: status follows the state's category (stores/states.ts).
-    const state = changes.state_id != null ? data.value.states?.find(s => s.id === changes.state_id) : undefined
-    if (state) optimistic.status = statusOfCategory(state.category)
-    else if (changes.status && changes.status !== before.status) {
-      const first = (data.value.states ?? []).filter(s => s.project_id === optimistic.project_id && statusOfCategory(s.category) === changes.status)
-        .sort((a, b) => a.position - b.position || a.id - b.id)[0]
-      if (first) optimistic.state_id = first.id
-    }
+    const optimistic = withChanges(before, changes)
     replaceTask(optimistic)
     // Closing a task that still has open blockers: warn, don't block.
     if (!isClosed(before.status) && optimistic.status === 'done') {
@@ -394,12 +542,37 @@ export async function updateTask(id: number, changes: TaskPatch) {
  * and nothing overrides a task with an in-flight optimistic PATCH.
  */
 export function applyRemoteTask(task: Task, mine = false) {
+  // My echo of a create whose POST hasn't answered yet: hold it back (see createTask).
+  if (heldTasks.has(task.id) || (mine && pendingCreates.size && !taskById.value.has(task.id)
+    && [...pendingCreates.values()].some(p => matchesPending(task, p.input, me.value?.id ?? null)))) {
+    const held = heldTasks.get(task.id)
+    if (!held || held.updated_at <= task.updated_at) heldTasks.set(task.id, task)
+    return
+  }
   if (pendingPatches.has(task.id)) { if (!mine) remoteWhilePending.add(task.id); return }
   const current = taskById.value.get(task.id)
   if (current && (mine ? task.updated_at <= current.updated_at : task.updated_at < current.updated_at)) return
   replaceTask(task)
 }
+const descriptionLoads = new Map<number, Promise<void>>()
+/**
+ * Fetches a task's description (the snapshot leaves them out, lib/taskDescription.ts) — called by
+ * the task panel. A newer server copy replaces the task; otherwise only the description is filled in.
+ */
+export function loadTaskDescription(id: number): Promise<void> {
+  const running = descriptionLoads.get(id)
+  if (running) return running
+  const load = get<Task>(`/tasks/${id}`).then(full => {
+    const cur = taskById.value.get(id)
+    if (!cur || descriptionLoaded(cur)) return
+    replaceTask(!pendingPatches.has(id) && full.updated_at >= cur.updated_at ? full : withDescription(cur, full.description))
+  }).catch(fail).finally(() => descriptionLoads.delete(id))
+  descriptionLoads.set(id, load)
+  return load
+}
 export function removeRemoteTask(id: number) {
+  heldTasks.delete(id) // a held echo of a create must not come back once the task is deleted
+  if (pendingCreates.size) removedWhileCreating.add(id)
   const tasks = data.value.tasks
   if (tasks.some(t => t.id === id || t.parent_id === id)) data.value = { ...data.value, tasks: tasks.filter(t => t.id !== id && t.parent_id !== id) }
 }
@@ -421,10 +594,19 @@ export async function deleteTasks(ids: number[]) {
   return done
 }
 async function removeTasks(ids: number[]) {
-  const gone = new Set(ids)
+  ids = ids.map(realIdOf)
+  // Placeholders: gone now, the real task is deleted when its POST answers (no undo for those).
+  const creating = ids.filter(id => pendingCreates.has(id))
+  if (creating.length) ids = ids.filter(id => !pendingCreates.has(id))
+  // Sub-task creates still in flight under a removed task go with it (lib/optimisticCreate.ts).
+  const pendingInputs = new Map([...pendingCreates].map(([id, p]) => [id, p.input]))
+  creating.push(...createsUnder(pendingInputs, new Set([...ids, ...creating])).filter(id => !creating.includes(id)))
+  for (const id of creating) pendingCreates.get(id)!.deleted = true
+  const gone = new Set([...ids, ...creating])
   const snapshot = data.value
   data.value = { ...snapshot, tasks: snapshot.tasks.filter(t => !gone.has(t.id) && !(t.parent_id != null && gone.has(t.parent_id))) }
   if (peekTaskId.value != null && gone.has(peekTaskId.value)) peekTaskId.value = null
+  if (!ids.length) return []
   const results = await Promise.allSettled(ids.map(id => del(`/tasks/${id}`)))
   const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
   if (failed) { fail(failed.reason); await refresh() }

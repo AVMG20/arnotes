@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { ChevronRight, CornerDownLeft } from '@lucide/vue'
+import { CalendarDays, ChevronRight, CornerDownLeft, Tag, X } from '@lucide/vue'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import ProjectIcon from '@/components/ProjectIcon.vue'
+import MemberAvatar from '@/components/props/MemberAvatar.vue'
+import PriorityIcon from '@/components/props/PriorityIcon.vue'
 import OptionPicker from '@/components/props/OptionPicker.vue'
 import StatusPicker from '@/components/props/StatusPicker.vue'
 import PriorityPicker from '@/components/props/PriorityPicker.vue'
@@ -14,16 +16,16 @@ import DatePicker from '@/components/props/DatePicker.vue'
 import FieldValueEditor from '@/components/props/FieldValueEditor.vue'
 import RichEditor from '@/components/editor/RichEditor.vue'
 import type { FieldValue, Priority, Status } from '@/lib/types'
-import { categoryOfStatus, taskKey } from '@/lib/meta'
+import { categoryOfStatus, taskKey, todayISO } from '@/lib/meta'
+import { parseTaskSyntax, stripTokens, type Token } from '@/lib/taskSyntax'
 import { stateById, stateForCategory } from '@/stores/states'
-import { createDraft, createTask, data, editableProjects, fieldsFor, memberHasAccess, peekTaskId, people, project } from '@/stores/workspace'
+import { createDraft, createTask, data, editableProjects, fieldsFor, labelById, me, member, memberHasAccess, peekTaskId, people, project } from '@/stores/workspace'
 import { toast } from 'vue-sonner'
 
 /** Linear-style "new task" modal driven by `createDraft` (set via newTask()). */
 const open = computed({ get: () => createDraft.value !== null, set: v => { if (!v) createDraft.value = null } })
 const form = ref(blank())
 const keepOpen = ref(false)
-const busy = ref(false)
 const titleEl = ref<HTMLTextAreaElement>()
 
 function blank() {
@@ -40,7 +42,7 @@ function blank() {
     fields: { ...(d.fields ?? {}) } as Record<string, FieldValue>,
   }
 }
-watch(open, v => { if (v) { form.value = blank(); nextTick(() => titleEl.value?.focus()) } })
+watch(open, v => { if (v) { form.value = blank(); ignored.value = new Set(); nextTick(() => titleEl.value?.focus()) } })
 // Switching project keeps the chosen state's category (states are per project).
 watch(() => form.value.project_id, (pid, old) => {
   if (pid === old) return
@@ -53,16 +55,53 @@ const projectOptions = computed(() => editableProjects.value.map(p => ({ value: 
 const parent = computed(() => data.value.tasks.find(t => t.id === form.value.parent_id))
 const fields = computed(() => fieldsFor(form.value.project_id))
 
-async function submit() {
-  if (!form.value.title.trim() || busy.value || !form.value.project_id) return
-  busy.value = true
-  const { description, state_id, ...rest } = form.value
-  const task = await createTask({ ...rest, ...(state_id != null ? { state_id } : {}), title: rest.title.trim(), description })
-  busy.value = false
-  if (!task) return
-  const key = taskKey(task, project(task.project_id))
-  toast.success(`${key} created`, { action: { label: 'Open', onClick: () => { peekTaskId.value = task.id } } })
-  if (keepOpen.value) { form.value = { ...form.value, title: '', description: '' }; nextTick(() => titleEl.value?.focus()) }
+// ---------------------------------------------------------------- title syntax (lib/taskSyntax.ts)
+/** Tokens the user dismissed (×): they stay plain title text. Keyed by kind + text. */
+const ignored = ref(new Set<string>())
+const tokenKey = (t: Token) => `${t.kind}:${t.text.toLowerCase()}`
+function parseFor(projectId: number) {
+  return parseTaskSyntax(form.value.title, {
+    today: todayISO(), meId: me.value?.id,
+    people: people.value.filter(m => memberHasAccess(m.id, projectId)),
+    labels: data.value.labels, projects: editableProjects.value,
+  }).filter(t => !ignored.value.has(tokenKey(t)))
+}
+/** Resolved tokens; a "+PROJECT" token re-resolves "@person" against that project's members. */
+const tokens = computed(() => {
+  const first = parseFor(form.value.project_id)
+  const pid = first.find(t => t.kind === 'project')?.value as number | undefined
+  return pid != null && pid !== form.value.project_id ? parseFor(pid) : first
+})
+const cleanTitle = computed(() => stripTokens(form.value.title, tokens.value))
+function dismiss(t: Token) { ignored.value = new Set(ignored.value).add(tokenKey(t)) }
+
+/** The form with the title tokens applied (they win over the pickers; labels add up). */
+function resolved() {
+  const f = { ...form.value, title: cleanTitle.value }
+  for (const t of tokens.value) {
+    if (t.kind === 'due') f.due_date = t.value as string
+    else if (t.kind === 'priority') f.priority = t.value as Priority
+    else if (t.kind === 'assignee') f.assignee_id = t.value as number
+    else if (t.kind === 'label' && !f.label_ids.includes(t.value as number)) f.label_ids = [...f.label_ids, t.value as number]
+    else if (t.kind === 'project' && t.value !== f.project_id) {
+      const cur = f.state_id != null ? stateById.value.get(f.state_id) : undefined
+      f.project_id = t.value as number
+      f.state_id = stateForCategory(f.project_id, cur?.category ?? categoryOfStatus(f.status))?.id ?? null
+      f.fields = {}
+      if (f.assignee_id != null && !memberHasAccess(f.assignee_id, f.project_id)) f.assignee_id = null
+    }
+  }
+  return f
+}
+
+function submit() {
+  if (!cleanTitle.value || !form.value.project_id) return
+  const { description, state_id, ...rest } = resolved()
+  // Optimistic (stores/workspace.ts): the task shows at once, so the modal doesn't wait for the server.
+  void createTask({ ...rest, ...(state_id != null ? { state_id } : {}), title: rest.title, description }).then(task => {
+    if (task) toast.success(`${taskKey(task, project(task.project_id))} created`, { action: { label: 'Open', onClick: () => { peekTaskId.value = task.id } } })
+  })
+  if (keepOpen.value) { form.value = { ...form.value, title: '', description: '' }; ignored.value = new Set(); nextTick(() => titleEl.value?.focus()) }
   else open.value = false
 }
 function autoGrow(e: Event) { const el = e.target as HTMLTextAreaElement; el.style.height = 'auto'; el.style.height = `${el.scrollHeight}px` }
@@ -86,8 +125,22 @@ const mentionables = computed(() => (form.value.project_id != null ? people.valu
         <span v-else>New task</span>
       </div>
       <form class="px-4" @submit.prevent="submit">
-        <textarea ref="titleEl" v-model="form.title" rows="1" placeholder="Task title" maxlength="200"
+        <textarea ref="titleEl" v-model="form.title" rows="1" placeholder="Task title — try “tomorrow p1 @me #label”" maxlength="200"
           class="mt-3 w-full resize-none bg-transparent text-lg font-semibold tracking-tight outline-none placeholder:text-faint" @input="autoGrow" @keydown.enter.exact.prevent="submit" />
+        <!-- Properties picked up from the title ("tomorrow p1 @olivia #bug +WEB"); × keeps the word as text. -->
+        <div v-if="tokens.length" class="mt-1 flex flex-wrap items-center gap-1" aria-label="Detected from the title">
+          <span v-for="t in tokens" :key="tokenKey(t)" class="inline-flex h-6 items-center gap-1 rounded-md bg-primary/10 pr-0.5 pl-1.5 text-xs text-foreground"
+            :title="`From “${t.text}”`">
+            <CalendarDays v-if="t.kind === 'due'" class="size-3 text-muted-foreground" />
+            <PriorityIcon v-else-if="t.kind === 'priority'" :priority="t.value as Priority" :size="12" />
+            <MemberAvatar v-else-if="t.kind === 'assignee' && member(t.value as number)" :member="member(t.value as number)!" :size="14" />
+            <span v-else-if="t.kind === 'label'" class="size-2 rounded-full" :style="{ background: labelById.get(t.value as number)?.color }" />
+            <ProjectIcon v-else-if="t.kind === 'project' && project(t.value as number)" :project="project(t.value as number)!" :size="12" />
+            <Tag v-else class="size-3" />
+            <span>{{ t.kind === 'due' ? `Due ${t.label}` : t.label }}</span>
+            <button type="button" class="grid size-4 place-items-center rounded text-muted-foreground hover:bg-accent hover:text-foreground" :aria-label="`Keep “${t.text}” as text`" @click="dismiss(t)"><X class="size-3" /></button>
+          </span>
+        </div>
         <!-- Same rich editor as the task panel (TipTap JSON string; '' when empty). Uploads need a task, so they're off here. -->
         <RichEditor v-model="form.description" class="mt-1 mb-3 max-h-[40vh] overflow-y-auto [&_.ProseMirror]:min-h-16!" preset="simple" label="Description"
           placeholder="Add description, or type / for blocks…" :mentionables="mentionables" />
@@ -103,7 +156,7 @@ const mentionables = computed(() => (form.value.project_id != null ? people.valu
       </div>
       <div class="flex items-center gap-3 border-t px-4 py-2.5">
         <label class="ml-auto flex items-center gap-2 text-xs text-muted-foreground"><Switch v-model="keepOpen" /> Create more</label>
-        <Button size="sm" class="h-8 font-semibold" :disabled="!form.title.trim() || busy" @click="submit">
+        <Button size="sm" class="h-8 font-semibold" :disabled="!cleanTitle" @click="submit">
           Create task <span class="ml-1 inline-flex items-center gap-0.5 rounded bg-black/15 px-1 text-[10px]">Ctrl <CornerDownLeft class="size-3" /></span>
         </Button>
       </div>

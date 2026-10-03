@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { FieldValue, Task } from '@/lib/types'
-import { checklistProgress, isOverdue } from '@/lib/meta'
+import { isOverdue } from '@/lib/meta'
+import { taskChecklist } from '@/lib/taskDescription'
 import { blockedTaskIds } from '@/stores/states'
 import { ListChecks } from '@lucide/vue'
 import { isNarrow } from '@/lib/viewport'
@@ -26,7 +27,7 @@ const compactRow = computed(() => isNarrow.value && !props.dense)
 const visibleFields = computed(() => (compactRow.value ? [] : props.dense ? filledFields.value.slice(0, 3) : filledFields.value))
 const hiddenCount = computed(() => filledFields.value.length - visibleFields.value.length)
 
-const checklist = computed(() => checklistProgress(props.task.description))
+const checklist = computed(() => taskChecklist(props.task))
 const blocked = computed(() => blockedTaskIds.value.has(props.task.id))
 function setField(id: number, value: FieldValue) { updateTask(props.task.id, { fields: { [String(id)]: value } }) }
 </script>

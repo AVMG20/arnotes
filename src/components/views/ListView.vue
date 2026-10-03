@@ -21,6 +21,7 @@ import GroupIcon from './GroupIcon.vue'
 import TaskRowProps from './TaskRowProps.vue'
 import TaskContextMenu from './TaskContextMenu.vue'
 import BulkActionBar from './BulkActionBar.vue'
+import { toggleToday } from '@/stores/today'
 
 // `tasks`/`defaults`: render a subset (e.g. one cycle, CycleDetail.vue) instead of the project view.
 const props = defineProps<{ tasks?: Task[]; defaults?: Partial<TaskCreate>; hideCycle?: boolean }>()
@@ -54,20 +55,21 @@ function toggleExpand(id: number) {
 // ---------- inline add ----------
 const addingGroupId = ref<string | null>(null)
 const addingValue = ref('')
-const addInputEl = ref<HTMLInputElement>()
+// Inside the group v-for, so Vue fills the ref with an array (only one add row is open at a time).
+const addInputEl = ref<HTMLInputElement[]>([])
 function startAdd(group: TaskGroup) {
   if (!canEdit.value) return
   if (collapsed(group.id)) toggleCollapse(group.id)
   addingGroupId.value = group.id
   addingValue.value = ''
-  nextTick(() => addInputEl.value?.focus())
+  nextTick(() => addInputEl.value[0]?.focus())
 }
 function submitAdd(group: TaskGroup) {
   const title = addingValue.value.trim()
   if (!title || !activeProject.value) return
   createTask({ project_id: activeProject.value.id, title, ...props.defaults, ...group.addDefaults })
   addingValue.value = ''
-  nextTick(() => addInputEl.value?.focus())
+  nextTick(() => addInputEl.value[0]?.focus())
 }
 
 // ---------- drag reorder ----------
@@ -103,6 +105,9 @@ function onKeydown(e: KeyboardEvent) {
   } else if (e.key.toLowerCase() === 'x' && focusedId.value != null && canEdit.value) {
     e.preventDefault()
     toggleOne(focusedId.value)
+  } else if (e.key === 't' && !e.metaKey && !e.ctrlKey && !e.altKey && focusedId.value != null && focusedId.value > 0) {
+    e.preventDefault()
+    toggleToday(focusedId.value) // Home "Today" pin
   }
 }
 onMounted(() => window.addEventListener('keydown', onKeydown))

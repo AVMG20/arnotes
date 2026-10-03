@@ -2,11 +2,13 @@
 import { computed, ref } from 'vue'
 import { GanttChartSquare } from '@lucide/vue'
 import { addDays, daysBetween, taskKey, todayISO } from '@/lib/meta'
+import { dependencyArrows, type BarBox } from '@/lib/timelineArrows'
 import { stateMeta } from '@/stores/states'
 import type { Task } from '@/lib/types'
 import { isNarrow } from '@/lib/viewport'
-import { activeProject, canEdit, peekTaskId, updateTask, viewTasks } from '@/stores/workspace'
+import { activeProject, canEdit, data, filters, peekTaskId, updateTask, viewTasks } from '@/stores/workspace'
 import TaskContextMenu from './TaskContextMenu.vue'
+import { RENDER_PAGE, useRenderLimit } from './renderLimit'
 
 type Zoom = 'day' | 'week' | 'month'
 const ZOOMS: { id: Zoom; label: string; dayW: number; days: number }[] = [
@@ -58,7 +60,21 @@ const ticks = computed(() => {
 const todayOffset = computed(() => daysBetween(gridStart.value, todayISO()))
 
 const datedTasks = computed(() => viewTasks.value.filter(t => t.start_date || t.due_date))
+const gridEnd = computed(() => addDays(gridStart.value, totalDays.value - 1))
+/** Dated tasks with a bar inside the visible range: always all of them (an accurate timeline beats speed). */
+const inRange = computed(() => datedTasks.value.filter(t => {
+  const start = t.start_date ?? t.due_date!, due = t.due_date ?? t.start_date!
+  return start <= gridEnd.value && due >= gridStart.value
+}))
+/** Dated tasks entirely before / after the range: 20 at a time below them. */
+const outOfRange = computed(() => { const shown = new Set(inRange.value.map(t => t.id)); return datedTasks.value.filter(t => !shown.has(t.id)) })
 const unscheduled = computed(() => viewTasks.value.filter(t => !t.start_date && !t.due_date))
+// Only rows that draw nothing in the range (out-of-range dates, no dates) render 20 at a time (+ "Show more").
+const limit = useRenderLimit(() => [activeProject.value?.id, JSON.stringify(filters), zoom.value])
+const shownTasks = computed(() => [...inRange.value, ...limit.visible('dated', outOfRange.value)])
+const shownUnscheduled = computed(() => limit.visible('unscheduled', unscheduled.value))
+/** Day grid as one background per row (a div per day per row was ~140k nodes at 2,500 rows). */
+const gridStyle = computed(() => ({ backgroundImage: 'linear-gradient(to right, transparent calc(100% - 1px), color-mix(in oklab, var(--border) 40%, transparent) 0)', backgroundSize: `${dayW.value}px 100%` }))
 
 const dragPreview = ref<{ id: number; start?: string; due?: string } | null>(null)
 
@@ -68,18 +84,39 @@ function barRange(task: Task) {
   const due = preview?.due ?? task.due_date ?? task.start_date!
   return { start, due }
 }
+const ROW_H = 36 // h-9 rows
+/** Bar geometry per dated task, computed once per change (zoom, dates, drag preview) — the template and the arrows read it. */
+const bars = computed(() => {
+  const out = new Map<number, BarBox>()
+  shownTasks.value.forEach((task, row) => {
+    const { start, due } = barRange(task)
+    let offset = daysBetween(gridStart.value, start)
+    let span = daysBetween(start, due) + 1
+    if (offset < 0) { span += offset; offset = 0 }
+    span = Math.max(1, Math.min(span, totalDays.value - offset))
+    const width = Math.max(span * dayW.value - 4, dayW.value - 4, 4)
+    out.set(task.id, { x0: offset * dayW.value, x1: offset * dayW.value + width, y: row * ROW_H + ROW_H / 2, start, due, done: task.status === 'done' || task.status === 'cancelled' })
+  })
+  return out
+})
 function barStyle(task: Task) {
-  const { start, due } = barRange(task)
-  let offset = daysBetween(gridStart.value, start)
-  let span = daysBetween(start, due) + 1
-  if (offset < 0) { span += offset; offset = 0 }
-  span = Math.max(1, Math.min(span, totalDays.value - offset))
-  const width = Math.max(span * dayW.value - 4, dayW.value - 4, 4)
-  return { left: `${offset * dayW.value}px`, width: `${width}px`, background: stateMeta(task).color, '--bar-w': width }
+  const b = bars.value.get(task.id)!
+  return { left: `${b.x0}px`, width: `${b.x1 - b.x0}px`, background: stateMeta(task).color }
 }
 /** Bars wide enough hold their title; narrower ones show it just to the right. */
-function labelInside(task: Task) { return (barStyle(task)['--bar-w'] as number) >= 90 }
-function barEnd(task: Task) { const s = barStyle(task); return `${parseFloat(s.left) + parseFloat(s.width) + 6}px` }
+function labelInside(task: Task) { const b = bars.value.get(task.id)!; return b.x1 - b.x0 >= 90 }
+function barEnd(task: Task) { return `${bars.value.get(task.id)!.x1 + 6}px` }
+
+// ---------- dependency arrows ("blocks" relations, lib/timelineArrows.ts) ----------
+/** Bar under the pointer: its arrows are highlighted (and drawn on top). */
+const hovered = ref<number | null>(null)
+const arrows = computed(() => dependencyArrows(data.value.relations, bars.value, ROW_H))
+const arrowsDrawn = computed(() => {
+  const h = hovered.value
+  if (h == null) return arrows.value.map(a => ({ ...a, hot: false }))
+  const hot = (a: { from: number; to: number }) => a.from === h || a.to === h
+  return [...arrows.value.filter(a => !hot(a)).map(a => ({ ...a, hot: false })), ...arrows.value.filter(hot).map(a => ({ ...a, hot: true }))]
+})
 
 function startMove(task: Task, e: MouseEvent) {
   if (!canEdit.value) return
@@ -152,23 +189,32 @@ function schedule(task: Task) {
 
       <div class="relative">
         <div v-if="todayOffset >= 0 && todayOffset < totalDays" class="pointer-events-none absolute top-0 bottom-0 z-10 w-px bg-primary" :style="{ left: `${listW + todayOffset * dayW}px` }" />
+        <!-- Dependency arrows: over the bars, under the sticky task column (z-10); never takes the pointer. -->
+        <svg v-if="arrows.length" class="pointer-events-none absolute top-0 z-[5] overflow-visible" :style="{ left: `${listW}px` }"
+          :width="totalDays * dayW" :height="shownTasks.length * ROW_H" aria-hidden="true">
+          <g v-for="a in arrowsDrawn" :key="a.id"
+            :class="a.conflict ? 'text-destructive' : a.hot ? 'text-foreground' : 'text-faint'" :opacity="hovered != null && !a.hot ? 0.45 : 1">
+            <path :d="a.path" fill="none" stroke="currentColor" :stroke-width="a.hot ? 1.75 : 1.25" stroke-linejoin="round" />
+            <path :d="a.head" fill="currentColor" />
+          </g>
+        </svg>
 
-        <TaskContextMenu v-for="task in datedTasks" :key="task.id" :task="task">
+        <TaskContextMenu v-for="task in shownTasks" :key="task.id" :task="task">
           <div class="group flex h-9 items-center border-b" :class="peekTaskId === task.id && 'bg-selected'">
-            <div class="sticky left-0 z-10 flex shrink-0 items-center gap-1.5 overflow-hidden border-r px-2" :class="peekTaskId === task.id ? 'bg-selected' : 'bg-background group-hover:bg-hover'" :style="{ width: `${listW}px` }">
+            <div class="sticky left-0 z-10 flex shrink-0 items-center gap-1.5 self-stretch -mb-px overflow-hidden border-r border-b px-2" :class="peekTaskId === task.id ? 'bg-selected' : 'bg-background group-hover:bg-hover'" :style="{ width: `${listW}px` }">
               <span class="task-key shrink-0">{{ taskKey(task, activeProject ?? undefined) }}</span>
               <span class="cursor-pointer truncate text-[13px]" @click="peekTaskId = task.id">{{ task.title }}</span>
             </div>
             <div class="relative h-full shrink-0" :style="{ width: `${totalDays * dayW}px` }">
-              <div v-if="zoom !== 'month'" class="absolute inset-0 flex">
-                <div v-for="d in totalDays" :key="d" class="h-full shrink-0 border-r border-border/40" :style="{ width: `${dayW}px` }" />
-              </div>
+              <div v-if="zoom !== 'month'" class="absolute inset-0" :style="gridStyle" />
               <div
                 class="absolute top-1/2 h-5 -translate-y-1/2 cursor-grab rounded active:cursor-grabbing"
                 :style="barStyle(task)"
                 :title="task.title"
                 @mousedown="startMove(task, $event)"
                 @click.stop="peekTaskId = task.id"
+                @mouseenter="hovered = task.id"
+                @mouseleave="hovered === task.id && (hovered = null)"
               >
                 <span v-if="labelInside(task)" class="pointer-events-none block truncate px-1.5 text-[11px] leading-5 text-white [text-shadow:0_0_3px_rgb(0_0_0/.55)]">{{ task.title }}</span>
                 <div v-if="canEdit" class="absolute top-0 right-0 h-full w-1.5 cursor-ew-resize" @mousedown="startResize(task, $event)" />
@@ -178,16 +224,22 @@ function schedule(task: Task) {
           </div>
         </TaskContextMenu>
       </div>
+      <button v-if="limit.hidden('dated', outOfRange.length)" type="button" class="sticky left-0 flex h-8 w-fit items-center gap-1 px-2 text-xs text-muted-foreground hover:text-foreground" @click="limit.more('dated')">
+        Show {{ Math.min(RENDER_PAGE, limit.hidden('dated', outOfRange.length)) }} more <span class="text-faint">· {{ limit.hidden('dated', outOfRange.length) }} outside this range</span>
+      </button>
 
       <div v-if="unscheduled.length" class="border-t">
         <div class="sticky left-0 z-10 flex h-7 w-fit items-center bg-background px-2 text-[11px] font-semibold text-faint">No dates</div>
-        <TaskContextMenu v-for="task in unscheduled" :key="task.id" :task="task">
+        <TaskContextMenu v-for="task in shownUnscheduled" :key="task.id" :task="task">
           <div class="flex h-9 items-center gap-2 border-t px-2" :style="{ width: `${listW}px` }">
             <span class="task-key shrink-0">{{ taskKey(task, activeProject ?? undefined) }}</span>
             <span class="min-w-0 flex-1 cursor-pointer truncate text-[13px]" @click="peekTaskId = task.id">{{ task.title }}</span>
             <button v-if="canEdit" type="button" class="chip chip-ghost h-6 shrink-0 text-xs" @click="schedule(task)">Schedule</button>
           </div>
         </TaskContextMenu>
+        <button v-if="limit.hidden('unscheduled', unscheduled.length)" type="button" class="sticky left-0 flex h-8 w-fit items-center gap-1 border-t px-2 text-xs text-muted-foreground hover:text-foreground" @click="limit.more('unscheduled')">
+          Show {{ Math.min(RENDER_PAGE, limit.hidden('unscheduled', unscheduled.length)) }} more <span class="text-faint">· {{ limit.hidden('unscheduled', unscheduled.length) }} hidden</span>
+        </button>
       </div>
     </div>
   </div>

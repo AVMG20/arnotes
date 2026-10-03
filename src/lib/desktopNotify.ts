@@ -32,16 +32,18 @@ export function shouldNotify(ctx: NotifyContext, n: NotifyItem): boolean {
 
 export interface NotificationText { title: string; body: string; tag: string }
 
-/** Title = "ENG-12 Task title", body = "Olivia mentioned you: snippet". `sentence` is inbox.ts `describe(n)`. */
+/** Title = "ENG-12 Task title" (or the note's title), body = "Olivia mentioned you: snippet". `sentence` is inbox.ts `describe(n)`. */
 export function buildNotificationText(
-  n: Pick<InboxNotification, 'task_id' | 'kind' | 'snippet'> & { task: Pick<InboxNotification['task'], 'identifier' | 'title'> },
+  n: Pick<InboxNotification, 'task_id' | 'kind' | 'snippet'> & {
+    task: Pick<NonNullable<InboxNotification['task']>, 'identifier' | 'title'> | null; note_id?: number | null; note?: { title: string } | null
+  },
   sentence: string,
 ): NotificationText {
-  const title = [n.task.identifier, n.task.title].filter(Boolean).join(' ') || 'Arnotes'
+  const title = (n.note_id != null ? n.note?.title || 'Untitled note' : [n.task?.identifier, n.task?.title].filter(Boolean).join(' ')) || 'Arnotes'
   // A due_soon snippet is the date, not text worth repeating.
   const snippet = n.kind === 'due_soon' ? '' : n.snippet.replace(/\s+/g, ' ').trim()
   const short = snippet.length > 140 ? `${snippet.slice(0, 139)}…` : snippet
-  return { title, body: short ? `${sentence}: ${short}` : sentence, tag: `arnotes-task-${n.task_id}` }
+  return { title, body: short ? `${sentence}: ${short}` : sentence, tag: n.note_id != null ? `arnotes-note-${n.note_id}` : `arnotes-task-${n.task_id}` }
 }
 
 /** Shows the notification; clicking focuses the window, runs `onOpen` and closes it. Returns null if not shown. */

@@ -1,5 +1,5 @@
 import { onMounted, onUnmounted, ref, watch } from 'vue'
-import { activeProjectId } from '@/stores/workspace'
+import { activeProjectId, onTaskIdSwap } from '@/stores/workspace'
 
 /**
  * Multi-select state shared by ListView and TableView (hover checkboxes, shift/ctrl-click,
@@ -46,6 +46,14 @@ export function handleSelectClick(e: MouseEvent, id: number, visibleIds: number[
 
 // Selection is per-project: navigating away drops it rather than carrying stale ids.
 watch(activeProjectId, clearSelection)
+// A selected placeholder (optimistic create) stays selected as the server task.
+onTaskIdSwap((tempId, realId) => {
+  if (anchorId.value === tempId) anchorId.value = realId
+  if (!selectedIds.value.has(tempId)) return
+  const next = new Set(selectedIds.value)
+  next.delete(tempId); next.add(realId)
+  selectedIds.value = next
+})
 
 /** Ctrl/Cmd+A selects all visible rows, Esc clears — wired by both List and Table views. */
 export function useSelectAllShortcut(visibleIds: () => number[]) {

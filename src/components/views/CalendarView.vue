@@ -6,8 +6,9 @@ import StatusIcon from '@/components/props/StatusIcon.vue'
 import { addDays, priorityMeta, taskKey, todayISO } from '@/lib/meta'
 import type { Task } from '@/lib/types'
 import { isNarrow } from '@/lib/viewport'
-import { activeProject, canEdit, newTask, peekTaskId, updateTask, viewTasks } from '@/stores/workspace'
+import { activeProject, canEdit, filters, newTask, peekTaskId, updateTask, viewTasks } from '@/stores/workspace'
 import TaskContextMenu from './TaskContextMenu.vue'
+import { RENDER_PAGE, useRenderLimit } from './renderLimit'
 
 const cursor = ref(todayISO())
 const monthStart = computed(() => `${cursor.value.slice(0, 7)}-01`)
@@ -47,6 +48,8 @@ const tasksByDate = computed(() => {
 })
 const noDueDate = computed(() => viewTasks.value.filter(t => !t.due_date))
 const sideOpen = ref(true)
+// Only the no-due-date lists render 20 at a time; every dated task of the month is shown (month cells: 3 + a "+N more" popover with all).
+const limit = useRenderLimit(() => [activeProject.value?.id, JSON.stringify(filters), cursor.value])
 
 const dragTask = ref<Task | null>(null)
 function onDragStart(t: Task) { if (canEdit.value) dragTask.value = t }
@@ -95,11 +98,14 @@ function addOnDay(day: string) {
         </section>
         <div v-if="noDueDate.length" class="pb-4">
           <p class="flex h-8 items-center gap-1.5 px-3 text-xs font-semibold"><Inbox class="size-3.5 text-faint" /> No due date <span class="text-faint">({{ noDueDate.length }})</span></p>
-          <TaskContextMenu v-for="t in noDueDate" :key="t.id" :task="t">
+          <TaskContextMenu v-for="t in limit.visible('none', noDueDate)" :key="t.id" :task="t">
             <button type="button" class="flex h-9 w-full items-center gap-2 px-3 text-left text-[13px] hover:bg-hover" @click="peekTaskId = t.id">
               <StatusIcon :status="t.status" :state-id="t.state_id" /><span class="truncate">{{ t.title }}</span>
             </button>
           </TaskContextMenu>
+          <button v-if="limit.hidden('none', noDueDate.length)" type="button" class="flex h-8 w-full items-center gap-1 px-3 text-xs text-muted-foreground hover:text-foreground" @click="limit.more('none')">
+            Show {{ Math.min(RENDER_PAGE, limit.hidden('none', noDueDate.length)) }} more <span class="text-faint">· {{ limit.hidden('none', noDueDate.length) }} hidden</span>
+          </button>
         </div>
       </div>
 
@@ -162,12 +168,15 @@ function addOnDay(day: string) {
       </div>
       <div class="min-h-0 flex-1 overflow-y-auto p-1.5">
         <p v-if="!noDueDate.length" class="py-6 text-center text-xs text-faint">Nothing here</p>
-        <TaskContextMenu v-for="t in noDueDate" :key="t.id" :task="t">
+        <TaskContextMenu v-for="t in limit.visible('side', noDueDate)" :key="t.id" :task="t">
           <button type="button" class="menu-item justify-start gap-2" draggable="true" @dragstart="onDragStart(t)" @click="peekTaskId = t.id">
             <StatusIcon :status="t.status" :state-id="t.state_id" />
             <span class="truncate text-[12.5px]">{{ t.title }}</span>
           </button>
         </TaskContextMenu>
+        <button v-if="limit.hidden('side', noDueDate.length)" type="button" class="flex h-8 w-full items-center gap-1 px-2 text-xs text-muted-foreground hover:text-foreground" @click="limit.more('side')">
+            Show {{ Math.min(RENDER_PAGE, limit.hidden('side', noDueDate.length)) }} more <span class="text-faint">· {{ limit.hidden('side', noDueDate.length) }} hidden</span>
+          </button>
       </div>
     </div>
   </div>

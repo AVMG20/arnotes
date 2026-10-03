@@ -47,6 +47,7 @@ mod states;
 mod system;
 mod tasks;
 mod templates;
+mod today;
 mod transfer;
 mod trash;
 mod views;
@@ -537,6 +538,7 @@ async fn workspace(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
         }
         let mut tasks = tasks::list_tasks_for_group(&db, group_id)?;
         tasks.retain(|t| visible.contains(&t.project_id));
+        tasks::summarize_descriptions(&mut tasks); // descriptions load per task (GET /tasks/{id})
         if role == "Client" { restrict_members_for_client(&db, &mut members, member.id, &visible, &tasks)?; }
         let labels = db.prepare("SELECT id,name,color FROM labels WHERE group_id=? ORDER BY id")?
             .query_map([group_id], |r| Ok(Label { id: r.get(0)?, name: r.get(1)?, color: r.get(2)? }))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -747,6 +749,7 @@ fn open_state_with(db_path: &str, demo: bool) -> Result<AppState, Box<dyn std::e
     agents::init_schema(&conn)?; // workspace agents (after members/groups)
     workspace_admin::init_schema(&conn)?; // group_invites.created_at
     scratchpad::init_schema(&conn)?; // personal Home scratchpad per member + workspace
+    today::init_schema(&conn)?; // Home "Today" pins per member (after tasks)
     search::init_schema(&conn)?; // search change-log triggers (last: they reference the columns above)
     attachments::startup_sweep(&conn);
     tracing::info!(dir = %upload_dir.display(), "attachments directory");
@@ -789,6 +792,7 @@ fn spawn_background(state: &AppState) {
     security::spawn_housekeeping(state.db.clone());
     profile::spawn_status_expiry(state.clone());
     inbox::spawn_due_sweeper(state.clone());
+    inbox::spawn_snooze_waker(state.clone());
     attachments::spawn_sweeper(state.db.clone());
     trash::spawn_purge(state.db.clone());
     backup::spawn_scheduler(state.db.clone());
@@ -837,7 +841,7 @@ fn build_app(state: AppState) -> Router {
         .route("/members", post(create_member))
         .route("/members/{id}", axum::routing::put(update_member_role).delete(delete_member))
         .route("/tasks", post(tasks::create_task))
-        .route("/tasks/{id}", axum::routing::patch(tasks::patch_task).delete(trash::soft_delete))
+        .route("/tasks/{id}", get(tasks::get_task_handler).patch(tasks::patch_task).delete(trash::soft_delete))
         .route("/tasks/{id}/restore", post(trash::restore))
         .route("/tasks/{id}/permanent", axum::routing::delete(trash::purge))
         .route("/projects/{id}/trash", get(trash::list))
@@ -876,9 +880,13 @@ fn build_app(state: AppState) -> Router {
         .route("/inbox/read", post(inbox::mark_read))
         .route("/inbox/archive", post(inbox::archive))
         .route("/inbox/unarchive", post(inbox::unarchive))
+        .route("/inbox/snooze", post(inbox::snooze))
+        .route("/inbox/unsnooze", post(inbox::unsnooze))
         .route("/me", get(profile::get_me).put(profile::update_me))
         .route("/me/password", axum::routing::put(profile::change_password))
         .route("/me/scratchpad", get(scratchpad::get).put(scratchpad::put))
+        .route("/me/today", get(today::list).put(today::put_many))
+        .route("/me/today/{task_id}", axum::routing::put(today::put).delete(today::delete))
         .route("/health", get(|| async { "ok" }))
         .route("/ready", get(ops::ready))
         .route("/admin/backup", post(backup::trigger))
@@ -896,6 +904,7 @@ fn build_app(state: AppState) -> Router {
         .with_state(state.clone())
         // 1 MB JSON bodies; routes that need more (uploads) set their own DefaultBodyLimit.
         .layer(DefaultBodyLimit::max(1024 * 1024))
+        .layer(json_compression()) // gzip / br for JSON only (snapshot ~10x smaller); never ws / streams / files
         .layer(axum::middleware::from_fn_with_state(state.clone(), security::write_rate_limit)) // per-member write limit (after api_guard)
         .layer(axum::middleware::from_fn_with_state(state, security::require_session)) // 401 unless signed in (public routes excepted)
         .layer(axum::middleware::from_fn(security::api_guard))
@@ -910,6 +919,17 @@ fn build_app(state: AppState) -> Router {
             (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Internal error" }))).into_response()
         }));
     ops::http_layers(app) // request ids + access log (outermost)
+}
+
+/// Compresses JSON responses (≥ 1 KB) when the client accepts gzip / br. Everything else — the
+/// websocket upgrade, the chunked `text/plain` AI stream, attachment / note downloads, CSV export —
+/// passes through untouched, so streaming and file responses behave exactly as before.
+fn json_compression() -> tower_http::compression::CompressionLayer<impl tower_http::compression::Predicate> {
+    use tower_http::compression::{predicate::{Predicate, SizeAbove}, CompressionLayer};
+    let json = |_: axum::http::StatusCode, _: axum::http::Version, headers: &axum::http::HeaderMap, _: &axum::http::Extensions| {
+        headers.get(axum::http::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("application/json"))
+    };
+    CompressionLayer::new().gzip(true).br(true).compress_when(SizeAbove::new(1024).and(json))
 }
 
 #[tokio::main]

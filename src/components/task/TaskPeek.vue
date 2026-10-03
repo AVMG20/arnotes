@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ArrowRightLeft, ChevronLeft, ChevronRight, Copy, LayoutTemplate, Link2, ListChecks, MoreHorizontal, Trash2, X } from '@lucide/vue'
+import { ArrowRightLeft, ChevronLeft, ChevronRight, Copy, LayoutTemplate, Link2, ListChecks, MoreHorizontal, Sun, SunDim, Trash2, X } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
@@ -11,20 +11,24 @@ import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import ProjectIcon from '@/components/ProjectIcon.vue'
 import TaskDetail from '@/components/task/TaskDetail.vue'
 import TaskWatchers from '@/components/task/TaskWatchers.vue'
-import { checklistProgress, taskKey } from '@/lib/meta'
+import { taskKey } from '@/lib/meta'
+import { taskChecklist } from '@/lib/taskDescription'
 import { blockedTaskIds } from '@/stores/states'
 import { isNarrow } from '@/lib/viewport'
 import type { Member } from '@/lib/types'
 import {
-  canEditTask, deleteTask, editableProjects, member, openTaskInProject, peekTaskId, project, stepTask, taskById, taskUrl, viewTasks,
+  canEditTask, deleteTask, editableProjects, isPendingTask, member, openTaskInProject, peekTaskId, project, stepTask, taskById, taskUrl, viewTasks,
 } from '@/stores/workspace'
 import { duplicateTask, requestMove, requestSaveTemplate } from '@/stores/transfer'
 import { viewersOf } from '@/stores/realtime'
+import { isPinnedToday, toggleToday } from '@/stores/today'
 
 /** The task panel: a resizable sheet with the header (breadcrumb, watchers, prev/next, menu) around TaskDetail (the task body, also used inline by the Inbox). */
 const task = computed(() => (peekTaskId.value != null ? taskById.value.get(peekTaskId.value) : undefined))
 // Project ACL: the peek can show tasks of any project, so gate on the task's own project role.
 const canEdit = computed(() => canEditTask(task.value))
+/** Optimistic create still saving: actions that need the server's id wait. */
+const pending = computed(() => isPendingTask(task.value?.id))
 const parentTask = computed(() => (task.value?.parent_id != null ? taskById.value.get(task.value.parent_id) : undefined))
 const taskProject = computed(() => project(task.value?.project_id))
 
@@ -126,8 +130,8 @@ const viewers = computed(() => (task.value ? viewersOf(task.value.id).map(id => 
           <span class="text-faint">/</span>
           <button type="button" class="task-key rounded px-1 py-1 text-foreground hover:bg-accent" title="Copy ID" @click="copyKey(taskKey(task, taskProject))">{{ taskKey(task, taskProject) }}</button>
           <span v-if="blockedTaskIds.has(task.id)" class="ml-1 inline-flex h-5 items-center rounded bg-destructive/15 px-1.5 text-[11px] font-medium text-destructive">Blocked</span>
-          <span v-if="checklistProgress(task.description)" class="ml-1 inline-flex items-center gap-0.5 text-[11px] tabular-nums text-faint" title="Checklist">
-            <ListChecks class="size-3" />{{ checklistProgress(task.description)!.done }}/{{ checklistProgress(task.description)!.total }}
+          <span v-if="taskChecklist(task)" class="ml-1 inline-flex items-center gap-0.5 text-[11px] tabular-nums text-faint" title="Checklist">
+            <ListChecks class="size-3" />{{ taskChecklist(task)!.done }}/{{ taskChecklist(task)!.total }}
           </span>
 
           <div class="ml-auto flex items-center gap-0.5">
@@ -140,8 +144,8 @@ const viewers = computed(() => (task.value ? viewersOf(task.value.id).map(id => 
               </TooltipTrigger>
               <TooltipContent side="bottom"><span class="font-medium">Viewing now</span> · {{ viewers.map(v => v.name).join(', ') }}</TooltipContent>
             </Tooltip>
-            <TaskWatchers :task="task" class="mr-0.5" />
-            <button type="button" class="grid size-7 place-items-center rounded-md text-faint hover:bg-accent hover:text-foreground" title="Copy link" @click="copyLink"><Link2 class="size-4" /></button>
+            <TaskWatchers v-if="!pending" :task="task" class="mr-0.5" />
+            <button v-if="!pending" type="button" class="grid size-7 place-items-center rounded-md text-faint hover:bg-accent hover:text-foreground" title="Copy link" @click="copyLink"><Link2 class="size-4" /></button>
             <div v-if="hasSiblings" class="flex items-center">
               <button type="button" class="grid size-7 place-items-center rounded-md text-faint hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-30"
                 title="Previous task" :disabled="siblingIndex <= 0" @click="step(-1)"><ChevronLeft class="size-4" /></button>
@@ -153,9 +157,12 @@ const viewers = computed(() => (task.value ? viewersOf(task.value.id).map(id => 
                 <button type="button" class="grid size-7 place-items-center rounded-md text-faint hover:bg-accent hover:text-foreground" title="More"><MoreHorizontal class="size-4" /></button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem v-if="canEdit" @select="duplicateTask(task.id)"><Copy class="size-3.5" /> Duplicate</DropdownMenuItem>
-                <DropdownMenuItem v-if="canEdit && editableProjects.length > 1" @select="requestMove([task.id])"><ArrowRightLeft class="size-3.5" /> Move to project…</DropdownMenuItem>
-                <DropdownMenuItem v-if="canEdit" @select="requestSaveTemplate(task.id)"><LayoutTemplate class="size-3.5" /> Save as template…</DropdownMenuItem>
+                <DropdownMenuItem v-if="!pending" @select="toggleToday(task.id)">
+                  <SunDim v-if="isPinnedToday(task.id)" class="size-3.5" /><Sun v-else class="size-3.5" /> {{ isPinnedToday(task.id) ? 'Remove from Today' : 'Add to Today' }}
+                </DropdownMenuItem>
+                <DropdownMenuItem v-if="canEdit && !pending" @select="duplicateTask(task.id)"><Copy class="size-3.5" /> Duplicate</DropdownMenuItem>
+                <DropdownMenuItem v-if="canEdit && !pending && editableProjects.length > 1" @select="requestMove([task.id])"><ArrowRightLeft class="size-3.5" /> Move to project…</DropdownMenuItem>
+                <DropdownMenuItem v-if="canEdit && !pending" @select="requestSaveTemplate(task.id)"><LayoutTemplate class="size-3.5" /> Save as template…</DropdownMenuItem>
                 <DropdownMenuItem v-if="canEdit" class="text-destructive focus:text-destructive" @select="deleteConfirm = true"><Trash2 class="size-3.5" /> Delete task</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>

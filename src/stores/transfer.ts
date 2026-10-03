@@ -1,11 +1,13 @@
 import { reactive, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { del, get, post, put } from '@/lib/api'
-import { taskKey } from '@/lib/meta'
+import { addDays, taskKey, todayISO } from '@/lib/meta'
+import { clampTitle, isTempId } from '@/lib/optimisticCreate'
+import { descriptionLoaded } from '@/lib/taskDescription'
 import type { FieldValue, Priority, Status, Task } from '@/lib/types'
 import { onServerEvent } from '@/stores/realtime'
 import { clearSelection } from '@/components/views/selection'
-import { canEditProject, canEditTask, peekTaskId, project, refresh, taskById, updateTask } from '@/stores/workspace'
+import { applyRemoteTask, canEditProject, canEditTask, createTask, peekTaskId, project, refresh, taskById, updateTask } from '@/stores/workspace'
 
 /*
  * Move / duplicate tasks, task templates, CSV/JSON export + CSV import (docs/openapi.yml → "Move, duplicate,
@@ -52,12 +54,25 @@ export async function moveTasks(ids: number[], projectId: number) {
 export interface DuplicateResult { task: Task; subtasks: Task[] }
 /** Copies a task (with its sub-tasks unless `includeSubtasks` is false) into the same or another project. */
 export async function duplicateTask(id: number, opts: { projectId?: number; includeSubtasks?: boolean } = {}) {
-  try {
-    const res = await post<DuplicateResult>(`/tasks/${id}/duplicate`, { project_id: opts.projectId, include_subtasks: opts.includeSubtasks })
-    await refresh()
-    announceCreated(res, 'Duplicated as')
-    return res.task
-  } catch (e) { fail(e) }
+  const src = taskById.value.get(id)
+  if (!src || isTempId(id)) return
+  // Optimistic: a placeholder of the copy (server rules: transfer.rs `duplicate`) until the copy exists.
+  const target = opts.projectId ?? src.project_id
+  const same = target === src.project_id
+  let res: DuplicateResult | undefined
+  const task = await createTask({
+    project_id: target, parent_id: same ? src.parent_id : null, title: clampTitle(same ? `${src.title} (copy)` : src.title),
+    description: src.description, priority: src.priority, assignee_id: src.assignee_id, label_ids: src.label_ids,
+    start_date: src.start_date, due_date: src.due_date, status: src.status, ...(same && src.state_id != null ? { state_id: src.state_id } : {}),
+    ...(same ? { fields: src.fields, estimate: src.estimate ?? null, cycle_id: src.cycle_id ?? null } : {}),
+  }, async () => (res = await post<DuplicateResult>(`/tasks/${id}/duplicate`, { project_id: opts.projectId, include_subtasks: opts.includeSubtasks })).task,
+  // Source description not loaded (snapshot): the placeholder carries its summary, which keeps the
+  // description read-only until the copy exists — an early edit can't PATCH the copied text away.
+  descriptionLoaded(src) ? undefined : { has_description: src.has_description, ...(src.checklist ? { checklist: src.checklist } : {}) })
+  if (!task || !res) return
+  for (const s of res.subtasks) applyRemoteTask(s)
+  announceCreated(res, 'Duplicated as')
+  return task
 }
 function announceCreated(res: DuplicateResult, verb: string) {
   const key = taskKey(res.task, project(res.task.project_id))
@@ -116,13 +131,19 @@ export async function deleteTemplate(t: TaskTemplate) {
 }
 /** Creates a task (+ sub-tasks) from a template and opens it. */
 export async function useTemplate(t: TaskTemplate, title?: string) {
-  try {
-    const res = await post<DuplicateResult>(`/templates/${t.id}/use`, { title })
-    await refresh()
-    peekTaskId.value = res.task.id
-    announceCreated(res, 'Created')
-    return res.task
-  } catch (e) { fail(e) }
+  // Optimistic: the placeholder opens at once (server rules: templates.rs `use_template`); sub-tasks follow.
+  const p = t.payload
+  let res: DuplicateResult | undefined
+  const created = createTask({
+    project_id: t.project_id, title: title?.trim() || p.title.trim() || t.name, description: p.description, priority: p.priority, status: p.status,
+    assignee_id: p.assignee_id, label_ids: p.label_ids, due_date: p.due_in_days != null ? addDays(todayISO(), p.due_in_days) : null,
+  }, async () => (res = await post<DuplicateResult>(`/templates/${t.id}/use`, { title })).task)
+  peekTaskId.value = created.tempId // follows the swap to the real id
+  const task = await created
+  if (!task || !res) return
+  for (const s of res.subtasks) applyRemoteTask(s)
+  announceCreated(res, 'Created')
+  return task
 }
 
 // ---------- export / import ----------

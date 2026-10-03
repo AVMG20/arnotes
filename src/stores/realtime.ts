@@ -187,6 +187,7 @@ function handle(m: ServerEvent) {
   switch (m.type) {
     case 'hello': case 'pong': return
     case 'notification': return // personal inbox event, handled by stores/inbox.ts
+    case 'today_changed': return // my Home "Today" pins (another tab of mine), handled by stores/today.ts
     case 'presence_state': {
       online.value = m.online ?? []
       const ids = onlineIds.value
