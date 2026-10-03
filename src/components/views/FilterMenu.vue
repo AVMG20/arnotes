@@ -147,7 +147,8 @@ const pills = computed(() => {
       </PopoverContent>
     </Popover>
 
-    <button v-for="p in pills" :key="p.key" type="button" class="chip chip-ghost gap-1 text-foreground" @click="p.clear">
+    <!-- Active-filter pills only on wide screens: on laptops they push the toolbar out of view (the Filter count badge still shows). -->
+    <button v-for="p in pills" :key="p.key" type="button" class="chip chip-ghost hidden gap-1 text-foreground 2xl:inline-flex" @click="p.clear">
       <span class="truncate">{{ p.text }}</span>
       <X class="size-3 shrink-0 text-faint" />
     </button>
