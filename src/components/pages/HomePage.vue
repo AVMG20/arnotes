@@ -23,7 +23,7 @@ import { recentTasks } from '@/stores/recentTasks'
 
 /*
  * Home = my work first, on the full page width, flat sections (no cards except "Needs you").
- * Top of the left column: Pinned — the tasks I pinned (HomePinned.vue).
+ * Top of the left column: Pinned — the tasks I pinned (HomePinned.vue; hidden while nothing is pinned).
  * Left: My work — all my open tasks by urgency (filterable, quick add below); this IS the task list
  * (there is no separate My tasks page). Right: Needs you (unread mentions / assignments / due
  * reminders; the rest stays in the Inbox), In review, my scratchpad, recently opened tasks.
