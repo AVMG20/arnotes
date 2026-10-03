@@ -5,7 +5,8 @@ import { Button } from '@/components/ui/button'
 import ProjectIcon from '@/components/ProjectIcon.vue'
 import FilterMenu from '@/components/views/FilterMenu.vue'
 import DisplayMenu from '@/components/views/DisplayMenu.vue'
-import { activeProject, canEditProject, filters, navigate, openProject, route } from '@/stores/workspace'
+import FilterSearchInput from '@/components/views/FilterSearchInput.vue'
+import { activeProject, canEditProject, navigate, openProject, route } from '@/stores/workspace'
 import { cycleById, cycleEditor } from '@/stores/cycles'
 import CycleMenu from './CycleMenu.vue'
 
@@ -33,7 +34,7 @@ const cycle = computed(() => {
       <FilterMenu />
       <DisplayMenu />
     </div>
-    <input v-model="filters.search" placeholder="Filter tasks…" class="hidden h-7 w-40 rounded-md border bg-transparent px-2 text-xs outline-none placeholder:text-faint focus:border-ring md:block" />
+    <FilterSearchInput class="hidden md:block" input-class="h-7 w-44 rounded-md border bg-transparent px-2 text-xs outline-none placeholder:text-faint focus:border-ring" />
   </template>
   <div v-else class="flex-1" />
   <Button v-if="canEditProject(project.id)" size="sm" class="h-7 gap-1 px-2.5 text-xs font-semibold" @click="cycleEditor = { projectId: project.id, cycle: null }">

@@ -7,13 +7,14 @@ import { Button } from '@/components/ui/button'
 import ProjectIcon from '@/components/ProjectIcon.vue'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import FilterMenu from '@/components/views/FilterMenu.vue'
+import FilterSearchInput from '@/components/views/FilterSearchInput.vue'
 import DisplayMenu from '@/components/views/DisplayMenu.vue'
 import SavedViewsMenu from '@/components/views/SavedViewsMenu.vue'
 import CyclesTopBar from '@/components/cycles/CyclesTopBar.vue'
 import NewTaskButton from '@/components/shell/NewTaskButton.vue'
 import type { ViewKind } from '@/lib/types'
 import { cn } from '@/lib/utils'
-import { activeProject, canEdit, cyclesEnabled, data, filters, navigate, newTask, openProject, route } from '@/stores/workspace'
+import { activeProject, canEdit, cyclesEnabled, data, navigate, newTask, openProject, route } from '@/stores/workspace'
 import { onlineIds } from '@/stores/realtime'
 
 defineProps<{ collapsed: boolean }>()
@@ -75,10 +76,9 @@ const projectPeople = computed(() => {
         <FilterMenu />
         <DisplayMenu />
       </div>
-      <label class="relative hidden md:block">
+      <FilterSearchInput class="hidden md:block" input-class="h-7 w-44 rounded-md border bg-transparent pr-2 pl-7 text-xs outline-none transition-[width] placeholder:text-faint focus:w-56 focus:border-ring">
         <Search class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-faint" />
-        <input v-model="filters.search" placeholder="Filter tasks…" class="h-7 w-40 rounded-md border bg-transparent pr-2 pl-7 text-xs outline-none transition-[width] placeholder:text-faint focus:w-56 focus:border-ring" />
-      </label>
+      </FilterSearchInput>
       <button v-if="projectPeople.length" type="button" class="hidden items-center -space-x-1.5 rounded-full p-0.5 hover:bg-accent xl:flex"
         title="People on this project (faded = offline) · Manage access" aria-label="Manage project access"
         @click="navigate({ name: 'project-settings', projectId: activeProject.id, tab: 'access' })">
