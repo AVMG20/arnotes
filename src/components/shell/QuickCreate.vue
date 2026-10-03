@@ -27,6 +27,9 @@ const open = computed({ get: () => createDraft.value !== null, set: v => { if (!
 const form = ref(blank())
 const keepOpen = ref(false)
 const titleEl = ref<HTMLTextAreaElement>()
+// Tab from the title goes straight to the description, skipping its formatting toolbar.
+const descWrap = ref<HTMLElement>()
+function focusDescription() { descWrap.value?.querySelector<HTMLElement>('.ProseMirror')?.focus() }
 
 function blank() {
   const d = createDraft.value ?? {}
@@ -126,7 +129,7 @@ const mentionables = computed(() => (form.value.project_id != null ? people.valu
       </div>
       <form class="px-4" @submit.prevent="submit">
         <textarea ref="titleEl" v-model="form.title" rows="1" placeholder="Task title — try “tomorrow p1 @me #label”" maxlength="200"
-          class="mt-3 w-full resize-none bg-transparent text-lg font-semibold tracking-tight outline-none placeholder:text-faint" @input="autoGrow" @keydown.enter.exact.prevent="submit" />
+          class="mt-3 w-full resize-none bg-transparent text-lg font-semibold tracking-tight outline-none placeholder:text-faint" @input="autoGrow" @keydown.enter.exact.prevent="submit" @keydown.tab.exact.prevent="focusDescription" />
         <!-- Properties picked up from the title ("tomorrow p1 @olivia #bug +WEB"); × keeps the word as text. -->
         <div v-if="tokens.length" class="mt-1 flex flex-wrap items-center gap-1" aria-label="Detected from the title">
           <span v-for="t in tokens" :key="tokenKey(t)" class="inline-flex h-6 items-center gap-1 rounded-md bg-primary/10 pr-0.5 pl-1.5 text-xs text-foreground"
@@ -142,8 +145,10 @@ const mentionables = computed(() => (form.value.project_id != null ? people.valu
           </span>
         </div>
         <!-- Same rich editor as the task panel (TipTap JSON string; '' when empty). Uploads need a task, so they're off here. -->
-        <RichEditor v-model="form.description" class="mt-1 mb-3 max-h-[40vh] overflow-y-auto [&_.ProseMirror]:min-h-16!" preset="simple" label="Description"
-          placeholder="Add description, or type / for blocks…" :mentionables="mentionables" />
+        <div ref="descWrap">
+          <RichEditor v-model="form.description" class="mt-1 mb-3 max-h-[40vh] overflow-y-auto [&_.ProseMirror]:min-h-16!" preset="simple" label="Description"
+            placeholder="Add description, or type / for blocks…" :mentionables="mentionables" />
+        </div>
       </form>
       <div class="flex flex-wrap items-center gap-1.5 px-4 pb-3">
         <StatusPicker v-model="form.state_id" :project-id="form.project_id" :status="form.status" />
