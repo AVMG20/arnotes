@@ -92,7 +92,7 @@ const TOOLS: &[ToolDef] = &[
             "parent": s_ref("Parent task key/id (same project) to create a subtask"),
             "estimate": {"type": "integer", "description": "Estimate on the project's scale"},
             "cycle": s_ref("Cycle (sprint) of the project: its name, id, \"current\" or \"next\" (see list_cycles)"),
-            "properties": {"type": "object", "description": "Custom properties by name (see list_projects): text/url as a string, number, checkbox true/false, date YYYY-MM-DD, select option label, multi-select list of labels, person \"me\"/name/email; null clears", "additionalProperties": true},
+            "properties": {"type": "object", "description": "Custom properties by name (see list_projects): text/url as a string, number, duration as \"2h 30m\" / \"45m\" / \"1.5h\" or a number of minutes (unit-less = minutes), checkbox true/false, date YYYY-MM-DD, select option label, multi-select list of labels, person \"me\"/name/email; null clears", "additionalProperties": true},
         }), &["project", "title"]) },
     ToolDef { name: "update_task", title: "Update task", needs: Needs::TaskWrite,
         description: "Change task fields. Only the given fields change; null clears assignee/dates/estimate. labels replaces the whole label set. properties only touches the custom properties it names.",
@@ -108,7 +108,7 @@ const TOOLS: &[ToolDef] = &[
             "labels": {"type": "array", "items": {"type": "string"}, "description": "The complete new set of label names"},
             "estimate": {"type": ["integer", "null"], "description": "Estimate on the project's scale, null to clear"},
             "cycle": {"type": ["string", "integer", "null"], "description": "Cycle (sprint) of the project: its name, id, \"current\" or \"next\" (see list_cycles); null takes the task out of its cycle"},
-            "properties": {"type": "object", "description": "Custom properties by name (see list_projects): text/url as a string, number, checkbox true/false, date YYYY-MM-DD, select option label, multi-select list of labels, person \"me\"/name/email; null clears", "additionalProperties": true},
+            "properties": {"type": "object", "description": "Custom properties by name (see list_projects): text/url as a string, number, duration as \"2h 30m\" / \"45m\" / \"1.5h\" or a number of minutes (unit-less = minutes), checkbox true/false, date YYYY-MM-DD, select option label, multi-select list of labels, person \"me\"/name/email; null clears", "additionalProperties": true},
         }), &["task"]) },
     ToolDef { name: "move_task", title: "Move task", needs: Needs::TaskWrite,
         description: "Move a task to another board column and/or position, or to another project (sub-tasks move along; state, custom properties and estimate are mapped like in the UI). Without a position the task goes to the bottom of the new column.",
@@ -134,7 +134,7 @@ const TOOLS: &[ToolDef] = &[
         schema: || obj(json!({
             "project": s_ref("Project key (e.g. WEB), name or id"),
             "name": s_str("Property name, e.g. \"Branch\""),
-            "kind": {"type": "string", "enum": ["text", "number", "select", "multi_select", "date", "checkbox", "url", "person"], "description": "Value type"},
+            "kind": {"type": "string", "enum": ["text", "number", "duration", "select", "multi_select", "date", "checkbox", "url", "person"], "description": "Value type (duration = a time span such as 2h 30m, stored in minutes)"},
             "options": {"type": "array", "items": {"type": "string"}, "description": "Option labels for select / multi_select"},
         }), &["project", "name", "kind"]) },
     ToolDef { name: "create_project", title: "Create project", needs: Needs::ProjectCreate,
@@ -771,6 +771,7 @@ fn get_task(db: &Connection, a: &TokenAuth, args: &Args) -> Result<Value, ApiErr
                     "select" => f.options.iter().find(|o| Some(o.id.as_str()) == val.as_str()).map(|o| json!(o.label)).unwrap_or(val.clone()),
                     "multi_select" => json!(val.as_array().map(|ids| ids.iter().filter_map(|id| f.options.iter().find(|o| Some(o.id.as_str()) == id.as_str()).map(|o| o.label.clone())).collect::<Vec<_>>()).unwrap_or_default()),
                     "person" => names.member(val.as_i64()),
+                    "duration" => val.as_u64().map(|m| json!(tasks::format_duration(m))).unwrap_or(val.clone()),
                     _ => val.clone(),
                 };
                 props.insert(f.name.clone(), shown);
@@ -926,6 +927,16 @@ fn properties_arg(db: &Connection, a: &TokenAuth, project_id: i64, args: &Args) 
                 },
                 _ => return Err(bad("a number")),
             },
+            // A number is minutes, and so is a unit-less numeric string ("90"); text with a unit uses
+            // the app's grammar ("2h 30m", "45m", "1.5h", "2:30").
+            "duration" => json!(match value {
+                Value::Number(n) => n.as_u64().or_else(|| n.as_f64().filter(|f| f.fract() == 0.0 && *f >= 0.0).map(|f| f as u64))
+                    .filter(|m| *m <= tasks::MAX_DURATION_MINUTES),
+                Value::String(s) if !tasks::duration_has_unit(s) => s.trim().parse::<f64>().ok()
+                    .filter(|f| f.is_finite() && *f >= 0.0 && *f <= tasks::MAX_DURATION_MINUTES as f64).map(|f| f.round() as u64),
+                Value::String(s) => tasks::parse_duration(s),
+                _ => None,
+            }.ok_or_else(|| bad("a duration like \"2h 30m\", \"45m\" or \"1.5h\", or a number of minutes"))?),
             "checkbox" => json!(value.as_bool().ok_or_else(|| bad("true or false"))?),
             "select" => json!(option(value)?),
             "multi_select" => {

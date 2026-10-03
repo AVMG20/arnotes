@@ -383,6 +383,7 @@ fn load_export(db: &Connection, group_id: i64, project_id: i64) -> Result<Export
                     "select" => v.as_str().and_then(|id| f.options.iter().find(|o| o.id == id)).map(|o| Value::String(o.label.clone())).unwrap_or(Value::Null),
                     "multi_select" => Value::Array(v.as_array().map(|a| a.iter().filter_map(|x| x.as_str()).filter_map(|id| f.options.iter().find(|o| o.id == id)).map(|o| Value::String(o.label.clone())).collect()).unwrap_or_default()),
                     "person" => match v.as_i64() { Some(m) => Value::String(email_of(db, m)?), None => Value::Null },
+                    "duration" => v.as_u64().map(|m| Value::String(tasks::format_duration(m))).unwrap_or(Value::Null),
                     _ => v.clone(),
                 },
             });
@@ -667,6 +668,8 @@ impl<'a> Importer<'a> {
                 let n = v.replace(',', ".").parse::<f64>().ok().filter(|n| n.is_finite()).ok_or_else(|| bad("number"))?;
                 if n.fract() == 0.0 && n.abs() < 1e15 { json!(n as i64) } else { json!(n) }
             }
+            // A unit is required: other tools export bare minutes, which the app grammar would read as hours.
+            "duration" => json!(Some(v).filter(|v| tasks::duration_has_unit(v)).and_then(tasks::parse_duration).ok_or_else(|| bad("duration with a unit (e.g. 2h 30m, 45m or 1.5h)"))?),
             "checkbox" => match v.to_lowercase().as_str() { "true" | "yes" | "y" | "1" | "x" | "checked" => Value::Bool(true), "false" | "no" | "n" | "0" | "unchecked" => Value::Bool(false), _ => return Err(bad("checkbox")) },
             "date" => { if !real_date(v) { return Err(bad("date (use YYYY-MM-DD)")); } Value::String(v.to_string()) }
             "select" => Value::String(options.iter().find(|o| o.label.to_lowercase() == v.to_lowercase() || o.id == v).ok_or_else(|| bad("option"))?.id.clone()),

@@ -28,6 +28,65 @@ fn format_date(s: &str) -> String {
 }
 pub const MAX_TITLE: usize = 500;
 pub const MAX_DESCRIPTION: usize = 200_000;
+
+/// Largest value of a `duration` property, in minutes (100 000 hours).
+pub const MAX_DURATION_MINUTES: u64 = 6_000_000;
+
+/// Parses a duration typed by a person: "2h 30m", "2h30m", "200h", "45m", "1.5h", "2 hours 5 min",
+/// "2:30" (h:mm) or a bare number of hours ("2"). Case and whitespace are ignored, a comma works as
+/// decimal separator. Returns whole minutes; `None` when it isn't a duration or is out of range.
+/// Mirrors `parseDuration` in src/lib/duration.ts.
+/// Whether duration text names its unit (`2h`, `45m`, `2:30`). A bare number is hours in the app's
+/// grammar, which surprises imports and agents that mean minutes, so those callers require a unit.
+pub fn duration_has_unit(input: &str) -> bool { input.chars().any(|c| c == ':' || c.is_alphabetic()) }
+
+pub fn parse_duration(input: &str) -> Option<u64> {
+    let s: String = input.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase().replace(',', ".");
+    if s.is_empty() { return None; }
+    // A decimal number at the start of `s`: `12`, `1.5`, `.5` (not `2.`).
+    fn number(s: &str) -> Option<(f64, &str)> {
+        let int = s.bytes().take_while(u8::is_ascii_digit).count();
+        let mut end = int;
+        if s[end..].starts_with('.') {
+            let frac = s[end + 1..].bytes().take_while(u8::is_ascii_digit).count();
+            if frac == 0 { return None; }
+            end += 1 + frac;
+        }
+        if end == 0 { return None; }
+        Some((s[..end].parse().ok()?, &s[end..]))
+    }
+    fn unit<'a>(s: &'a str, names: &[&str]) -> Option<&'a str> { names.iter().find_map(|n| s.strip_prefix(n)) }
+    const HOURS: [&str; 5] = ["hours", "hour", "hrs", "hr", "h"];
+    const MINUTES: [&str; 5] = ["minutes", "minute", "mins", "min", "m"];
+    let minutes = if let Some((h, m)) = s.split_once(':') {
+        let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+        if !digits(h) || m.len() != 2 || !digits(m) { return None; }
+        let m: f64 = m.parse().ok()?;
+        if m >= 60.0 { return None; }
+        h.parse::<f64>().ok()? * 60.0 + m
+    } else {
+        let (n, rest) = number(&s)?;
+        if rest.is_empty() { n * 60.0 }
+        else if let Some(rest) = unit(rest, &HOURS) {
+            if rest.is_empty() { n * 60.0 } else {
+                let (m, rest) = number(rest)?;
+                if !unit(rest, &MINUTES)?.is_empty() { return None; }
+                n * 60.0 + m
+            }
+        } else if unit(rest, &MINUTES)?.is_empty() { n } else { return None }
+    };
+    let minutes = minutes.round();
+    (minutes.is_finite() && (0.0..=MAX_DURATION_MINUTES as f64).contains(&minutes)).then_some(minutes as u64)
+}
+
+/// 150 → "2h 30m", 120 → "2h", 45 → "45m", 0 → "0m". Mirrors `formatDuration` in src/lib/duration.ts.
+pub fn format_duration(minutes: u64) -> String {
+    match (minutes / 60, minutes % 60) {
+        (0, m) => format!("{m}m"),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h {m}m"),
+    }
+}
 pub fn validate_date(s: &str) -> Result<(), ApiError> {
     let b = s.as_bytes();
     let ok = s.len() == 10 && b[4] == b'-' && b[7] == b'-'
@@ -241,6 +300,7 @@ pub fn validate_field_value(field: &Field, group_id: i64, db: &Connection, value
             if s.len() > 2_048 || !crate::security::safe_url(s) { return Err(bad_request("Links must start with http://, https:// or mailto:")); }
         }
         "number" => { if !value.as_f64().is_some_and(f64::is_finite) { return Err(bad_request("Expected a numeric value")); } }
+        "duration" => { if !value.as_u64().is_some_and(|n| n <= MAX_DURATION_MINUTES) { return Err(bad_request("Expected a duration in minutes")); } }
         "checkbox" => { if !value.is_boolean() { return Err(bad_request("Expected a boolean value")); } }
         "date" => { let s = value.as_str().ok_or_else(|| bad_request("Expected a date value"))?; validate_date(s)?; }
         "select" => {
@@ -275,6 +335,7 @@ fn field_display_value(field: &Field, value: &serde_json::Value, db: &Connection
         "checkbox" => if value.as_bool() == Some(true) { "checked".into() } else { "unchecked".into() },
         "date" => value.as_str().map(format_date).unwrap_or_default(),
         "number" => value.to_string(),
+        "duration" => value.as_u64().map(format_duration).unwrap_or_else(|| value.to_string()),
         _ => value.as_str().map(|s| s.to_string()).unwrap_or_else(|| value.to_string()),
     }
 }
@@ -758,7 +819,7 @@ pub struct FieldInput { pub name: String, pub kind: String, #[serde(default)] pu
 #[derive(Deserialize)]
 pub struct FieldUpdateInput { #[serde(default)] pub name: Option<String>, #[serde(default)] pub options: Option<Vec<FieldOptionInput>>, #[serde(default)] pub position: Option<i64> }
 
-const FIELD_KINDS: [&str; 8] = ["text", "number", "select", "multi_select", "date", "checkbox", "url", "person"];
+const FIELD_KINDS: [&str; 9] = ["text", "number", "duration", "select", "multi_select", "date", "checkbox", "url", "person"];
 
 fn resolve_options(options: Vec<FieldOptionInput>) -> Result<Vec<FieldOption>, ApiError> {
     if options.len() > 100 { return Err(bad_request("A property can have at most 100 options")); }
@@ -851,4 +912,41 @@ pub async fn delete_field(State(state): State<AppState>, headers: HeaderMap, Pat
         state.emit(serde_json::json!({"type":"field_changed","group_id":group_id,"project_id":field.project_id,"field_id":id,"deleted":true,"actor_id":actor.id}));
         Ok(StatusCode::NO_CONTENT)
     }).await
+}
+
+#[cfg(test)]
+mod duration_tests {
+    use super::{format_duration, parse_duration, MAX_DURATION_MINUTES};
+
+    #[test]
+    fn parses_units_clock_and_bare_hours() {
+        for (input, want) in [
+            ("2h 30m", 150), ("2h30m", 150), ("2h", 120), ("200h", 12_000), ("45m", 45), ("1.5h", 90), ("0m", 0),
+            ("  2H 30M ", 150), ("2 hours 30 minutes", 150), ("1 hr 5 min", 65), ("3hrs", 180), ("10 mins", 10),
+            ("1,5h", 90), (".5h", 30), ("2", 120), ("90", 5_400), ("0.25", 15), ("2:30", 150), ("0:05", 5),
+            ("120:00", 7_200), ("0.01h", 1), ("1.4m", 1), ("100000h", 6_000_000),
+        ] {
+            assert_eq!(parse_duration(input), Some(want), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_non_durations() {
+        for input in ["", "   ", "abc", "h", "m", "2x", "30m 2h", "2h 2h", "-1h", "2:60", "2:5", "1d", "1e3", "2h 30", "NaN",
+            "Infinity", "2.h", "100000h 1m", "1000000", "99999999999999999999999h", ":30", "1:2:30"] {
+            assert_eq!(parse_duration(input), None, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn formats_and_round_trips() {
+        assert_eq!(format_duration(150), "2h 30m");
+        assert_eq!(format_duration(120), "2h");
+        assert_eq!(format_duration(45), "45m");
+        assert_eq!(format_duration(12_000), "200h");
+        assert_eq!(format_duration(0), "0m");
+        for n in [0, 1, 59, 60, 61, 150, 12_000, MAX_DURATION_MINUTES] {
+            assert_eq!(parse_duration(&format_duration(n)), Some(n));
+        }
+    }
 }

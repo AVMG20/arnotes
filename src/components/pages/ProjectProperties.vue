@@ -2,38 +2,44 @@
 import { confirmDialog } from '@/lib/confirm'
 import { computed, nextTick, reactive } from 'vue'
 import {
-  CalendarClock, CalendarDays, CircleDot, ChevronDown, ChevronUp, Flag, GripVertical, Hash, IterationCw, Link2 as LinkIcon, ListChecks, Lock, Plus, SquareCheck, Tag, Trash2, Triangle, Type, UserRound,
+  CalendarClock, CalendarDays, CircleDot, ChevronDown, ChevronUp, Flag, GripVertical, Hash, IterationCw, Link2 as LinkIcon, ListChecks, Lock, Plus, SquareCheck, Tag, Timer, Trash2, Triangle, Type, UserRound,
 } from '@lucide/vue'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
 import WorkspaceSelect from '@/components/WorkspaceSelect.vue'
 import { useKeyReorder } from '@/components/views/dragReorder'
-import { moveKey } from '@/lib/propertyOrder'
+import { mergeVisibleOrder, moveKey } from '@/lib/propertyOrder'
 import type { Field, FieldKind } from '@/lib/types'
 import { FIELD_KINDS, PALETTE } from '@/lib/meta'
-import { createField, cyclesEnabled, deleteField, propertiesFor, setPropertyOrder, updateField } from '@/stores/workspace'
+import { createField, cyclesEnabled, deleteField, hiddenPropertiesFor, propertiesFor, setPropertyHidden, setPropertyOrder, updateField } from '@/stores/workspace'
+import { estimateScale } from '@/stores/cycles'
 
 /**
  * Project settings → Properties: the built-in task properties and the project's custom fields in one
  * list. Drag the grip (or Alt+↑/↓ on it, or the arrow buttons) to change the order used by the task
- * panel and the Table view. Saves immediately; only project admins can reorder.
+ * panel and the Table view. The switch keeps a property out of list rows, board cards and Table columns
+ * (it stays in the task panel). Saves immediately; only project admins can change either.
  */
 const props = defineProps<{ projectId: number; disabled?: boolean }>()
 
 const KIND_ICON: Record<FieldKind, typeof Type> = {
-  text: Type, number: Hash, select: CircleDot, multi_select: ListChecks, date: CalendarDays, checkbox: SquareCheck, url: LinkIcon, person: UserRound,
+  text: Type, number: Hash, duration: Timer, select: CircleDot, multi_select: ListChecks, date: CalendarDays, checkbox: SquareCheck, url: LinkIcon, person: UserRound,
 }
 const BUILTIN_ICON: Record<string, typeof Type> = {
   status: CircleDot, priority: Flag, assignee: UserRound, labels: Tag, start_date: CalendarDays, due_date: CalendarClock, estimate: Triangle, cycle: IterationCw,
 }
 
-const entries = computed(() => propertiesFor(props.projectId).filter(e => e.key !== 'cycle' || cyclesEnabled.value))
+// Cycle / Estimate only exist while cycles / estimates are on (Project settings → Cycles & estimates).
+const entries = computed(() => propertiesFor(props.projectId).filter(e => (e.key !== 'cycle' || cyclesEnabled.value) && (e.key !== 'estimate' || estimateScale(props.projectId) !== 'off')))
+const hidden = computed(() => hiddenPropertiesFor(props.projectId))
 const keys = computed(() => entries.value.map(e => e.key))
 
 // ---------- ordering ----------
-const save = (order: string[]) => setPropertyOrder(props.projectId, order)
+// Hidden-from-this-list entries (Cycle/Estimate while off) keep their saved place.
+const save = (order: string[]) => setPropertyOrder(props.projectId, mergeVisibleOrder(propertiesFor(props.projectId).map(e => e.key), order))
 const { dragKey, onDragStart, onDragOver, onDrop, end, dropAbove, dropBelow } = useKeyReorder(() => keys.value, save, () => !props.disabled)
 /** Keyboard / button move; focus follows the row (re-ordering re-inserts its DOM node). */
 async function move(key: string, dir: -1 | 1, focus: 'grip' | 'up' | 'down') {
@@ -87,6 +93,7 @@ function removeOption(field: Field, id: string) {
 
 <template>
   <fieldset :disabled="disabled" class="min-w-0 space-y-4">
+    <p class="text-xs text-muted-foreground">Drag to reorder. Switch a property off to keep it out of list rows, board cards and table columns; it stays in the task panel.</p>
     <div class="divide-y rounded-lg border">
       <div v-for="(entry, i) in entries" :key="entry.key" :data-prop="entry.key" data-reorder-row
         class="flex min-h-11 items-center gap-2 px-3 py-2" :class="[dragKey === entry.key && 'opacity-40', dropAbove(entry.key) && '!border-t-2 !border-t-primary', dropBelow(entry.key) && '!border-b-2 !border-b-primary']"
@@ -136,6 +143,9 @@ function removeOption(field: Field, id: string) {
           </span>
         </template>
 
+        <Switch :model-value="!hidden.has(entry.key)" :disabled="disabled" class="shrink-0"
+          :title="hidden.has(entry.key) ? 'Hidden in list, board and table (still in the task panel)' : 'Shown in list, board and table'"
+          :aria-label="`Show ${entry.label} in list, board and table`" @update:model-value="setPropertyHidden(projectId, entry.key, !$event)" />
         <div class="flex shrink-0 items-center">
           <button type="button" data-focus="up" class="grid size-6 place-items-center rounded text-faint hover:bg-accent hover:text-foreground disabled:opacity-30" :disabled="i === 0" :aria-label="`Move ${entry.label} up`" @click="move(entry.key, -1, 'up')"><ChevronUp class="size-3.5" /></button>
           <button type="button" data-focus="down" class="grid size-6 place-items-center rounded text-faint hover:bg-accent hover:text-foreground disabled:opacity-30" :disabled="i === entries.length - 1" :aria-label="`Move ${entry.label} down`" @click="move(entry.key, 1, 'down')"><ChevronDown class="size-3.5" /></button>

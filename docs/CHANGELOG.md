@@ -16,6 +16,9 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-10-03 — Duration properties
+- [feat] New custom property kind `duration` (time spans such as "2h 30m", "200h", "45m"), stored as whole minutes (non-negative integer, at most 6 000 000 = 100 000 h). Input grammar, shared by the UI, CSV import and MCP: `2h 30m`, `2h30m`, `1.5h`, `45m`, `2 hours 5 min`, `2:30` (h:mm), a bare number = hours; case / spaces ignored; shown as `2h 30m` / `2h` / `45m`. Sorts numerically in the table; exports as the formatted text and imports it back; MCP takes the text form or a number of minutes and `get_task` shows the text form. Not search-indexed (like dates). — `src/lib/duration.ts` (+ test), `FieldValueEditor.vue`, `FieldKindIcon.vue`, `tableColumns.ts`, `meta.ts`; `tasks.rs` (`parse_duration`, `format_duration`, validation, activity text, tests), `transfer.rs`, `mcp/tools.rs`, `docs/openapi.yml`, `docs/MCP.md`
+
 ### 2026-10-03 — Small UI motion
 - [ui] Inbox: archive / snooze / unarchive / unsnooze collapse the row (and an emptied day section) in 160 ms so the rows below glide up instead of jumping; the "+N" event list opens / closes the same way. Only right after the action (`listMotion().arm()`, 250 ms window): filter switches, reloads and realtime refreshes stay instant, and more than 8 rows at once skip it. Selection / expanded state reach rows by inject (`InboxListItem.vue`, `inbox/listState.ts`) so j/k never re-renders the TransitionGroups (they measure every row per render). — `InboxPage.vue`, `lib/motion.ts` (+ test)
 - [ui] Task panel opens in 200 ms / closes in 150 ms (was 500 / 300); no slide under reduced motion. — `ui/sheet/SheetContent.vue`

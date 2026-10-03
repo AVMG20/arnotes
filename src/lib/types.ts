@@ -1,7 +1,7 @@
 // Mirrors docs/openapi.yml — keep both in sync.
 export type Status = 'backlog' | 'todo' | 'in_progress' | 'in_review' | 'done' | 'cancelled'
 export type Priority = 'urgent' | 'high' | 'medium' | 'low' | 'none'
-export type FieldKind = 'text' | 'number' | 'select' | 'multi_select' | 'date' | 'checkbox' | 'url' | 'person'
+export type FieldKind = 'text' | 'number' | 'duration' | 'select' | 'multi_select' | 'date' | 'checkbox' | 'url' | 'person'
 export type Role = 'Admin' | 'Member' | 'Client'
 
 export type MemberStatus = 'active' | 'away' | 'busy'
@@ -26,7 +26,7 @@ export interface InboxNotification {
 }
 /** A Home "Today" pin (today.rs): `day` = the member's local day it was pinned for. */
 export interface TodayPin { task_id: number; day: string; position: number }
-export interface Group { id: number; name: string; role: Role; cycles_enabled?: boolean }
+export interface Group { id: number; name: string; role: Role; cycles_enabled?: boolean; done_button?: boolean }
 /** A pending (unused, unexpired) workspace invite. The link itself cannot be recovered: tokens are stored hashed. */
 export interface PendingInvite { id: number; email: string | null; created_at: string; expires_at: string; created_by: number | null; created_by_name: string | null }
 export interface Project {
@@ -34,6 +34,8 @@ export interface Project {
   identifier: string; lead_id: number | null; created_at: string
   /** Saved task-property order (built-in keys and `field:<id>`); null = default order. */
   property_order?: string[] | null
+  /** Properties kept out of list rows, board cards and Table columns (same keys); the task panel still shows them. */
+  hidden_properties?: string[]
 }
 export interface ArchivedProject {
   id: number; name: string; description: string; color: string; icon: string; identifier: string

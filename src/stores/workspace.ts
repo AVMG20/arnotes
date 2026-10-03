@@ -138,6 +138,8 @@ export const role = computed(() => data.value.group.role)
 export const isAdmin = computed(() => role.value === 'Admin')
 /** Workspace feature flag (Settings → Features): cycles are off by default. */
 export const cyclesEnabled = computed(() => data.value.group.cycles_enabled === true)
+/** Workspace setting (Settings → Features): Done button in the task panel header, on by default. */
+export const doneButtonEnabled = computed(() => data.value.group.done_button !== false)
 /** Workspace Admin/Member ("employee"): may create projects and labels. */
 export const isEmployee = computed(() => role.value === 'Admin' || role.value === 'Member')
 export const activeProjectId = computed(() => 'projectId' in route.value ? route.value.projectId : null)
@@ -332,6 +334,9 @@ export async function renameGroup(name: string) {
 }
 export async function setCyclesEnabled(on: boolean) {
   try { await put(`/groups/${data.value.group.id}`, { cycles_enabled: on }); await Promise.all([refresh(), loadGroups()]) } catch (e) { fail(e) }
+}
+export async function setDoneButtonEnabled(on: boolean) {
+  try { await put(`/groups/${data.value.group.id}`, { done_button: on }); await Promise.all([refresh(), loadGroups()]) } catch (e) { fail(e) }
 }
 export async function createInvite(email?: string) {
   return post<{ token: string; email: string | null; expires_at: string; invite_url: string }>(`/groups/${data.value.group.id}/invites`, { email: email || null })
@@ -759,6 +764,28 @@ export async function setPropertyOrder(projectId: number, order: string[]) {
   const apply = (property_order: string[] | null) => { data.value = { ...data.value, projects: data.value.projects.map(p => (p.id === projectId ? { ...p, property_order } : p)) } }
   apply(order)
   try { await put(`/projects/${projectId}/property-order`, { order }) } catch (e) { apply(before); fail(e) }
+}
+
+// ---------- hidden properties (server property_order.rs) ----------
+const hiddenByProject = computed(() => new Map(data.value.projects.map(p => [p.id, new Set(p.hidden_properties ?? [])])))
+const NONE_HIDDEN = new Set<string>()
+/** Property keys a project keeps out of list rows, board cards and Table columns (Project settings → Properties). */
+export const hiddenPropertiesFor = (projectId: number | null | undefined): ReadonlySet<string> => hiddenByProject.value.get(projectId ?? -1) ?? NONE_HIDDEN
+/**
+ * Shows/hides one property in the views (project admin). Optimistic; the server toggles just this key
+ * against its stored list and its reply wins, so quick toggles can't undo each other. On failure only
+ * this key is reverted (other toggles in flight keep their state).
+ */
+export async function setPropertyHidden(projectId: number, key: string, hide: boolean) {
+  const apply = (update: (list: string[]) => string[]) => {
+    data.value = { ...data.value, projects: data.value.projects.map(p => (p.id === projectId ? { ...p, hidden_properties: update(p.hidden_properties ?? []) } : p)) }
+  }
+  const toggle = (on: boolean) => (list: string[]) => (on ? [...list.filter(k => k !== key), key] : list.filter(k => k !== key))
+  apply(toggle(hide))
+  try {
+    const res = await put<{ hidden_properties: string[] }>(`/projects/${projectId}/hidden-properties`, { key, hide })
+    apply(() => res.hidden_properties)
+  } catch (e) { apply(toggle(!hide)); fail(e) }
 }
 
 // ---------- favourite projects + sidebar order (per user; server project_prefs.rs) ----------

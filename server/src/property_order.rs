@@ -3,6 +3,9 @@
 // `projects.property_order` (nullable JSON array of strings): built-in keys (`BUILTINS`) and custom
 // fields as `field:<id>`. NULL = default order. The list may be partial and may still name fields
 // deleted later; both are handled by the client, and deleted fields are dropped on read here.
+//
+// `projects.hidden_properties` (nullable JSON array, same keys): properties kept out of list rows,
+// board cards and Table columns (the task panel still shows them). NULL/[] = everything shown.
 use axum::{extract::{Path, State}, http::HeaderMap, Json};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -16,6 +19,9 @@ const MAX_KEYS: usize = 200;
 pub fn init_schema(db: &Connection) -> rusqlite::Result<()> {
     if !crate::db::has_column(db, "projects", "property_order")? {
         db.execute("ALTER TABLE projects ADD COLUMN property_order TEXT", [])?;
+    }
+    if !crate::db::has_column(db, "projects", "hidden_properties")? {
+        db.execute("ALTER TABLE projects ADD COLUMN hidden_properties TEXT", [])?;
     }
     Ok(())
 }
@@ -38,6 +44,18 @@ pub fn prune(order: &mut Option<Vec<String>>, field_ids: &HashSet<i64>) {
         list.retain(|k| match field_id(k) { Some(id) => field_ids.contains(&id), None => BUILTINS.contains(&k.as_str()) });
         if list.is_empty() { *order = None; }
     }
+}
+
+/// `prune` for the hidden list (empty = nothing hidden).
+pub fn prune_hidden(hidden: &mut Vec<String>, field_ids: &HashSet<i64>) {
+    let mut list = Some(std::mem::take(hidden));
+    prune(&mut list, field_ids);
+    *hidden = list.unwrap_or_default();
+}
+
+pub fn prune_hidden_in_db(db: &Connection, project_id: i64, hidden: &mut Vec<String>) -> rusqlite::Result<()> {
+    if !hidden.is_empty() { prune_hidden(hidden, &project_field_ids(db, project_id)?); }
+    Ok(())
 }
 
 fn project_field_ids(db: &Connection, project_id: i64) -> rusqlite::Result<HashSet<i64>> {
@@ -79,6 +97,43 @@ pub async fn set_order(State(state): State<AppState>, headers: HeaderMap, Path(p
         db.execute("UPDATE projects SET property_order=? WHERE id=?", params![raw, project_id])?;
         state.emit(serde_json::json!({"type":"project_changed","group_id":group_id,"project_id":project_id,"actor_id":actor.id}));
         Ok(Json(OrderOutput { project_id, property_order: order }))
+    }).await
+}
+
+#[derive(Deserialize)]
+pub struct HiddenInput {
+    #[serde(default)] hidden: Option<Vec<String>>,
+    #[serde(default)] key: Option<String>,
+    #[serde(default)] hide: Option<bool>,
+}
+#[derive(Serialize)]
+pub struct HiddenOutput { project_id: i64, hidden_properties: Vec<String> }
+
+/// `PUT /projects/{id}/hidden-properties` — project admin. `{key, hide}` hides/shows one property
+/// against the stored list (so quick toggles and two admins don't undo each other); `{hidden: [...]
+/// | null}` replaces the list (`null`/`[]` shows everything). Same key rules as the order.
+pub async fn set_hidden(State(state): State<AppState>, headers: HeaderMap, Path(project_id): Path<i64>, Json(input): Json<HiddenInput>) -> ApiResult<HiddenOutput> {
+    let (actor, group_id, role) = active_group(&state, &headers)?;
+    state.clone().write(move |db| {
+        access::require_project(&db, actor.id, group_id, &role, project_id, ProjectRole::Admin)?;
+        let field_ids = project_field_ids(&db, project_id)?;
+        let hidden = match (input.key, input.hide) {
+            (Some(key), Some(hide)) => {
+                let raw: Option<String> = db.query_row("SELECT hidden_properties FROM projects WHERE id=?", [project_id], |r| r.get(0))?;
+                let mut list = parse(raw).unwrap_or_default();
+                prune_hidden(&mut list, &field_ids);
+                list.retain(|k| *k != key);
+                if hide { list.push(key); }
+                Some(list).filter(|h| !h.is_empty())
+            }
+            (None, None) => input.hidden.filter(|h| !h.is_empty()),
+            _ => return Err(bad_request("Send {key, hide} or {hidden}")),
+        };
+        if let Some(list) = &hidden { validate(list, &field_ids)?; }
+        let raw = hidden.as_ref().map(|h| serde_json::to_string(h).unwrap_or_default());
+        db.execute("UPDATE projects SET hidden_properties=? WHERE id=?", params![raw, project_id])?;
+        state.emit(serde_json::json!({"type":"project_changed","group_id":group_id,"project_id":project_id,"actor_id":actor.id}));
+        Ok(Json(HiddenOutput { project_id, hidden_properties: hidden.unwrap_or_default() }))
     }).await
 }
 

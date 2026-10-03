@@ -18,6 +18,7 @@ export const PRIORITIES: { id: Priority; label: string; color: string }[] = [
 export const FIELD_KINDS: { id: FieldKind; label: string }[] = [
   { id: 'text', label: 'Text' },
   { id: 'number', label: 'Number' },
+  { id: 'duration', label: 'Duration' },
   { id: 'select', label: 'Select' },
   { id: 'multi_select', label: 'Multi-select' },
   { id: 'date', label: 'Date' },

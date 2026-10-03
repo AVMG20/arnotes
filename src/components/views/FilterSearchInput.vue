@@ -52,7 +52,7 @@ function onKeydown(e: KeyboardEvent) {
   <div class="relative">
     <slot />
     <input ref="input" v-model="text" placeholder="Filter… @person #label" :class="inputClass"
-      role="combobox" aria-autocomplete="list" :aria-expanded="open" aria-controls="filter-search-options"
+      role="combobox" aria-autocomplete="list" :aria-expanded="open" :aria-controls="open ? 'filter-search-options' : undefined"
       :aria-activedescendant="open && options.length ? `filter-search-opt-${activeIdx}` : undefined"
       @input="onInput" @click="syncCaret" @keyup="syncCaret" @keydown="onKeydown"
       @focus="focused = true; syncCaret()" @blur="focused = false; dismissed = false" />

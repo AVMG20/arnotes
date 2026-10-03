@@ -19,5 +19,6 @@ const hint = computed(() => ESTIMATE_SCALES.find(s => s.id === scale.value)?.hin
       <ToggleGroupItem v-for="s in ESTIMATE_SCALES" :key="s.id" :value="s.id" class="h-7 rounded-md! border! px-3 text-xs">{{ s.label }}</ToggleGroupItem>
     </ToggleGroup>
     <p class="text-[11px] text-faint">{{ hint }}<template v-if="scale !== 'off'"> · totals show on list groups, board columns and cycles</template></p>
+    <p class="text-[11px] text-faint">Relative effort for cycle planning and burndown. To log time ("2h 30m"), add a Duration property instead.</p>
   </div>
 </template>

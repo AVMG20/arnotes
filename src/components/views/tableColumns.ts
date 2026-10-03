@@ -6,7 +6,7 @@ import type { Field, Member, Task } from '@/lib/types'
 /** TableView's built-in (non-custom-field) columns — everything besides the always-visible title column. */
 export interface ColumnDef { key: string; label: string; defaultWidth: number; minWidth: number }
 
-export const TITLE_COLUMN: ColumnDef = { key: 'title', label: 'Task', defaultWidth: 320, minWidth: 180 }
+export const TITLE_COLUMN: ColumnDef = { key: 'title', label: 'Task', defaultWidth: 320, minWidth: 120 }
 export const BUILTIN_COLUMNS: ColumnDef[] = [
   { key: 'status', label: 'Status', defaultWidth: 110, minWidth: 90 },
   { key: 'priority', label: 'Priority', defaultWidth: 100, minWidth: 90 },
@@ -47,7 +47,7 @@ function sortValue(task: Task, key: string, members: Member[], fields: Field[]):
       const v = task.fields[id]
       if (!field || v == null || v === '') return null
       switch (field.kind) {
-        case 'number': return typeof v === 'number' ? v : Number(v)
+        case 'number': case 'duration': return typeof v === 'number' ? v : Number(v)
         case 'checkbox': return v ? 1 : 0
         case 'select': return field.options.find(o => o.id === v)?.label ?? String(v)
         case 'multi_select': return Array.isArray(v) ? v.length : 0

@@ -518,7 +518,8 @@ paths:
       description: |
         At least one field, else 400. `cycles_enabled` is the workspace feature switch for cycles (default
         `false`); emits `group_changed`. The cycle endpoints keep working while it is off (data is preserved) —
-        the client just hides every cycle affordance.
+        the client just hides every cycle affordance. `done_button` (default `true`) shows a "Done" button in the
+        task panel header.
       requestBody:
         required: true
         content:
@@ -528,6 +529,7 @@ paths:
               properties:
                 name: { type: string, minLength: 1, maxLength: 100 }
                 cycles_enabled: { type: boolean }
+                done_button: { type: boolean }
       responses:
         "200":
           description: Updated
@@ -965,6 +967,40 @@ paths:
                 properties:
                   project_id: { type: integer }
                   property_order: { type: [array, "null"], items: { type: string } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /projects/{id}/hidden-properties:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    put:
+      tags: [Property order]
+      summary: Hide properties from list rows, board cards and Table columns
+      description: |
+        Project admin (`403` otherwise, `404` without access). Emits `project_changed`. Same keys and validation as
+        the property order. Hidden properties still show in the task panel. Send `{key, hide}` to hide/show one
+        property against the stored list, or `{hidden}` to replace it (`null` or `[]` shows everything again).
+        Stored in `projects.hidden_properties`; returned as `Project.hidden_properties` (deleted fields dropped).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                key: { type: string, description: "With `hide`: the one property to hide or show" }
+                hide: { type: boolean }
+                hidden: { type: [array, "null"], maxItems: 200, items: { type: string }, description: Replaces the whole list }
+      responses:
+        "200":
+          description: Stored list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [project_id, hidden_properties]
+                properties:
+                  project_id: { type: integer }
+                  hidden_properties: { type: array, items: { type: string } }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -3297,7 +3333,7 @@ components:
       enum: [urgent, high, medium, low, none]
     FieldKind:
       type: string
-      enum: [text, number, select, multi_select, date, checkbox, url, person]
+      enum: [text, number, duration, select, multi_select, date, checkbox, url, person]
     GroupRole:
       type: string
       enum: [Admin, Member, Client]
@@ -3348,12 +3384,13 @@ components:
         instance_admin: { type: boolean, description: Only present (true) for the instance admin. }
     Group:
       type: object
-      required: [id, name, role, cycles_enabled]
+      required: [id, name, role, cycles_enabled, done_button]
       properties:
         id: { type: integer }
         name: { type: string }
         role: { $ref: "#/components/schemas/GroupRole" }
         cycles_enabled: { type: boolean }
+        done_button: { type: boolean, description: Workspace setting (default true) — show a Done button in the task panel header. }
     ActiveGroup:
       type: object
       required: [active_group_id]
@@ -3413,7 +3450,7 @@ components:
 
     Project:
       type: object
-      required: [id, name, description, color, icon, identifier, lead_id, created_at, property_order]
+      required: [id, name, description, color, icon, identifier, lead_id, created_at, property_order, hidden_properties]
       properties:
         id: { type: integer }
         name: { type: string }
@@ -3427,6 +3464,10 @@ components:
           type: [array, "null"]
           items: { type: string }
           description: Saved order of task properties (see "Property order"); null = default.
+        hidden_properties:
+          type: array
+          items: { type: string }
+          description: Properties kept out of list rows, board cards and Table columns (see "Property order"); empty = none.
     ProjectInput:
       type: object
       required: [name, description, color, icon]
@@ -3508,7 +3549,8 @@ components:
         position: { type: number }
     FieldValue:
       description: |
-        text/url/date (`YYYY-MM-DD`)/select (option id) → string; number → number; checkbox → boolean;
+        text/url/date (`YYYY-MM-DD`)/select (option id) → string; number → number;
+        duration → whole minutes as a non-negative integer (at most 6000000 = 100000 h); checkbox → boolean;
         multi_select → string[] of option ids; person → member id as number.
       type: [string, number, boolean, array, "null"]
       items: { type: string }

@@ -1078,3 +1078,37 @@ async fn mcp_note_comment_replies_and_inbox() {
     assert_eq!((out["matched"].as_i64(), out["unread"].as_i64()), (Some(1), Some(0)));
     let _ = admin_id;
 }
+
+#[tokio::test]
+async fn mcp_reads_and_writes_duration_properties() {
+    let t = &TestApp::new(69);
+    let (_, _, admin, project) = t.workspace("mcpdur").await;
+    let res = t.call("POST", &format!("/api/projects/{project}/fields"), Some(&admin), Some(json!({"name": "Effort", "kind": "duration"}))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    let mut scopes = full();
+    scopes["manage_properties"] = json!(true);
+    let (_, token) = make_token(t, &admin, scopes).await;
+    let key: String = t.exec(|db| db.query_row("SELECT identifier FROM projects WHERE id=?", [project], |r| r.get(0)).unwrap());
+    let stored = || -> String { t.exec(|db| db.query_row("SELECT v.value FROM task_field_values v JOIN fields f ON f.id=v.field_id WHERE f.name='Effort'", [], |r| r.get(0)).unwrap()) };
+
+    let (err, created) = tool(t, &token, "create_task", json!({"project": key, "title": "Timed", "properties": {"effort": "2h 30m"}})).await;
+    assert!(!err, "{created}");
+    assert_eq!(stored(), "150");
+    let task = created["key"].as_str().unwrap().to_string();
+    let (_, got) = tool(t, &token, "get_task", json!({"task": task})).await;
+    assert_eq!(got["properties"]["Effort"], "2h 30m", "{got}");
+
+    for (value, minutes) in [(json!(45), "45"), (json!("200h"), "12000"), (json!("1.5 h"), "90"), (json!(30.0), "30"), (json!("90"), "90")] {
+        let (err, out) = tool(t, &token, "update_task", json!({"task": task, "properties": {"Effort": value}})).await;
+        assert!(!err, "{value}: {out}");
+        assert_eq!(stored(), minutes, "{value}");
+    }
+    for value in [json!("soon"), json!(-5), json!(1.5), json!(true), json!("100001h"), json!(6_000_001)] {
+        let (err, msg) = tool(t, &token, "update_task", json!({"task": task, "properties": {"Effort": value}})).await;
+        assert!(err && msg.to_string().contains("duration"), "{value}: {msg}");
+    }
+    assert_eq!(stored(), "90");
+
+    let (err, out) = tool(t, &token, "create_property", json!({"project": key, "name": "Spent", "kind": "duration"})).await;
+    assert!(!err, "{out}");
+}

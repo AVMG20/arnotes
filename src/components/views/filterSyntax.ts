@@ -6,7 +6,7 @@ export const TRIGGERS: Record<string, TokenKind> = { '@': 'assignee', '#': 'labe
 export function tokenAt(text: string, caret: number): { kind: TokenKind; query: string; start: number; end: number } | null {
   const start = Math.max(text.lastIndexOf(' ', caret - 1) + 1, 0)
   const kind = TRIGGERS[text[start]]
-  if (!kind) return null
+  if (!kind || caret <= start) return null
   const space = text.indexOf(' ', start)
   const end = space === -1 ? text.length : space
   if (caret > end) return null

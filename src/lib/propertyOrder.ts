@@ -41,6 +41,16 @@ export function orderedProperties(project: Pick<Project, 'property_order'> | nul
   return result
 }
 
+/**
+ * Puts a reordered subset (`visible`) back into the `full` order: each slot held by a visible key
+ * takes the next one from `visible`, the rest (e.g. Cycle/Estimate while switched off) stay put.
+ */
+export function mergeVisibleOrder(full: string[], visible: string[]): string[] {
+  const shown = new Set(visible)
+  let i = 0
+  return full.map(k => (shown.has(k) ? visible[i++] : k))
+}
+
 /** Moves `key` by `dir` places, returning the new key order (unchanged at the ends). */
 export function moveKey(keys: string[], key: string, dir: -1 | 1): string[] {
   const from = keys.indexOf(key)

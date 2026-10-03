@@ -13,6 +13,7 @@ describe('tokenAt', () => {
   })
   it('ignores @/# inside a word', () => {
     expect(tokenAt('a@b', 3)).toBeNull()
+    expect(tokenAt('@ol', 0)).toBeNull() // caret before the @
     expect(tokenAt('issue#4', 7)).toBeNull()
   })
 })

@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
-import { Check, ExternalLink, Hash, Link2, Type } from '@lucide/vue'
+import { Check, ExternalLink, Hash, Link2, Timer, Type } from '@lucide/vue'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import type { Field, FieldValue } from '@/lib/types'
 import { dateLabel } from '@/lib/meta'
+import { formatDuration, parseDuration } from '@/lib/duration'
 import { cn } from '@/lib/utils'
 import OptionPicker from './OptionPicker.vue'
 import AssigneePicker from './AssigneePicker.vue'
@@ -20,13 +21,16 @@ const option = (id: unknown) => props.field.options.find(o => o.id === id)
 const selectOptions = computed(() => props.field.options.map(o => ({ value: o.id, label: o.label, color: o.color })))
 const multi = computed(() => (Array.isArray(value.value) ? value.value : []) as string[])
 
-// Free-text kinds (text / number / url) edit in a small popover input.
+// Free-text kinds (text / number / duration / url) edit in a small popover input.
 const editing = ref(false)
 const draft = ref('')
 const input = ref<HTMLInputElement>()
 function startEdit(open: boolean) {
   editing.value = open
-  if (open) { draft.value = value.value == null ? '' : String(value.value); nextTick(() => input.value?.focus()) }
+  if (open) {
+    draft.value = value.value == null ? '' : props.field.kind === 'duration' ? formatDuration(Number(value.value)) : String(value.value)
+    nextTick(() => input.value?.focus())
+  }
 }
 function commit() {
   const raw = draft.value.trim()
@@ -35,6 +39,11 @@ function commit() {
     const n = Number(raw)
     if (Number.isNaN(n)) return
     next = n
+  }
+  if (props.field.kind === 'duration' && raw) {
+    const minutes = parseDuration(raw)
+    if (minutes == null) return
+    next = minutes
   }
   if (props.field.kind === 'url' && raw && !/^(https?:\/\/|mailto:)/i.test(raw)) next = `https://${raw}`
   if (next !== value.value) emit('update:modelValue', next)
@@ -49,6 +58,7 @@ const display = computed(() => {
     return s.length > 26 ? `${s.slice(0, 16)}…${s.slice(-6)}` : s
   }
   if (props.field.kind === 'number') return Number(v).toLocaleString()
+  if (props.field.kind === 'duration') return formatDuration(Number(v))
   return String(v)
 })
 const trigger = computed(() => cn(
@@ -59,7 +69,15 @@ const safeHref = computed(() => {
   const v = String(value.value ?? '').trim()
   return /^(https?:\/\/|mailto:)/i.test(v) && !/[\u0000-\u001f]/.test(v) ? v : null
 })
-const TextIcon = computed(() =>({ number: Hash, url: Link2 } as Record<string, typeof Type>)[props.field.kind] ?? Type)
+const numeric = computed(() => props.field.kind === 'number' || props.field.kind === 'duration')
+const invalid = computed(() => {
+  const raw = draft.value.trim()
+  if (!raw) return null
+  if (props.field.kind === 'number' && Number.isNaN(Number(raw))) return 'Enter a number'
+  if (props.field.kind === 'duration' && parseDuration(raw) == null) return 'Enter a duration like 2h 30m'
+  return null
+})
+const TextIcon = computed(() =>({ number: Hash, duration: Timer, url: Link2 } as Record<string, typeof Type>)[props.field.kind] ?? Type)
 </script>
 
 <template>
@@ -103,23 +121,23 @@ const TextIcon = computed(() =>({ number: Hash, url: Link2 } as Record<string, t
     <span v-if="variant === 'chip'">{{ field.name }}</span>
   </button>
 
-  <!-- text / number / url -->
+  <!-- text / number / duration / url -->
   <Popover v-else :open="editing" @update:open="startEdit">
     <PopoverTrigger as-child :disabled="disabled" @click.stop>
-      <button type="button" :class="[trigger, 'min-w-0']" :disabled="disabled" :title="field.kind !== 'number' && value ? String(value) : field.name">
+      <button type="button" :class="[trigger, 'min-w-0']" :disabled="disabled" :title="!numeric && value ? String(value) : field.name">
         <TextIcon v-if="variant === 'chip'" class="size-3.5 shrink-0" />
-        <span v-if="display" :class="['truncate text-foreground', field.kind === 'number' && variant === 'cell' && 'ml-auto tabular-nums']">{{ display }}</span>
+        <span v-if="display" :class="['truncate text-foreground', numeric && variant === 'cell' && 'ml-auto tabular-nums']">{{ display }}</span>
         <span v-else-if="variant === 'chip'">{{ field.name }}</span>
         <a v-if="field.kind === 'url' && display && safeHref" :href="safeHref" target="_blank" rel="noopener noreferrer" class="shrink-0 text-faint hover:text-primary" @click.stop><ExternalLink class="size-3" /></a>
       </button>
     </PopoverTrigger>
     <PopoverContent align="start" class="w-64 p-1.5 shadow-pop" @click.stop>
       <form @submit.prevent="commit">
-        <input ref="input" v-model="draft" :type="field.kind === 'number' ? 'text' : 'text'" :inputmode="field.kind === 'number' ? 'decimal' : undefined"
-          :placeholder="field.kind === 'url' ? 'https://…' : field.name" class="h-8 w-full rounded-md border bg-transparent px-2 text-[13px] outline-none focus:border-ring"
+        <input ref="input" v-model="draft" type="text" :inputmode="field.kind === 'number' ? 'decimal' : undefined"
+          :placeholder="field.kind === 'url' ? 'https://…' : field.kind === 'duration' ? '2h 30m' : field.name" class="h-8 w-full rounded-md border bg-transparent px-2 text-[13px] outline-none focus:border-ring"
           @keydown.esc.stop="editing = false" @blur="commit" />
       </form>
-      <p v-if="field.kind === 'number' && draft && Number.isNaN(Number(draft))" class="px-1 pt-1 text-xs text-destructive">Enter a number</p>
+      <p v-if="invalid" class="px-1 pt-1 text-xs text-destructive">{{ invalid }}</p>
     </PopoverContent>
   </Popover>
 </template>

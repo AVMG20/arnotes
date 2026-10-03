@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ArrowRightLeft, ChevronLeft, ChevronRight, Copy, LayoutTemplate, Link2, ListChecks, MoreHorizontal, Pin, PinOff, Trash2, X } from '@lucide/vue'
+import { ArrowRightLeft, Check, ChevronLeft, ChevronRight, Copy, LayoutTemplate, Link2, ListChecks, MoreHorizontal, Pin, PinOff, Trash2, X } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
@@ -11,13 +11,13 @@ import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import ProjectIcon from '@/components/ProjectIcon.vue'
 import TaskDetail from '@/components/task/TaskDetail.vue'
 import TaskWatchers from '@/components/task/TaskWatchers.vue'
-import { taskKey } from '@/lib/meta'
+import { isClosed, taskKey } from '@/lib/meta'
 import { taskChecklist } from '@/lib/taskDescription'
-import { blockedTaskIds } from '@/stores/states'
+import { blockedTaskIds, markTaskDone } from '@/stores/states'
 import { isNarrow } from '@/lib/viewport'
 import type { Member } from '@/lib/types'
 import {
-  canEditTask, deleteTask, editableProjects, isPendingTask, member, openTaskInProject, peekTaskId, project, stepTask, taskById, taskUrl, viewTasks,
+  canEditTask, deleteTask, doneButtonEnabled, editableProjects, isPendingTask, member, openTaskInProject, peekTaskId, project, stepTask, taskById, taskUrl, viewTasks,
 } from '@/stores/workspace'
 import { duplicateTask, requestMove, requestSaveTemplate } from '@/stores/transfer'
 import { viewersOf } from '@/stores/realtime'
@@ -144,6 +144,9 @@ const viewers = computed(() => (task.value ? viewersOf(task.value.id).map(id => 
               </TooltipTrigger>
               <TooltipContent side="bottom"><span class="font-medium">Viewing now</span> · {{ viewers.map(v => v.name).join(', ') }}</TooltipContent>
             </Tooltip>
+            <button v-if="doneButtonEnabled && canEdit && !isClosed(task.status)" type="button" title="Mark as done"
+              class="mr-0.5 flex h-7 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              @click="markTaskDone(task)"><Check class="size-3.5" /><span class="hidden sm:inline">Done</span></button>
             <TaskWatchers v-if="!pending" :task="task" class="mr-0.5" />
             <button v-if="!pending" type="button" class="grid size-7 place-items-center rounded-md text-faint hover:bg-accent hover:text-foreground" title="Copy link" @click="copyLink"><Link2 class="size-4" /></button>
             <div v-if="hasSiblings" class="flex items-center">

@@ -7,7 +7,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 ## 1. User requests (U)
 - [x] Big redesign: dense, bold, modern Plane/Linear look; small headers; no subtitles; no "% complete" (U)
 - [x] Use shadcn-vue components wherever possible (U)
-- [x] Custom project properties (text, number, select, multi-select, date, checkbox, url, person) (U)
+- [x] Custom project properties (text, number, duration, select, multi-select, date, checkbox, url, person) (U)
 - [x] Project icons: bare coloured glyph, no background, bigger icon set (U)
 - [x] Docker + docker-compose for Coolify (`Dockerfile`, `docker-compose.yml`, `DEPLOY.md`) (U) — image build still to be verified with Docker running
 - [x] Changelog so agents don't redo fixes (`docs/CHANGELOG.md`) (U)

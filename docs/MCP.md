@@ -108,7 +108,7 @@ are limited to http/https/mailto, `#tags` stay plain text, mentions come out as 
 | `unlink_tasks {task, other}` | changes | Remove the link between two tasks, whichever direction it was made in |
 | `list_cycles {project, include_completed?}` | Cycles on | Cycles (sprints) with dates, status (current / upcoming / ended / completed), open/closed task counts and points |
 | `create_cycle {project, name, start_date, end_date}` | changes + Cycles on | New cycle; put tasks in it with `cycle` on create/update_task (name, id, `current` or `next`; `null` takes a task out) |
-| `create_property {project, name, kind, options?}` | changes + custom properties | Add a custom property (text, number, select, multi_select, date, checkbox, url, person) to a project |
+| `create_property {project, name, kind, options?}` | changes + custom properties | Add a custom property (text, number, duration, select, multi_select, date, checkbox, url, person) to a project |
 | `create_project {name, description?, key?, color?, icon?}` | changes + all projects | New project with the default states; you become its admin (Admins/Members only) |
 | `list_notes {query?, tags?, limit?}` | notes | Notes, newest first (full-text `query`) |
 | `get_note {note}` | notes | Note as Markdown, with its comments (id, author, quote, text, resolved) |
@@ -119,7 +119,8 @@ are limited to http/https/mailto, `#tags` stay plain text, mentions come out as 
 
 Custom properties: `properties: {"Asana": "https://…", "Branch": "ASANA-123", "Team": "Design", "Reviewer": "me", "Blocked": true, "Hours": null}` —
 keys are property names (case-insensitive) or ids, values the human form `get_task` shows (select / multi-select by
-option label, person by name / email / `me`, dates `YYYY-MM-DD`); `null` clears, properties not named stay as they
+option label, person by name / email / `me`, dates `YYYY-MM-DD`, durations `"2h 30m"` / `"45m"` / `"1.5h"` or a number of
+minutes, also as a unit-less string like `"90"`); `null` clears, properties not named stay as they
 are. `list_projects` lists each project's properties with their kind and options.
 
 **Cycles** are a per-workspace switch (Workspace settings). While it is off, `list_cycles` / `create_cycle` and the `cycle`

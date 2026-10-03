@@ -82,3 +82,45 @@ async fn property_order_permissions_validation_and_deleted_fields() {
     assert_eq!(put(&admin, json!({"order":[]})).await.status, StatusCode::OK);
     assert_eq!(order_in_snapshot(&admin).await, Value::Null);
 }
+
+#[tokio::test]
+async fn hidden_properties_permissions_validation_and_deleted_fields() {
+    let t = &TestApp::new(255);
+    let (group, _, admin, project) = t.workspace("phidden").await;
+    let editor = t.member("editor", "editor@phidden.example", None);
+    t.join(group, editor, "Member");
+    t.grant(project, editor, "editor");
+    let editor_cookie = t.session(editor, Some(group));
+    let field = t.call("POST", &format!("/api/projects/{project}/fields"), Some(&admin), Some(json!({"name":"Branch","kind":"text"}))).await.body["id"].as_i64().unwrap();
+    let uri = format!("/api/projects/{project}/hidden-properties");
+    let hidden_in_snapshot = || async {
+        let ws = t.call("GET", "/api/workspace", Some(&admin), None).await;
+        ws.body["projects"].as_array().unwrap().iter().find(|p| p["id"] == project).unwrap()["hidden_properties"].clone()
+    };
+
+    assert_eq!(hidden_in_snapshot().await, json!([]), "nothing hidden by default");
+    let body = json!({"hidden":["estimate", format!("field:{field}")]});
+    assert_eq!(t.call("PUT", &uri, Some(&editor_cookie), Some(body.clone())).await.status, StatusCode::FORBIDDEN);
+    for bad in [json!({"hidden":["bogus"]}), json!({"hidden":["status","status"]}), json!({"hidden":["field:9999999"]})] {
+        assert_eq!(t.call("PUT", &uri, Some(&admin), Some(bad.clone())).await.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let res = t.call("PUT", &uri, Some(&admin), Some(body.clone())).await;
+    assert_eq!((res.status, res.body["hidden_properties"].clone()), (StatusCode::OK, body["hidden"].clone()));
+    assert_eq!(hidden_in_snapshot().await, body["hidden"]);
+
+    // A deleted field drops out; null shows everything again.
+    assert!(t.call("DELETE", &format!("/api/fields/{field}"), Some(&admin), None).await.status.is_success());
+    assert_eq!(hidden_in_snapshot().await, json!(["estimate"]));
+
+    // Per-key toggles apply against the stored list (no lost updates between quick toggles).
+    let res = t.call("PUT", &uri, Some(&admin), Some(json!({"key":"priority","hide":true}))).await;
+    assert_eq!((res.status, res.body["hidden_properties"].clone()), (StatusCode::OK, json!(["estimate", "priority"])));
+    assert_eq!(t.call("PUT", &uri, Some(&admin), Some(json!({"key":"estimate","hide":false}))).await.body["hidden_properties"], json!(["priority"]));
+    assert_eq!(t.call("PUT", &uri, Some(&admin), Some(json!({"key":"priority","hide":true}))).await.body["hidden_properties"], json!(["priority"]), "idempotent");
+    assert_eq!(t.call("PUT", &uri, Some(&admin), Some(json!({"key":"bogus","hide":true}))).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(t.call("PUT", &uri, Some(&admin), Some(json!({"key":"priority"}))).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(t.call("PUT", &uri, Some(&editor_cookie), Some(json!({"key":"status","hide":true}))).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(hidden_in_snapshot().await, json!(["priority"]));
+    assert_eq!(t.call("PUT", &uri, Some(&admin), Some(json!({"hidden":null}))).await.status, StatusCode::OK);
+    assert_eq!(hidden_in_snapshot().await, json!([]));
+}

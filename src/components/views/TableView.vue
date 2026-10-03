@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { isNarrow } from '@/lib/viewport'
-import { computed, nextTick, onUnmounted, reactive, ref } from 'vue'
+import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import { ChevronDown, ChevronUp, Columns3, Table2 } from '@lucide/vue'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -15,7 +15,7 @@ import CyclePicker from '@/components/props/CyclePicker.vue'
 import { estimateScale } from '@/stores/cycles'
 import { isClosed, isOverdue, taskKey } from '@/lib/meta'
 import type { Field, FieldValue } from '@/lib/types'
-import { activeProject, canAdminProject, canEdit, createTask, cyclesEnabled, data, fieldsFor, filters, isFreshTask, newTask, peekTaskId, propertiesFor, tempIdOf, updateTask, viewTasks } from '@/stores/workspace'
+import { activeProject, canAdminProject, canEdit, createTask, cyclesEnabled, data, fieldsFor, filters, hiddenPropertiesFor, isFreshTask, newTask, peekTaskId, propertiesFor, tempIdOf, updateTask, viewTasks } from '@/stores/workspace'
 import { RENDER_PAGE, useRenderLimit } from './renderLimit'
 import AddFieldPopover from './AddFieldPopover.vue'
 import FieldHeaderMenu from './FieldHeaderMenu.vue'
@@ -47,20 +47,25 @@ function toggleColumnVisible(key: string) {
   persistPrefs()
 }
 // Column order = the project's property order (Project settings → Properties); the title column stays first.
-// Estimate column only while the project uses estimates (stores/cycles.ts).
-const propertyEntries = computed(() => propertiesFor(activeProject.value?.id).filter(e => e.key !== 'cycle' || cyclesEnabled.value))
-const visibleColumns = computed(() => propertyEntries.value.filter(e => !hidden.value.has(e.key) && (e.key !== 'estimate' || estimateScale(activeProject.value?.id) !== 'off')))
+// Estimate column only while the project uses estimates (stores/cycles.ts). Properties the project
+// hides (Project settings → Properties) never get a column; per-user hiding comes on top.
+const propertyEntries = computed(() => propertiesFor(activeProject.value?.id).filter(e => (e.key !== 'cycle' || cyclesEnabled.value) && (e.key !== 'estimate' || estimateScale(activeProject.value?.id) !== 'off')))
+const projectHidden = computed(() => hiddenPropertiesFor(activeProject.value?.id))
+const visibleColumns = computed(() => propertyEntries.value.filter(e => !hidden.value.has(e.key) && !projectHidden.value.has(e.key)))
 
 function minWidthOf(key: string) {
   return key === 'title' ? TITLE_COLUMN.minWidth : (BUILTIN_COLUMNS.find(c => c.key === key)?.minWidth ?? FIELD_MIN_WIDTH)
 }
 function widthOf(key: string) {
-  // Phones: keep the sticky title column narrow so the other columns stay reachable by horizontal scroll.
+  // Phones: keep the title column narrow so the other columns show next to it.
   if (key === 'title' && isNarrow.value) return Math.min(widths.title ?? TITLE_COLUMN.defaultWidth, 168)
   if (widths[key] != null) return widths[key]
   if (key === 'title') return TITLE_COLUMN.defaultWidth
   return BUILTIN_COLUMNS.find(c => c.key === key)?.defaultWidth ?? FIELD_DEFAULT_WIDTH
 }
+// Explicit table width = sum of the columns: a fixed-layout table with `width: auto` shrinks to the
+// viewport and scales every column down, so resizing (above all the title) would seem to do nothing.
+const tableWidth = computed(() => (canEdit.value ? 44 : 0) + widthOf('title') + visibleColumns.value.reduce((sum, c) => sum + widthOf(c.key), 0) + 80)
 let resizing: { key: string; startX: number; startWidth: number } | null = null
 function startResize(e: MouseEvent, key: string) {
   e.preventDefault()
@@ -87,6 +92,8 @@ function toggleSort(key: string) {
   else if (sort.dir === 'asc') sort.dir = 'desc'
   else sort.key = null
 }
+// A column hidden while sorted by it (here or in Project settings) has no header left to clear the sort.
+watch(visibleColumns, cols => { if (sort.key && sort.key !== 'title' && !cols.some(c => c.key === sort.key)) sort.key = null })
 const sortedTasks = computed(() => sortTasks(viewTasks.value, sort, data.value.members, fields.value))
 // Render at most 20 rows (+ "Show more"); filters/search/sort still run over every task.
 const limit = useRenderLimit(() => [activeProject.value?.id, JSON.stringify(filters), JSON.stringify(sort)])
@@ -130,9 +137,9 @@ function submitAdd() {
 
   <div v-else class="relative flex h-full min-h-0 flex-col">
     <div class="h-full overflow-auto">
-      <table class="border-collapse text-[13px]" style="table-layout: fixed;">
+      <table class="border-collapse text-[13px]" :style="{ tableLayout: 'fixed', width: tableWidth + 'px' }">
         <colgroup>
-          <col v-if="canEdit" style="width: 32px" />
+          <col v-if="canEdit" style="width: 44px" />
           <col :style="{ width: widthOf('title') + 'px' }" />
           <col v-for="c in visibleColumns" :key="c.key" :style="{ width: widthOf(c.key) + 'px' }" />
           <col style="width: 40px" />
@@ -140,12 +147,12 @@ function submitAdd() {
         </colgroup>
         <thead>
           <tr class="h-9">
-            <th v-if="canEdit" class="sticky top-0 left-0 z-30 border-b border-r bg-background p-0">
+            <th v-if="canEdit" class="sticky top-0 z-30 border-b border-r bg-background p-0">
               <div class="flex h-full items-center justify-center">
                 <Checkbox :model-value="headerCheckState" aria-label="Select all" @update:model-value="toggleSelectAll" />
               </div>
             </th>
-            <th class="sticky top-0 z-30 border-b border-r bg-background p-0" :class="canEdit ? 'left-8' : 'left-0'">
+            <th class="sticky top-0 z-30 border-b border-r bg-background p-0">
               <button type="button" class="flex h-full w-full items-center gap-1 px-3 text-left text-xs font-medium text-muted-foreground hover:text-foreground" @click="toggleSort('title')">
                 <span class="flex-1 truncate">Task</span>
                 <ChevronUp v-if="sort.key === 'title' && sort.dir === 'asc'" class="size-3 shrink-0" />
@@ -180,25 +187,27 @@ function submitAdd() {
                 </PopoverTrigger>
                 <PopoverContent align="end" class="w-56 p-1.5 shadow-pop">
                   <p class="section-label px-1.5 pb-1 pt-0.5">Show columns</p>
-                  <label v-for="c in propertyEntries" :key="c.key" class="menu-item cursor-pointer justify-between">
-                    <span class="truncate">{{ c.label }}</span>
-                    <Checkbox :model-value="!hidden.has(c.key)" @update:model-value="toggleColumnVisible(c.key)" />
-                  </label>
+                  <template v-for="c in propertyEntries" :key="c.key">
+                    <label v-if="!projectHidden.has(c.key)" class="menu-item cursor-pointer justify-between">
+                      <span class="truncate">{{ c.label }}</span>
+                      <Checkbox :model-value="!hidden.has(c.key)" @update:model-value="toggleColumnVisible(c.key)" />
+                    </label>
+                  </template>
+                  <p v-if="propertyEntries.some(c => projectHidden.has(c.key))" class="px-1.5 pt-1.5 pb-0.5 text-[11px] text-faint">Properties hidden in Project settings → Properties aren't listed.</p>
                 </PopoverContent>
               </Popover>
             </th>
           </tr>
         </thead>
         <tbody class="props-quiet">
-          <tr v-for="t in limit.visible('table', sortedTasks)" :key="tempIdOf(t.id) ?? t.id" class="group h-9" :class="[peekTaskId !== t.id && 'hover:bg-hover', isFreshTask(t.id) && 'row-fresh']">
-            <td v-if="canEdit" class="sticky left-0 z-10 border-b border-r p-0" :class="peekTaskId === t.id ? 'bg-selected' : 'bg-background group-hover:bg-hover'">
+          <tr v-for="t in limit.visible('table', sortedTasks)" :key="tempIdOf(t.id) ?? t.id" class="group h-9" :class="[peekTaskId === t.id ? 'bg-selected' : 'hover:bg-hover', isFreshTask(t.id) && 'row-fresh']">
+            <td v-if="canEdit" class="border-b border-r p-0">
               <button type="button" class="flex h-full w-full items-center justify-center" @click.stop="handleSelectClick($event, t.id, visibleIds)">
                 <Checkbox :model-value="isSelected(t.id)" class="pointer-events-none" :class="isSelected(t.id) ? '' : 'opacity-0 group-hover:opacity-100'" />
               </button>
             </td>
             <td
-              class="sticky z-10 cursor-pointer overflow-hidden border-b border-r px-3"
-              :class="[peekTaskId === t.id ? 'bg-selected' : 'bg-background group-hover:bg-hover', canEdit ? 'left-8' : 'left-0']"
+              class="cursor-pointer overflow-hidden border-b border-r px-3"
               @click="peekTaskId = t.id"
             >
               <div class="flex items-center gap-2 overflow-hidden">
@@ -230,8 +239,8 @@ function submitAdd() {
             </td>
           </tr>
           <tr class="h-9">
-            <td v-if="canEdit" class="sticky left-0 z-10 border-r bg-background" />
-            <td class="sticky z-10 border-r bg-background px-3" :class="canEdit ? 'left-8' : 'left-0'">
+            <td v-if="canEdit" class="border-r" />
+            <td class="border-r px-3">
               <form v-if="adding" @submit.prevent="submitAdd">
                 <input ref="addInputEl" v-model="addValue" class="h-9 w-full bg-transparent text-[13px] outline-none placeholder:text-faint" placeholder="Task title, press Enter" @keydown.esc="adding = false" />
               </form>

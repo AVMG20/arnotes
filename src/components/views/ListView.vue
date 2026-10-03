@@ -12,7 +12,7 @@ import type { Task, TaskCreate } from '@/lib/types'
 import StateMenu from '@/components/states/StateMenu.vue'
 import StateName from '@/components/states/StateName.vue'
 import AddStateColumn from '@/components/states/AddStateColumn.vue'
-import { activeProject, assigneePeople, canAdminProject, canEdit, createTask, data, filters, groupBy, isFreshTask, newTask, peekTaskId, subtasksOf, tempIdOf, updateTask, viewTasks } from '@/stores/workspace'
+import { activeProject, assigneePeople, canAdminProject, canEdit, createTask, data, filters, groupBy, hiddenPropertiesFor, isFreshTask, newTask, peekTaskId, subtasksOf, tempIdOf, updateTask, viewTasks } from '@/stores/workspace'
 import { RENDER_PAGE, useRenderLimit } from './renderLimit'
 import { groupTasks, type TaskGroup } from './grouping'
 import { useDragReorder } from './dragReorder'
@@ -183,7 +183,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
                     <ChevronRight class="size-3 transition-transform" :class="isExpanded(task.id) && 'rotate-90'" />
                   </button>
                   <span v-else class="w-4 shrink-0" />
-                  <StatusPicker :model-value="task.state_id" :project-id="task.project_id" :status="task.status" :task-id="task.id" compact :disabled="!canEdit" @update:model-value="v => updateTask(task.id, { state_id: v })" />
+                  <StatusPicker v-if="!hiddenPropertiesFor(task.project_id).has('status')" :model-value="task.state_id" :project-id="task.project_id" :status="task.status" :task-id="task.id" compact :disabled="!canEdit" @update:model-value="v => updateTask(task.id, { state_id: v })" />
                   <span class="min-w-0 flex-1 truncate text-[13px]" :class="isClosed(task.status) && 'text-muted-foreground line-through decoration-faint'">{{ task.title }}</span>
                   <span v-if="subtaskLabel(task.id)" class="shrink-0 text-[11px] tabular-nums text-faint">{{ subtaskLabel(task.id) }}</span>
                   <TaskRowProps :task="task" :hide-cycle="hideCycle" />
@@ -210,7 +210,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
                       <span class="task-key flex w-14 shrink-0 justify-end">{{ taskKey(sub, activeProject ?? undefined) }}</span>
                       <!-- tree line under the parent's disclosure chevron; indents the sub-task by one step -->
                       <span class="relative h-full w-8 shrink-0" aria-hidden="true"><span class="absolute left-2 top-0 h-full w-px bg-border" /></span>
-                      <StatusPicker :model-value="sub.state_id" :project-id="sub.project_id" :status="sub.status" :task-id="sub.id" compact :disabled="!canEdit" @update:model-value="v => updateTask(sub.id, { state_id: v })" />
+                      <StatusPicker v-if="!hiddenPropertiesFor(sub.project_id).has('status')" :model-value="sub.state_id" :project-id="sub.project_id" :status="sub.status" :task-id="sub.id" compact :disabled="!canEdit" @update:model-value="v => updateTask(sub.id, { state_id: v })" />
                       <span class="min-w-0 flex-1 truncate text-[13px]" :class="isClosed(sub.status) && 'text-muted-foreground line-through decoration-faint'">{{ sub.title }}</span>
                       <TaskRowProps :task="sub" :hide-cycle="hideCycle" />
                     </div>

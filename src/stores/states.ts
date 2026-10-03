@@ -3,7 +3,7 @@ import { toast } from 'vue-sonner'
 import { del, post, put } from '@/lib/api'
 import { categoryOfStatus, isClosed, isClosedCategory, statusMeta, statusOfCategory } from '@/lib/meta'
 import type { ProjectState, RelationKind, StateCategory, Status, Task, TaskRelation } from '@/lib/types'
-import { activeProjectId, data, filters, refresh, taskById } from './workspace'
+import { activeProjectId, data, filters, refresh, taskById, updateTask } from './workspace'
 
 /*
  * Custom workflow states per project + task relations (server: states.rs, docs/openapi.yml → "Workflow states", "Task relations").
@@ -43,6 +43,11 @@ export function stateMeta(task: { status: Status; state_id?: number | null } | n
 export function stateForCategory(projectId: number, category: StateCategory): ProjectState | undefined {
   const list = statesFor(projectId)
   return list.find(s => s.category === category) ?? list.find(s => isClosedCategory(s.category) === isClosedCategory(category)) ?? list[0]
+}
+/** Move a task to done: its project's first 'completed' state (legacy status 'done' when the project has none). */
+export function markTaskDone(task: Pick<Task, 'id' | 'project_id'>) {
+  const done = statesFor(task.project_id).find(s => s.category === 'completed')
+  return updateTask(task.id, done ? { state_id: done.id } : { status: 'done' })
 }
 /** Tasks of a project currently in a state. */
 export const taskCountInState = (stateId: number) => data.value.tasks.filter(t => t.state_id === stateId).length

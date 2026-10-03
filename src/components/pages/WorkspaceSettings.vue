@@ -13,7 +13,7 @@ import { PALETTE, timeAgo } from '@/lib/meta'
 import HexColorInput from '@/components/HexColorInput.vue'
 import WorkspaceAgents from '@/components/pages/WorkspaceAgents.vue'
 import WorkspaceAiSettings from '@/components/pages/WorkspaceAiSettings.vue'
-import { archivedProjects, cyclesEnabled, data, deleteLabel, deleteProject, deleteWorkspace, createLabel, isAdmin, leaveWorkspace, loadArchivedProjects, renameGroup, restoreProject, setCyclesEnabled, updateLabel } from '@/stores/workspace'
+import { archivedProjects, cyclesEnabled, data, deleteLabel, deleteProject, deleteWorkspace, createLabel, doneButtonEnabled, isAdmin, leaveWorkspace, loadArchivedProjects, renameGroup, restoreProject, setCyclesEnabled, setDoneButtonEnabled, updateLabel } from '@/stores/workspace'
 
 const nameDraft = ref(data.value.group.name)
 function saveName() {
@@ -97,6 +97,10 @@ async function addLabel() {
         <label class="flex min-h-12 cursor-pointer items-center justify-between gap-3 rounded-lg border px-3 py-2">
           <span class="min-w-0 text-[13px]">Cycles <span class="text-muted-foreground">— time-boxed sprints with burndown</span></span>
           <Switch :model-value="cyclesEnabled" @update:model-value="setCyclesEnabled(!!$event)" />
+        </label>
+        <label class="mt-2 flex min-h-12 cursor-pointer items-center justify-between gap-3 rounded-lg border px-3 py-2">
+          <span class="min-w-0 text-[13px]">Done button <span class="text-muted-foreground">— Show a Done button in the task panel header</span></span>
+          <Switch :model-value="doneButtonEnabled" @update:model-value="setDoneButtonEnabled(!!$event)" />
         </label>
       </section>
 

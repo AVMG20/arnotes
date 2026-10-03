@@ -489,3 +489,47 @@ async fn archived_projects_have_no_transfer_endpoints() {
     assert_eq!(t.call("POST", &format!("/api/projects/{p2}/restore"), Some(&admin), Some(json!({}))).await.status, StatusCode::OK);
     assert_eq!(t.call("GET", &format!("/api/projects/{p2}/export?format=csv"), Some(&admin), None).await.status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn duration_property_validates_and_round_trips_through_csv() {
+    let t = &TestApp::new(68);
+    let (_, _, admin, p1) = t.workspace("dur").await;
+    let spent = field(t, &admin, p1, "Time spent", "duration", &[]).await;
+    assert_eq!(spent["kind"], "duration");
+    let fid = spent["id"].as_i64().unwrap().to_string();
+    let task = create(t, &admin, json!({"project_id":p1,"title":"Timed","fields":{&fid: 150}})).await;
+    assert_eq!(task["fields"][&fid], 150);
+    let id = task["id"].as_i64().unwrap();
+
+    // Only whole, non-negative minutes up to 100 000 h are stored.
+    for v in [json!(-1), json!(1.5), json!("2h"), json!(true), json!([1]), json!(6_000_001)] {
+        let res = t.call("PATCH", &format!("/api/tasks/{id}"), Some(&admin), Some(json!({"fields": {&fid: v}}))).await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST, "{v}: {:?}", res.body);
+    }
+    let res = t.call("PATCH", &format!("/api/tasks/{id}"), Some(&admin), Some(json!({"fields": {&fid: 12_000}}))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    let event: String = t.exec(|db| db.query_row("SELECT content FROM task_updates WHERE task_id=? AND kind='event' ORDER BY id DESC LIMIT 1", [id], |r| r.get(0)).unwrap());
+    assert_eq!(event, "set Time spent to 200h");
+    let res = t.call("PATCH", &format!("/api/tasks/{id}"), Some(&admin), Some(json!({"fields": {&fid: 150}}))).await;
+    assert_eq!(res.status, StatusCode::OK);
+
+    // Export shows the human form; importing it (and other spellings) gives minutes back.
+    let csv = t.call("GET", &format!("/api/projects/{p1}/export?format=csv"), Some(&admin), None).await.body.as_str().unwrap().to_string();
+    let rows = tests_parse_csv(&csv);
+    assert_eq!(rows[0].last().map(String::as_str), Some("Time spent"));
+    assert_eq!(rows[1].last().map(String::as_str), Some("2h 30m"));
+    let json_export = t.call("GET", &format!("/api/projects/{p1}/export?format=json"), Some(&admin), None).await;
+    assert_eq!(json_export.body["tasks"][0]["fields"]["Time spent"], "2h 30m");
+
+    let p2 = project(t, &admin, "Copy").await;
+    let target = field(t, &admin, p2, "Time spent", "duration", &[]).await["id"].as_i64().unwrap().to_string();
+    // "90" has no unit (bare minutes from another tool?) and is rejected rather than read as 90h.
+    let import = "Title,Time spent\nA,2h 30m\nB,45m\nC,1.5h\nD,2:15\nE,3h\nF,\nG,soon\nH,90\n";
+    let res = t.call("POST", &format!("/api/projects/{p2}/import"), Some(&admin), Some(json!({"csv":import,"mapping":{"title":0,"fields":{&target:1}}}))).await;
+    assert_eq!((res.status, res.body["created"].as_i64(), res.body["skipped"].as_i64()), (StatusCode::OK, Some(6), Some(2)), "{:?}", res.body);
+    assert!(res.body["errors"][1]["message"].as_str().unwrap().contains("unit"), "{:?}", res.body);
+    assert!(res.body["errors"][0]["message"].as_str().unwrap().contains("duration"), "{:?}", res.body);
+    let ws = t.call("GET", "/api/workspace", Some(&admin), None).await;
+    let value = |title: &str| ws.body["tasks"].as_array().unwrap().iter().find(|x| x["title"] == title).unwrap()["fields"].get(&target).cloned();
+    assert_eq!(["A", "B", "C", "D", "E", "F"].map(value), [Some(json!(150)), Some(json!(45)), Some(json!(90)), Some(json!(135)), Some(json!(180)), None]);
+}

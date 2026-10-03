@@ -171,3 +171,30 @@ async fn cycles_workspace_toggle() {
     let res = t.call("PUT", &uri, Some(&admin), Some(json!({"cycles_enabled":false}))).await;
     assert_eq!((res.status, res.body["cycles_enabled"].clone(), res.body["name"].clone()), (StatusCode::OK, json!(false), json!("Renamed")));
 }
+
+#[tokio::test]
+async fn done_button_workspace_toggle() {
+    let t = &TestApp::new(44);
+    let (group, _, admin, _) = t.workspace("donebtn").await;
+    let member = t.member("plain", "plain@donebtn.example", None);
+    t.join(group, member, "Member");
+    let member_cookie = t.session(member, Some(group));
+    let uri = format!("/api/groups/{group}");
+
+    // On by default, in the snapshot and in the groups list.
+    assert_eq!(t.call("GET", "/api/workspace", Some(&admin), None).await.body["group"]["done_button"], json!(true));
+    assert_eq!(t.call("GET", "/api/groups", Some(&admin), None).await.body["groups"][0]["done_button"], json!(true));
+
+    // Non-admins cannot change it.
+    assert_eq!(t.call("PUT", &uri, Some(&member_cookie), Some(json!({"done_button":false}))).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(t.call("GET", "/api/workspace", Some(&member_cookie), None).await.body["group"]["done_button"], json!(true));
+
+    // Admin toggles off; it persists and leaves cycles untouched.
+    let res = t.call("PUT", &uri, Some(&admin), Some(json!({"done_button":false}))).await;
+    assert_eq!((res.status, res.body["done_button"].clone(), res.body["cycles_enabled"].clone()), (StatusCode::OK, json!(false), json!(false)), "{:?}", res.body);
+    assert_eq!(t.call("GET", "/api/workspace", Some(&member_cookie), None).await.body["group"]["done_button"], json!(false));
+    let res = t.call("PUT", &uri, Some(&admin), Some(json!({"name":"Renamed"}))).await;
+    assert_eq!((res.status, res.body["done_button"].clone()), (StatusCode::OK, json!(false)));
+    let res = t.call("PUT", &uri, Some(&admin), Some(json!({"done_button":true}))).await;
+    assert_eq!((res.status, res.body["done_button"].clone()), (StatusCode::OK, json!(true)));
+}

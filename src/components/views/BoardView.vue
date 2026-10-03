@@ -4,7 +4,7 @@ import { KanbanSquare, Paperclip, Plus, Triangle } from '@lucide/vue'
 import StatusIcon from '@/components/props/StatusIcon.vue'
 import { isClosed, isClosedCategory, taskKey } from '@/lib/meta'
 import type { GroupBy } from '@/lib/types'
-import { activeProject, assigneePeople, canAdminProject, canEdit, createTask, data, filters, groupBy, isFreshTask, newTask, peekTaskId, tempIdOf, viewTasks } from '@/stores/workspace'
+import { activeProject, assigneePeople, canAdminProject, canEdit, createTask, data, filters, groupBy, hiddenPropertiesFor, isFreshTask, newTask, peekTaskId, tempIdOf, viewTasks } from '@/stores/workspace'
 import { RENDER_PAGE, useRenderLimit } from './renderLimit'
 import { statesFor } from '@/stores/states'
 import { cyclesFor, estimateScale } from '@/stores/cycles'
@@ -124,7 +124,7 @@ const { onDragStart, onItemDragOver, onGroupDragOver, onDrop, resetDrag, isDropB
               >
                 <div class="mb-1.5 flex items-center justify-between gap-2">
                   <span class="task-key">{{ taskKey(task, activeProject ?? undefined) }}</span>
-                  <StatusIcon :status="task.status" :state-id="task.state_id" :task-id="task.id" />
+                  <StatusIcon v-if="!hiddenPropertiesFor(task.project_id).has('status')" :status="task.status" :state-id="task.state_id" :task-id="task.id" />
                 </div>
                 <p class="mb-2 line-clamp-2 font-medium" :class="isClosed(task.status) && 'text-muted-foreground line-through decoration-faint'">{{ task.title }}</p>
                 <p v-if="subtaskLabel(task.id) || task.attachments" class="mb-1.5 flex items-center gap-2 text-[11px] tabular-nums text-faint">

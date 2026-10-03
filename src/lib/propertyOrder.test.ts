@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { BUILTIN_PROPERTIES, moveKey, moveKeyTo, orderedProperties } from './propertyOrder'
+import { BUILTIN_PROPERTIES, mergeVisibleOrder, moveKey, moveKeyTo, orderedProperties } from './propertyOrder'
 import type { Field } from './types'
 
 const field = (id: number, name: string, position = id): Field => ({ id, project_id: 1, name, kind: 'text', options: [], position })
@@ -51,5 +51,13 @@ describe('moving keys', () => {
     expect(moveKeyTo(list, 'a', 'c', true)).toEqual(['b', 'c', 'a', 'd'])
     expect(moveKeyTo(list, 'd', 'a', false)).toEqual(['d', 'a', 'b', 'c'])
     expect(moveKeyTo(list, 'a', 'a', true)).toBe(list)
+  })
+})
+
+describe('mergeVisibleOrder', () => {
+  it('reorders visible keys and keeps the others in place', () => {
+    expect(mergeVisibleOrder(['status', 'estimate', 'priority', 'cycle', 'labels'], ['labels', 'status', 'priority']))
+      .toEqual(['labels', 'estimate', 'status', 'cycle', 'priority'])
+    expect(mergeVisibleOrder(['a', 'b'], ['b', 'a'])).toEqual(['b', 'a'])
   })
 })
