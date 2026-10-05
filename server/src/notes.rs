@@ -144,7 +144,7 @@ const ORPHAN_GRACE: &str = "-24 hours";
 /// Two-phase, so a file is never deleted on a single observation: a pass marks unreferenced files
 /// (`unreferenced_since`), clears the mark when a reference is back, and deletes files marked
 /// more than 24 h ago. "Referenced" is checked everywhere a note image may have been pasted: every note
-/// (incl. trashed ones), task descriptions, private descriptions, comments and task updates.
+/// (incl. trashed ones), task descriptions, comments and task updates.
 /// Runs on the writer connection, so no write can slip in between the scan and the delete.
 /// Attachments of trashed notes are left to the trash purge.
 pub fn purge_orphaned_attachments(db: &Connection) -> rusqlite::Result<usize> {
@@ -154,7 +154,7 @@ pub fn purge_orphaned_attachments(db: &Connection) -> rusqlite::Result<usize> {
         .query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     if candidates.is_empty() { return Ok(0); }
     let mut referenced = std::collections::HashSet::new();
-    for (table, column) in [("notes", "content"), ("tasks", "description"), ("task_private_descriptions", "content"), ("comments", "content"), ("task_updates", "content")] {
+    for (table, column) in [("notes", "content"), ("tasks", "description"), ("comments", "content"), ("task_updates", "content")] {
         let mut stmt = db.prepare(&format!("SELECT {column} FROM {table} WHERE instr({column}, '/api/note-attachments/') > 0"))?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {

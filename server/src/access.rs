@@ -140,9 +140,11 @@ pub fn grant_lead(db: &Connection, group_id: i64, project_id: i64, lead_id: i64)
     Ok(())
 }
 
-/// Member became a workspace Client: every project row of this group drops to viewer.
+/// Member became a workspace Client: every project row of this group drops to viewer, and their
+/// notifications about private comments (employees only, comments.rs) go.
 pub fn clamp_client(db: &Connection, group_id: i64, member_id: i64) -> rusqlite::Result<()> {
     db.execute("UPDATE project_members SET role='viewer' WHERE member_id=? AND project_id IN (SELECT id FROM projects WHERE group_id=?)", params![member_id, group_id])?;
+    db.execute("DELETE FROM notifications WHERE member_id=? AND group_id=? AND note_id IS NULL AND comment_id IN (SELECT id FROM comments WHERE private=1)", params![member_id, group_id])?;
     Ok(())
 }
 

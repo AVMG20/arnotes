@@ -79,9 +79,10 @@ async fn search_respects_access_rules() {
     got.sort();
     assert_eq!(got, [format!("note:{project_note}"), format!("task:{open_task}")]);
 
-    // Private task descriptions are never indexed.
-    t.call("PUT", &format!("/api/tasks/{open_task}/private-description"), Some(&admin_cookie), Some(json!({"content":"zanzibar"}))).await;
-    assert_eq!(t.search(&admin_cookie, "q=zanzibar").await.body["total"], 0);
+    // Private comments: employees find them, Clients never do.
+    let private_comment = t.call("POST", &format!("/api/tasks/{open_task}/comments"), Some(&admin_cookie), Some(json!({"content":"zanzibar","private":true}))).await.body["id"].as_i64().unwrap();
+    assert!(has(&t.search(&member_cookie, "q=zanzibar").await, "comment", private_comment));
+    assert_eq!(t.search(&client_cookie, "q=zanzibar").await.body["total"], 0);
     assert_eq!(t.call("GET", "/api/search?q=x", None, None).await.status, StatusCode::UNAUTHORIZED);
 }
 

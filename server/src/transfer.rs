@@ -211,7 +211,7 @@ pub struct DuplicateOutput { pub task: Task, pub subtasks: Vec<Task> }
 /// Copies one task into `target`: same content, labels and (mapped) custom fields; workflow state
 /// by category; the assignee only when they can see the target project. The estimate is kept (in
 /// another project only if it fits that project's scale); the cycle only within the same project
-/// and while it is not completed. No comments, attachments, relations, watchers or private notes.
+/// and while it is not completed. No comments, attachments, relations or watchers.
 fn copy_task(db: &Connection, group_id: i64, actor_id: i64, src: &Task, target: i64, parent_id: Option<i64>, title: String) -> Result<i64, ApiError> {
     let same_state = src.state_id.and_then(|sid| states::get_state(db, sid).ok()).filter(|s| s.project_id == target);
     let state = match same_state {
@@ -445,7 +445,7 @@ fn export_json(db: &Connection, d: &ExportData) -> Result<String, ApiError> {
 struct ExportQuery { #[serde(default)] format: Option<String> }
 
 /// `GET /projects/{id}/export?format=csv|json` (project viewer+) → file download. Trashed tasks and
-/// private notes are never exported. CSV cells that could be read as formulas are quote-prefixed.
+/// comments are never exported. CSV cells that could be read as formulas are quote-prefixed.
 async fn export(State(state): State<AppState>, headers: HeaderMap, Path(project_id): Path<i64>, Query(q): Query<ExportQuery>) -> Result<Response, ApiError> {
     let (actor, group_id, role) = active_group(&state, &headers)?;
     let as_json = match q.format.as_deref().unwrap_or("csv") {

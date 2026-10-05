@@ -1,6 +1,8 @@
 // Task comments: create (optionally as a one-level reply), edit own comment, delete, emoji
 // reactions. Every change emits a `comment` websocket event carrying the full updated comment
 // (or `comment_id` + `deleted:true`), so clients upsert by id.
+// Private comments (`private`, employees only): workspace Clients never get them — not in the
+// activity list, websocket events, inbox, search or MCP. Replies inherit their thread's flag.
 use axum::{extract::{Path, State}, http::{HeaderMap, StatusCode}, Json};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -18,6 +20,11 @@ pub fn init_schema(db: &Connection) -> rusqlite::Result<()> {
     if !crate::db::has_column(db, "comments", "edited_at")? {
         db.execute("ALTER TABLE comments ADD COLUMN edited_at TEXT", [])?;
     }
+    if !crate::db::has_column(db, "comments", "private")? {
+        db.execute("ALTER TABLE comments ADD COLUMN private INTEGER NOT NULL DEFAULT 0", [])?;
+    }
+    // The single private-notes text per task was replaced by private comments (dropped, not migrated).
+    db.execute("DROP TABLE IF EXISTS task_private_descriptions", [])?;
     db.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_comments_parent ON comments(parent_id);
          CREATE TABLE IF NOT EXISTS comment_reactions (
@@ -46,15 +53,17 @@ pub struct Comment {
     pub parent_id: Option<i64>,
     /// Set when the author edited the content.
     pub edited_at: Option<String>,
+    /// Employees only: never shown to workspace Clients.
+    pub private: bool,
     /// In order of first use.
     pub reactions: Vec<Reaction>,
 }
 
-const COMMENT_COLUMNS: &str = "id,task_id,member_id,content,created_at,parent_id,edited_at";
+const COMMENT_COLUMNS: &str = "id,task_id,member_id,content,created_at,parent_id,edited_at,private";
 fn comment_row(r: &rusqlite::Row) -> rusqlite::Result<Comment> {
     Ok(Comment {
         id: r.get(0)?, task_id: r.get(1)?, member_id: r.get(2)?, content: r.get(3)?, kind: "comment",
-        created_at: r.get(4)?, parent_id: r.get(5)?, edited_at: r.get(6)?, reactions: Vec::new(),
+        created_at: r.get(4)?, parent_id: r.get(5)?, edited_at: r.get(6)?, private: r.get(7)?, reactions: Vec::new(),
     })
 }
 
@@ -74,10 +83,13 @@ fn reactions_for(db: &Connection, ids: &[i64]) -> rusqlite::Result<BTreeMap<i64,
     Ok(out)
 }
 
-/// All comments of a task, oldest first, with reactions.
-pub fn list(db: &Connection, task_id: i64) -> rusqlite::Result<Vec<Comment>> {
-    let mut comments = db.prepare(&format!("SELECT {COMMENT_COLUMNS} FROM comments WHERE task_id=? ORDER BY id"))?
-        .query_map([task_id], comment_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+/// Workspace roles that see private comments.
+pub fn is_employee(role: &str) -> bool { role == "Admin" || role == "Member" }
+
+/// All comments of a task the role may see (private ones for employees only), oldest first, with reactions.
+pub fn list(db: &Connection, task_id: i64, role: &str) -> rusqlite::Result<Vec<Comment>> {
+    let mut comments = db.prepare(&format!("SELECT {COMMENT_COLUMNS} FROM comments WHERE task_id=?1 AND (?2 OR private=0) ORDER BY id"))?
+        .query_map(params![task_id, is_employee(role)], comment_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
     let ids: Vec<i64> = comments.iter().map(|c| c.id).collect();
     let mut reactions = reactions_for(db, &ids)?;
     for c in &mut comments { c.reactions = reactions.remove(&c.id).unwrap_or_default(); }
@@ -99,22 +111,26 @@ fn validate_content(content: &str) -> Result<&str, ApiError> {
 }
 
 /// Loads a comment's task + project and checks the caller can see it (viewer+). 404 for comments
-/// on tasks in the trash.
+/// on tasks in the trash, and for private comments when the caller is a Client.
 fn comment_access(db: &Connection, member_id: i64, group_id: i64, role: &str, id: i64) -> Result<(Comment, crate::tasks::Task, ProjectRole), ApiError> {
     let comment = get(db, id)?;
+    if comment.private && !is_employee(role) { return Err(not_found()); }
     let (task, project_role) = access::require_task(db, member_id, group_id, role, comment.task_id, ProjectRole::Viewer)?;
     Ok((comment, task, project_role))
 }
 
+/// `audience: employees` keeps private comments' events away from Clients' sockets (realtime.rs).
 fn emit_comment(state: &AppState, group_id: i64, project_id: i64, actor_id: i64, comment: &Comment) {
-    state.emit(serde_json::json!({"type":"comment","group_id":group_id,"task_id":comment.task_id,"project_id":project_id,"comment":comment,"actor_id":actor_id}));
+    state.emit(serde_json::json!({"type":"comment","group_id":group_id,"task_id":comment.task_id,"project_id":project_id,"comment":comment,"actor_id":actor_id,
+        "audience": if comment.private { "employees" } else { "" }}));
 }
 
 #[derive(Deserialize)]
-pub struct CreateInput { pub content: String, #[serde(default)] pub parent_id: Option<i64> }
+pub struct CreateInput { pub content: String, #[serde(default)] pub parent_id: Option<i64>, #[serde(default)] pub private: bool }
 
-/// `POST /tasks/{id}/comments {content, parent_id?}` (project viewer+). Replying to a reply
-/// attaches to that reply's top-level comment (one level of threading).
+/// `POST /tasks/{id}/comments {content, parent_id?, private?}` (project viewer+; `private` employees
+/// only). Replying to a reply attaches to that reply's top-level comment (one level of threading);
+/// a reply is private exactly when its thread is.
 pub async fn create(State(state): State<AppState>, headers: HeaderMap, Path(task_id): Path<i64>, Json(input): Json<CreateInput>) -> ApiResult<Comment> {
     let (member, group_id, role) = active_group(&state, &headers)?;
     create_as(&state, member.id, group_id, role, task_id, input).await.map(Json)
@@ -124,18 +140,22 @@ pub async fn create(State(state): State<AppState>, headers: HeaderMap, Path(task
 pub async fn create_as(state: &AppState, member_id: i64, group_id: i64, role: String, task_id: i64, input: CreateInput) -> Result<Comment, ApiError> {
     let state = state.clone();
     let content = validate_content(&input.content)?.to_string();
+    if input.private && !is_employee(&role) { return Err(crate::forbidden()); }
     state.clone().write(move |db| {
         let (task, _) = access::require_task(&db, member_id, group_id, &role, task_id, ProjectRole::Viewer)?;
         let mut parent: Option<(i64, Option<i64>)> = None; // (top-level comment id, its author)
+        let mut private = input.private;
         if let Some(pid) = input.parent_id {
-            let p = get(&db, pid).ok().filter(|p| p.task_id == task_id).ok_or_else(|| bad_request("The comment you replied to no longer exists"))?;
+            let p = get(&db, pid).ok().filter(|p| p.task_id == task_id && (!p.private || is_employee(&role)))
+                .ok_or_else(|| bad_request("The comment you replied to no longer exists"))?;
             let top = match p.parent_id { Some(top) => get(&db, top)?, None => p };
+            private = top.private;
             parent = Some((top.id, top.member_id));
         }
-        db.execute("INSERT INTO comments(task_id,member_id,content,parent_id) VALUES(?,?,?,?)", params![task_id, member_id, content, parent.map(|p| p.0)])?;
+        db.execute("INSERT INTO comments(task_id,member_id,content,parent_id,private) VALUES(?,?,?,?,?)", params![task_id, member_id, content, parent.map(|p| p.0), private])?;
         let comment = get(&db, db.last_insert_rowid())?;
         emit_comment(&state, group_id, task.project_id, member_id, &comment);
-        crate::inbox::on_comment(&state, &db, group_id, member_id, &task, comment.id, &comment.content, parent.and_then(|p| p.1));
+        crate::inbox::on_comment(&state, &db, group_id, member_id, &task, comment.id, &comment.content, parent.and_then(|p| p.1), comment.private);
         Ok(comment)
     }).await
 }
@@ -154,7 +174,7 @@ pub async fn edit(State(state): State<AppState>, headers: HeaderMap, Path(id): P
         db.execute("UPDATE comments SET content=?,edited_at=datetime('now') WHERE id=?", params![content, id])?;
         let comment = get(&db, id)?;
         emit_comment(&state, group_id, task.project_id, member.id, &comment);
-        crate::inbox::on_comment_edited(&state, &db, group_id, member.id, &task, id, &old.content, &comment.content);
+        crate::inbox::on_comment_edited(&state, &db, group_id, member.id, &task, id, &old.content, &comment.content, comment.private);
         Ok(Json(comment))
     }).await
 }
@@ -172,7 +192,8 @@ pub async fn delete(State(state): State<AppState>, headers: HeaderMap, Path(id):
         db.execute("DELETE FROM comments WHERE id=?", [id])?;
         crate::inbox::on_comment_deleted(&db, id);
         for cid in replies.iter().chain(std::iter::once(&id)) {
-            state.emit(serde_json::json!({"type":"comment","group_id":group_id,"task_id":task.id,"project_id":task.project_id,"comment_id":cid,"deleted":true,"actor_id":actor.id}));
+            state.emit(serde_json::json!({"type":"comment","group_id":group_id,"task_id":task.id,"project_id":task.project_id,"comment_id":cid,"deleted":true,"actor_id":actor.id,
+                "audience": if comment.private { "employees" } else { "" }}));
         }
         Ok(StatusCode::NO_CONTENT)
     }).await

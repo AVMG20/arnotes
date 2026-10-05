@@ -1,7 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Lock } from '@lucide/vue'
-import { toast } from 'vue-sonner'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import RichEditor from '@/components/editor/RichEditor.vue'
 import TaskSubtasks from '@/components/task/TaskSubtasks.vue'
@@ -9,7 +7,6 @@ import TaskRelations from '@/components/task/TaskRelations.vue'
 import TaskAttachments from '@/components/task/TaskAttachments.vue'
 import TaskActivity from '@/components/task/TaskActivity.vue'
 import TaskProperties from '@/components/task/TaskProperties.vue'
-import { get, put } from '@/lib/api'
 import { taskUploader } from '@/lib/attachments'
 import { isNarrow } from '@/lib/viewport'
 import { useResizableWidth } from '@/lib/resizable'
@@ -19,8 +16,8 @@ import { canEditTask, isPendingTask, loadTaskDescription, member, memberHasAcces
 import { draftFor, sendDraft } from '@/stores/realtime'
 
 /*
- * The task itself: title, live-collab line, description, attachments, sub-tasks, relations, private
- * notes, activity + composer, and the properties column. Rendered by TaskPeek (inside its sheet) and
+ * The task itself: title, live-collab line, description, attachments, sub-tasks, relations,
+ * activity (comments, private comments, history) + composer, and the properties column. Rendered by TaskPeek (inside its sheet) and
  * inline by the Inbox split view. Below ~720px of its own width the properties stack under the title.
  * The `top` slot renders above the title (Inbox: "New since you last looked").
  */
@@ -123,28 +120,6 @@ const mentionables = computed(() => (task.value ? people.value.filter(m => membe
 /** Images/files pasted, dropped or attached in the description become task attachments shown inline. */
 const upload = computed(() => (task.value && !pending.value ? taskUploader(task.value.id) : undefined))
 
-// ---------- private notes (employees only), collapsed, lazy-loaded ----------
-const notesOpen = ref(false)
-const notesLoaded = ref(false)
-const notesDraft = ref('')
-let notesTimer: ReturnType<typeof setTimeout> | undefined
-async function toggleNotes() {
-  notesOpen.value = !notesOpen.value
-  if (notesOpen.value && !notesLoaded.value && task.value) {
-    try {
-      const result = await get<{ content: string }>(`/tasks/${task.value.id}/private-description`)
-      notesDraft.value = result.content ?? ''
-      notesLoaded.value = true
-    } catch (e) { toast.error(e instanceof Error ? e.message : String(e)) }
-  }
-}
-watch(notesDraft, value => {
-  if (!notesLoaded.value || !task.value) return
-  clearTimeout(notesTimer)
-  const id = task.value.id
-  notesTimer = setTimeout(() => { put(`/tasks/${id}/private-description`, { content: value }).catch(e => toast.error(e instanceof Error ? e.message : String(e))) }, 600)
-})
-
 // Reset all per-task local state whenever the shown task changes.
 watch(() => task.value?.id, (id, old) => {
   if (id != null && old != null && tempIdOf(id) === old) return // placeholder became the server task: same task
@@ -152,10 +127,9 @@ watch(() => task.value?.id, (id, old) => {
   if (id === undefined) return
   descFocused.value = false; descDirty.value = false; titleFocused.value = false
   loadTitle()
-  notesOpen.value = false; notesLoaded.value = false; notesDraft.value = ''
 }, { immediate: true })
 
-onUnmounted(() => { if (task.value) saveDescription(task.value.id); clearTimeout(notesTimer) })
+onUnmounted(() => { if (task.value) saveDescription(task.value.id) })
 </script>
 
 <template>
@@ -195,14 +169,6 @@ onUnmounted(() => { if (task.value) saveDescription(task.value.id); clearTimeout
 
       <div v-if="!pending" class="mt-5">
         <TaskRelations :task="task" @open="peekTaskId = $event" />
-      </div>
-
-      <div v-if="canEdit && !pending" class="mt-5">
-        <button type="button" class="flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground" @click="toggleNotes">
-          <Lock class="size-3" /> Private notes <span class="text-faint">{{ notesOpen ? '' : '(employees only)' }}</span>
-        </button>
-        <textarea v-if="notesOpen" v-model="notesDraft" placeholder="Only visible to Admins and Members…" rows="4"
-          class="mt-2 w-full resize-none rounded-md border bg-transparent p-2.5 text-[13px] outline-none placeholder:text-faint focus:border-ring" />
       </div>
 
       <div class="mt-6 flex flex-1 flex-col border-t pt-4">

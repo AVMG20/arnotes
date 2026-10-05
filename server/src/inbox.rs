@@ -133,12 +133,14 @@ impl Kind {
 struct Draft { kind: Kind, source: &'static str, comment_id: Option<i64>, snippet: String }
 
 /// Collects at most one notification per recipient (strongest kind wins), then writes + emits.
-struct Batch { group_id: i64, actor_id: i64, task_id: i64, project_id: i64, items: BTreeMap<i64, Draft> }
+/// `employees_only` (private comments): workspace Clients are skipped.
+struct Batch { group_id: i64, actor_id: i64, task_id: i64, project_id: i64, employees_only: bool, items: BTreeMap<i64, Draft> }
 
 impl Batch {
     fn new(group_id: i64, actor_id: i64, task: &Task) -> Self {
-        Batch { group_id, actor_id, task_id: task.id, project_id: task.project_id, items: BTreeMap::new() }
+        Batch { group_id, actor_id, task_id: task.id, project_id: task.project_id, employees_only: false, items: BTreeMap::new() }
     }
+    fn employees_only(mut self, yes: bool) -> Self { self.employees_only = yes; self }
     fn add(&mut self, member_id: Option<i64>, kind: Kind, source: &'static str, comment_id: Option<i64>, snippet: &str) {
         let Some(member_id) = member_id else { return };
         if member_id == self.actor_id { return; }
@@ -151,6 +153,7 @@ impl Batch {
     fn write(self, state: &AppState, db: &Connection) -> Result<(), ApiError> {
         for (member_id, d) in self.items {
             if !access::member_has_project_access(db, member_id, self.group_id, self.project_id)? { continue; }
+            if self.employees_only && !is_employee_in(db, self.group_id, member_id) { continue; }
             let mut id: Option<i64> = None;
             if d.kind.collapses() {
                 let existing: Option<(i64, String)> = db.query_row(
@@ -187,6 +190,12 @@ impl Batch {
         }
         Ok(())
     }
+}
+
+/// Admin or Member of the workspace (not a Client, not gone).
+fn is_employee_in(db: &Connection, group_id: i64, member_id: i64) -> bool {
+    let role: Option<String> = db.query_row("SELECT role FROM group_members WHERE group_id=? AND member_id=?", params![group_id, member_id], |r| r.get(0)).ok();
+    role.is_some_and(|r| crate::comments::is_employee(&r))
 }
 
 /// Recipients of watch-based notifications (`commented`, `status_changed`): the task's watchers
@@ -235,11 +244,12 @@ pub fn on_task_updated(state: &AppState, db: &Connection, group_id: i64, actor_i
 /// Mentioned members get `mentioned`; the task's watchers (watchers.rs — creator, assignee,
 /// commenters, mentioned, explicit followers; minus people who unsubscribed) get `commented`.
 /// `reply_to` = author of the comment being replied to: always notified (`commented`).
-/// The commenter and the mentioned members are subscribed first.
-pub fn on_comment(state: &AppState, db: &Connection, group_id: i64, actor_id: i64, task: &Task, comment_id: i64, content: &str, reply_to: Option<i64>) {
-    let mentioned = mention_ids(content);
+/// The commenter and the mentioned members are subscribed first. `private` comments skip Clients.
+pub fn on_comment(state: &AppState, db: &Connection, group_id: i64, actor_id: i64, task: &Task, comment_id: i64, content: &str, reply_to: Option<i64>, private: bool) {
+    let mut mentioned = mention_ids(content);
+    if private { mentioned.retain(|id| is_employee_in(db, group_id, *id)); } // a Client mentioned in private is not subscribed
     crate::watchers::auto_subscribe(state, db, group_id, task, actor_id, std::iter::once(Some(actor_id)).chain(mentioned.iter().map(|id| Some(*id))));
-    let mut batch = Batch::new(group_id, actor_id, task);
+    let mut batch = Batch::new(group_id, actor_id, task).employees_only(private);
     let text = snippet(&plain_text(content));
     for id in mentioned { batch.add(Some(id), Kind::Mentioned, "comment", Some(comment_id), &text); }
     batch.add(reply_to, Kind::Commented, "comment", Some(comment_id), &text);
@@ -248,11 +258,11 @@ pub fn on_comment(state: &AppState, db: &Connection, group_id: i64, actor_id: i6
 }
 
 /// An edited comment only notifies mentions that were added by the edit.
-pub fn on_comment_edited(state: &AppState, db: &Connection, group_id: i64, actor_id: i64, task: &Task, comment_id: i64, before: &str, after: &str) {
-    let added: Vec<i64> = mention_ids(after).difference(&mention_ids(before)).copied().collect();
+pub fn on_comment_edited(state: &AppState, db: &Connection, group_id: i64, actor_id: i64, task: &Task, comment_id: i64, before: &str, after: &str, private: bool) {
+    let added: Vec<i64> = mention_ids(after).difference(&mention_ids(before)).copied().filter(|id| !private || is_employee_in(db, group_id, *id)).collect();
     if added.is_empty() { return; }
     crate::watchers::auto_subscribe(state, db, group_id, task, actor_id, added.iter().map(|id| Some(*id)));
-    let mut batch = Batch::new(group_id, actor_id, task);
+    let mut batch = Batch::new(group_id, actor_id, task).employees_only(private);
     let text = snippet(&plain_text(after));
     for id in added { batch.add(Some(id), Kind::Mentioned, "comment", Some(comment_id), &text); }
     batch.commit(state, db);

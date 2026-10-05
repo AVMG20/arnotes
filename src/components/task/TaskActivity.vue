@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { History, SendHorizontal } from '@lucide/vue'
+import { History, Lock, SendHorizontal } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
@@ -10,12 +10,18 @@ import { del, get, post } from '@/lib/api'
 import { taskUploader } from '@/lib/attachments'
 import type { ActivityItem, CommentItem, Member, TaskActivity } from '@/lib/types'
 import { timeAgo } from '@/lib/meta'
-import { connected, member, taskById } from '@/stores/workspace'
+import { connected, isEmployee, member, taskById } from '@/stores/workspace'
 import { lastActivityEvent, notifyTyping, stopTyping, typingIn } from '@/stores/realtime'
 
 const props = withDefaults(defineProps<{ taskId: number; mentionables?: Member[] }>(), { mentionables: () => [] })
 
-const tab = ref<'all' | 'comments' | 'history'>('all')
+type Tab = 'all' | 'comments' | 'private' | 'history'
+const tab = ref<Tab>('all')
+/** Private comments (employees only): their own tab; the composer posts privately while it is open. */
+const tabs = computed<Tab[]>(() => (isEmployee.value ? ['all', 'comments', 'private', 'history'] : ['all', 'comments', 'history']))
+const tabLabel = (t: Tab) => (t === 'all' ? 'All' : t)
+const privateMode = computed(() => tab.value === 'private')
+watch(isEmployee, employee => { if (!employee && privateMode.value) tab.value = 'all' })
 const updates = ref<ActivityItem[]>([])
 const comments = ref<CommentItem[]>([])
 const loading = ref(true)
@@ -68,7 +74,9 @@ const rows = computed(() => {
   // Replies render inside their thread (TaskComment); orphans (parent gone) stay top-level.
   const ids = new Set(comments.value.map(c => c.id))
   const top = comments.value.filter(c => c.parent_id == null || !ids.has(c.parent_id))
-  const merged: ActivityItem[] = tab.value === 'comments' ? top : tab.value === 'history' ? updates.value : [...updates.value, ...top]
+  const merged: ActivityItem[] = tab.value === 'comments' ? top.filter(c => !c.private)
+    : tab.value === 'private' ? top.filter(c => c.private)
+    : tab.value === 'history' ? updates.value : [...updates.value, ...top]
   return [...merged].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id)
 })
 // Long runs of history events collapse to first + "N more changes" + last two, so comments stay visible.
@@ -96,26 +104,34 @@ const feed = computed<FeedEntry[]>(() => {
 const expandRun = (key: string) => { expandedRuns.value = new Set(expandedRuns.value).add(key) }
 
 // ---------- composer ----------
-const draft = ref('')
+// One draft per mode, so text typed in the Private tab can never go out as a public comment.
+const drafts = ref({ public: '', private: '' })
+const draft = computed(() => drafts.value[privateMode.value ? 'private' : 'public'])
+/** Private comments can't reach Clients, so they aren't offered as @mentions there. */
+const composerMentionables = computed(() => (privateMode.value ? props.mentionables.filter(m => m.role !== 'Client') : props.mentionables))
 const sending = ref(false)
 const composer = ref<InstanceType<typeof RichEditor>>()
 const upload = computed(() => taskUploader(props.taskId))
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
-const placeholder = `Leave a comment… (${isMac ? '⌘' : 'Ctrl'}+Enter to send)`
+const sendHint = `(${isMac ? '⌘' : 'Ctrl'}+Enter to send)`
+const placeholder = computed(() => (privateMode.value ? `Leave a private comment… ${sendHint}` : `Leave a comment… ${sendHint}`))
 
 function onDraft(value: string) {
-  draft.value = value
-  if (value) notifyTyping(props.taskId)
+  drafts.value[privateMode.value ? 'private' : 'public'] = value
+  // Clients would see "X is typing" for a comment they never get: private drafts don't announce it.
+  if (value && !privateMode.value) notifyTyping(props.taskId)
   else stopTyping(props.taskId)
 }
+watch(privateMode, on => { if (on) stopTyping(props.taskId) })
 async function send() {
   const content = draft.value
   if (!content || sending.value) return
+  const mode = privateMode.value ? 'private' : 'public'
   sending.value = true
   try {
-    const created = await post<CommentItem>(`/tasks/${props.taskId}/comments`, { content })
+    const created = await post<CommentItem>(`/tasks/${props.taskId}/comments`, { content, private: mode === 'private' })
     comments.value = upsert(comments.value, created)
-    draft.value = ''
+    if (drafts.value[mode] === content) drafts.value[mode] = ''
     stopTyping(props.taskId)
     tab.value = tab.value === 'history' ? 'all' : tab.value
   } catch (e) { toast.error(e instanceof Error ? e.message : String(e)) }
@@ -142,7 +158,7 @@ const typingText = computed(() => {
 })
 
 watch(() => props.taskId, (id, old) => {
-  if (old !== undefined) { stopTyping(old); draft.value = '' }
+  if (old !== undefined) { stopTyping(old); drafts.value = { public: '', private: '' }; if (privateMode.value) tab.value = 'all' }
   load()
 }, { immediate: true })
 onUnmounted(() => { clearTimeout(reloadTimer); stopTyping(props.taskId) })
@@ -151,13 +167,15 @@ onUnmounted(() => { clearTimeout(reloadTimer); stopTyping(props.taskId) })
 <template>
   <section class="flex flex-1 flex-col">
     <div class="mb-2 flex items-center gap-1">
-      <button v-for="t in (['all', 'comments', 'history'] as const)" :key="t" type="button"
-        class="rounded-md px-2 py-1 text-xs font-medium capitalize transition-colors" :class="tab === t ? 'bg-accent text-foreground' : 'text-faint hover:text-foreground'"
-        @click="tab = t">{{ t === 'all' ? 'All' : t }}</button>
+      <button v-for="t in tabs" :key="t" type="button"
+        class="flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium capitalize transition-colors"
+        :class="tab === t ? (t === 'private' ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400' : 'bg-accent text-foreground') : 'text-faint hover:text-foreground'"
+        :title="t === 'private' ? 'Private comments: only Admins and Members can see them' : undefined"
+        @click="tab = t"><Lock v-if="t === 'private'" class="size-3" />{{ tabLabel(t) }}</button>
     </div>
 
     <div v-if="loading" class="py-6 text-center text-xs text-faint">Loading activity…</div>
-    <div v-else-if="!rows.length" class="py-6 text-center text-xs text-faint">No activity yet</div>
+    <div v-else-if="!rows.length" class="py-6 text-center text-xs text-faint">{{ privateMode ? 'No private comments yet. Only Admins and Members can see them.' : 'No activity yet' }}</div>
     <div v-else class="space-y-3">
       <template v-for="entry in feed" :key="entry.key">
       <button v-if="'collapsed' in entry" type="button" class="flex items-center gap-2 py-0.5 pl-[1px] text-xs text-muted-foreground hover:text-foreground" @click="expandRun(entry.run)">
@@ -185,9 +203,13 @@ onUnmounted(() => { clearTimeout(reloadTimer); stopTyping(props.taskId) })
       </div>
       <div class="flex items-end gap-2">
         <RichEditor ref="composer" class="min-w-0 flex-1" preset="simple" variant="compact" label="Comment" :placeholder="placeholder"
-          :model-value="draft" :mentionables="mentionables" :upload="upload" ai @update:model-value="onDraft" @submit="send" @blur="stopTyping(taskId)" />
-        <Button size="sm" class="h-9 gap-1.5 px-3" :disabled="!draft || sending" title="Send comment" @click="send"><SendHorizontal class="size-3.5" /></Button>
+          :model-value="draft" :mentionables="composerMentionables" :upload="upload" ai @update:model-value="onDraft" @submit="send" @blur="stopTyping(taskId)" />
+        <Button size="sm" class="h-9 gap-1.5 px-3" :class="privateMode && 'bg-amber-600 text-white hover:bg-amber-600/90'" :disabled="!draft || sending"
+          :title="privateMode ? 'Send private comment' : 'Send comment'" @click="send"><Lock v-if="privateMode" class="size-3.5" /><SendHorizontal v-else class="size-3.5" /></Button>
       </div>
+      <p v-if="privateMode" class="mt-1.5 flex items-center gap-1.5 text-[11px] text-amber-600 dark:text-amber-400">
+        <Lock class="size-3 shrink-0" /> Private comment: only Admins and Members can see this, never Clients.
+      </p>
     </div>
   </section>
 </template>

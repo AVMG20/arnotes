@@ -245,10 +245,24 @@ async fn project_roles_viewer_editor_admin_client() {
         let res = t.call("POST", &format!("/api/tasks/{task}/comments"), Some(cookie), Some(json!({"content":"hello"}))).await;
         assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
     }
-    // Project settings are admin-only; private descriptions never for Clients.
+    // Private comments: employees only. Clients can't post, see, reply to or react to them.
+    let res = t.call("POST", &format!("/api/tasks/{task}/comments"), Some(&client_cookie), Some(json!({"content":"psst","private":true}))).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let private = t.call("POST", &format!("/api/tasks/{task}/comments"), Some(&viewer_cookie), Some(json!({"content":"internal","private":true}))).await;
+    assert_eq!(private.body["private"], true, "{:?}", private.body);
+    let private = private.body["id"].as_i64().unwrap();
+    let reply = t.call("POST", &format!("/api/tasks/{task}/comments"), Some(&admin_cookie), Some(json!({"content":"re","parent_id":private}))).await;
+    assert_eq!(reply.body["private"], true, "a reply inherits its thread's privacy");
+    let ids = |cookie: String| async move {
+        t.call("GET", &format!("/api/tasks/{task}/activity"), Some(&cookie), None).await.body["comments"].as_array().unwrap().iter().map(|c| c["id"].as_i64().unwrap()).collect::<Vec<_>>()
+    };
+    assert!(ids(editor_cookie.clone()).await.contains(&private));
+    assert!(!ids(client_cookie.clone()).await.contains(&private));
+    assert_eq!(t.call("POST", &format!("/api/tasks/{task}/comments"), Some(&client_cookie), Some(json!({"content":"x","parent_id":private}))).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(t.call("POST", &format!("/api/comments/{private}/reactions"), Some(&client_cookie), Some(json!({"emoji":"👍"}))).await.status, StatusCode::NOT_FOUND);
+    // Project settings are admin-only.
     let field = json!({"name":"Estimate","kind":"number"});
     assert_eq!(t.call("POST", &format!("/api/projects/{project}/fields"), Some(&editor_cookie), Some(field.clone())).await.status, StatusCode::FORBIDDEN);
-    assert_eq!(t.call("GET", &format!("/api/tasks/{task}/private-description"), Some(&client_cookie), None).await.status, StatusCode::FORBIDDEN);
     // The outsider does not see the project in the snapshot.
     let ws = t.call("GET", "/api/workspace", Some(&outsider_cookie), None).await;
     assert!(ws.body["projects"].as_array().unwrap().is_empty());
@@ -358,6 +372,42 @@ async fn mentions_notify_the_inbox() {
     // No project access → no notification; the actor never notifies themselves.
     assert_eq!(t.call("GET", "/api/inbox/count", Some(&carol_cookie), None).await.body["unread"].as_i64(), Some(0));
     assert_eq!(t.call("GET", "/api/inbox/count", Some(&admin_cookie), None).await.body["unread"].as_i64(), Some(0));
+}
+
+#[tokio::test]
+async fn private_comments_never_reach_clients() {
+    let t = &TestApp::new(13);
+    let (group, _, admin_cookie, project) = t.workspace("private").await;
+    let bob = t.member("Bob", "bob@private.example", None);
+    t.join(group, bob, "Member");
+    t.grant(project, bob, "editor");
+    let cleo = t.member("Cleo", "cleo@private.example", None);
+    t.join(group, cleo, "Client");
+    t.grant(project, cleo, "viewer");
+    let (bob_cookie, cleo_cookie) = (t.session(bob, Some(group)), t.session(cleo, Some(group)));
+    let task = t.task(&admin_cookie, project, "Internal").await["id"].as_i64().unwrap();
+    let mention = |id: i64, label: &str| json!({"type":"mention","attrs":{"id":id.to_string(),"label":label}});
+    let doc = json!({"type":"doc","content":[{"type":"paragraph","content":[mention(bob, "Bob"), mention(cleo, "Cleo")]}]});
+    let res = t.call("POST", &format!("/api/tasks/{task}/comments"), Some(&admin_cookie), Some(json!({"content": doc.to_string(), "private": true}))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    let comment = res.body["id"].as_i64().unwrap();
+
+    // The mentioned Client gets no notification and is not subscribed; the Member is notified.
+    assert_eq!(t.call("GET", "/api/inbox/count", Some(&cleo_cookie), None).await.body["unread"].as_i64(), Some(0));
+    let watchers = t.call("GET", &format!("/api/tasks/{task}/watchers"), Some(&admin_cookie), None).await.body["member_ids"].clone();
+    assert!(!watchers.as_array().unwrap().contains(&json!(cleo)), "{watchers:?}");
+    assert_eq!(t.call("GET", "/api/inbox/count", Some(&bob_cookie), None).await.body["unread"].as_i64(), Some(1));
+
+    // A Client can't edit or delete it either.
+    assert_eq!(t.call("PATCH", &format!("/api/comments/{comment}"), Some(&cleo_cookie), Some(json!({"content":"x"}))).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(t.call("DELETE", &format!("/api/comments/{comment}"), Some(&cleo_cookie), None).await.status, StatusCode::NOT_FOUND);
+
+    // Demoted to Client: the notification about the private comment goes, and so does the comment.
+    let res = t.call("PUT", &format!("/api/members/{bob}"), Some(&admin_cookie), Some(json!({"role":"Client"}))).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    assert_eq!(t.call("GET", "/api/inbox", Some(&bob_cookie), None).await.body["notifications"].as_array().unwrap().len(), 0);
+    let comments = t.call("GET", &format!("/api/tasks/{task}/activity"), Some(&bob_cookie), None).await.body["comments"].clone();
+    assert_eq!(comments.as_array().unwrap().len(), 0, "{comments:?}");
 }
 
 #[tokio::test]
@@ -1164,7 +1214,7 @@ async fn anonymous_requests_are_rejected_everywhere() {
     let routes: &[(&str, String)] = &[
         ("GET", "/api/workspace".into()), ("GET", "/api/groups".into()), ("GET", "/api/me".into()), ("GET", "/api/inbox".into()),
         ("GET", "/api/notes".into()), ("GET", "/api/notes/1".into()), ("GET", "/api/notes/tags".into()), ("GET", "/api/search?q=secret".into()),
-        ("GET", format!("/api/tasks/{task}/activity")), ("GET", format!("/api/tasks/{task}/attachments")), ("GET", format!("/api/tasks/{task}/private-description")),
+        ("GET", format!("/api/tasks/{task}/activity")), ("GET", format!("/api/tasks/{task}/attachments")),
         ("GET", "/api/attachments/1".into()), ("GET", "/api/note-attachments/1".into()), ("GET", format!("/api/projects/{project}/export?format=json")),
         ("GET", "/api/projects/archived".into()), ("GET", "/api/mcp/tokens".into()), ("GET", "/api/workspace/ai".into()), ("GET", "/api/ai/config".into()),
         ("POST", "/api/projects".into()), ("PUT", format!("/api/projects/{project}")), ("PATCH", format!("/api/tasks/{task}")),

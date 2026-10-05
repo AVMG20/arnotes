@@ -858,7 +858,6 @@ fn build_app(state: AppState) -> Router {
         .route("/tasks/{id}/watchers/{member_id}", axum::routing::put(watchers::watch).delete(watchers::unwatch))
         .route("/projects/{id}/views", post(views::create))
         .route("/views/{id}", axum::routing::put(views::update).delete(views::delete))
-        .route("/tasks/{id}/private-description", get(tasks::get_private_description).put(tasks::put_private_description))
         .route("/tasks/{id}/activity", get(tasks::activity))
         .route("/tasks/{id}/updates", post(tasks::add_update))
         .route("/tasks/{id}/comments", post(comments::create))

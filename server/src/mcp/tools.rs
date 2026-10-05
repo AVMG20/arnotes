@@ -121,8 +121,9 @@ const TOOLS: &[ToolDef] = &[
             "after": s_ref("Place directly below this task (key/id, same column)"),
         }), &["task"]) },
     ToolDef { name: "add_comment", title: "Add comment", needs: Needs::TaskWrite,
-        description: "Comment on a task (Markdown). Watchers are notified like for comments made in the app.",
-        schema: || obj(json!({"task": s_ref("Task key like WEB-12, or id"), "markdown": s_str("Comment text in Markdown")}), &["task", "markdown"]) },
+        description: "Comment on a task (Markdown). Watchers are notified like for comments made in the app. `private`: only Admins and Members see it, never Clients.",
+        schema: || obj(json!({"task": s_ref("Task key like WEB-12, or id"), "markdown": s_str("Comment text in Markdown"),
+            "private": {"type": "boolean", "description": "Private comment (employees only); default false"}}), &["task", "markdown"]) },
     ToolDef { name: "delete_task", title: "Delete task", needs: Needs::TaskWrite,
         description: "Move a task (or sub-task) to the project's trash, together with its sub-tasks. Nothing is erased: it can be restored with restore_task (or from the trash in the app) until the trash is emptied, after 30 days by default.",
         schema: || obj(json!({"task": s_ref("Task key like WEB-12, or id")}), &["task"]) },
@@ -761,8 +762,9 @@ fn get_task(db: &Connection, a: &TokenAuth, args: &Args) -> Result<Value, ApiErr
         .into_iter().filter_map(|id| tasks::get_task(db, id).ok())
         .map(|t| { let (state, _) = names.state(&t); json!({"key": names.key(&t), "title": t.title, "state": state}) }).collect();
     if !subtasks.is_empty() { v["subtasks"] = json!(subtasks); }
-    let comments: Vec<Value> = crate::comments::list(db, task.id)?.into_iter().map(|c| compact(json!({
+    let comments: Vec<Value> = crate::comments::list(db, task.id, &a.role)?.into_iter().map(|c| compact(json!({
         "id": c.id, "author": names.member(c.member_id), "created_at": c.created_at, "reply_to": c.parent_id, "markdown": markdown::to_markdown(&c.content),
+        "private": c.private.then_some(true),
     }))).collect();
     if !comments.is_empty() { v["comments"] = json!(comments); }
     // Relations, both directions, only to tasks this token can see.
@@ -1107,13 +1109,17 @@ impl Ctx {
         let a = self.auth.clone();
         let text = markdown_arg(&args, "markdown")?.filter(|m| !m.trim().is_empty()).ok_or_else(|| fail("`markdown` is required"))?;
         let content = markdown::to_doc(&text, false);
+        let private = match args.get("private") {
+            None | Some(Value::Null) => false,
+            Some(v) => v.as_bool().ok_or_else(|| fail("`private` must be true or false"))?,
+        };
         let a2 = a.clone();
         let task = self.state.read(move |db| {
             let task = task_ref(db, &a2, &req_ref(&args, "task")?)?;
             require_writable(db, &a2, task.project_id)?; // commenting is a change
             Ok(task)
         }).await?;
-        let comment = crate::comments::create_as(&self.state, a.member_id, a.group_id, a.role.clone(), task.id, crate::comments::CreateInput { content, parent_id: None }).await?;
+        let comment = crate::comments::create_as(&self.state, a.member_id, a.group_id, a.role.clone(), task.id, crate::comments::CreateInput { content, parent_id: None, private }).await?;
         Ok(json!({"id": comment.id, "task_id": task.id, "created_at": comment.created_at}))
     }
 
@@ -1334,8 +1340,9 @@ fn list_activity(db: &Connection, a: &TokenAuth, args: &Args) -> Result<Value, A
             FROM task_updates u JOIN tasks t ON t.id = u.task_id WHERE {scope} AND u.kind IN ({kinds}) AND u.created_at >= ?1 AND (?3 IS NULL OR u.member_id = ?3){no_cycles}"));
     }
     if want("comment") {
+        let private = if crate::comments::is_employee(&a.role) { "" } else { " AND c.private = 0" };
         parts.push(format!("SELECT 'comment', t.id, c.member_id, c.content, c.created_at, c.id
-            FROM comments c JOIN tasks t ON t.id = c.task_id WHERE {scope} AND c.created_at >= ?1 AND (?3 IS NULL OR c.member_id = ?3)"));
+            FROM comments c JOIN tasks t ON t.id = c.task_id WHERE {scope} AND c.created_at >= ?1 AND (?3 IS NULL OR c.member_id = ?3){private}"));
     }
     let sql = format!("SELECT * FROM ({}) ORDER BY 5 DESC, 6 DESC LIMIT ?4", parts.join(" UNION ALL "));
     let rows: Vec<(String, i64, Option<i64>, String, String, i64)> = db.prepare(&sql)?

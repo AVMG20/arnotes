@@ -12,8 +12,8 @@
 //! * **Authorization at query time**, never baked into the index: docs carry group / project /
 //!   note visibility / author; each query recomputes `access::accessible_project_ids` (archived
 //!   projects excluded, Client clamp irrelevant for reading) and applies the notes.rs rules.
-//!   Comments inherit the visibility of their (live) parent task. Trashed tasks and notes are not
-//!   indexed. Private task descriptions are never read. Custom property values (text, url,
+//!   Comments inherit the visibility of their (live) parent task; private comments are for
+//!   employees only. Trashed tasks and notes are not indexed. Custom property values (text, url,
 //!   number, select labels) are indexed with the task's body.
 #[cfg(test)]
 mod bench;
@@ -132,7 +132,7 @@ const TASK_SQL: &str = "SELECT t.id, t.project_id, p.group_id, p.identifier, t.s
     FROM tasks t JOIN projects p ON p.id = t.project_id
     LEFT JOIN project_states s ON s.id = t.state_id LEFT JOIN members m ON m.id = t.assignee_id
     WHERE t.deleted_at IS NULL AND p.group_id IS NOT NULL";
-const COMMENT_SQL: &str = "SELECT c.id, c.task_id, p.group_id, c.content, COALESCE(c.edited_at, c.created_at), COALESCE(m.name, ''), c.member_id
+const COMMENT_SQL: &str = "SELECT c.id, c.task_id, p.group_id, c.content, COALESCE(c.edited_at, c.created_at), COALESCE(m.name, ''), c.member_id, c.private
     FROM comments c JOIN tasks t ON t.id = c.task_id JOIN projects p ON p.id = t.project_id
     LEFT JOIN members m ON m.id = c.member_id WHERE p.group_id IS NOT NULL";
 const NOTE_SQL: &str = "SELECT n.id, n.group_id, n.author_id, n.visibility, n.project_id, n.title, n.content, n.tags, n.updated_at
@@ -165,7 +165,8 @@ fn comment_row(r: &rusqlite::Row) -> rusqlite::Result<DocInput> {
     let content: String = r.get(3)?;
     Ok(DocInput {
         kind: Kind::Comment, id: r.get(0)?, task_id: Some(r.get(1)?), group_id: r.get(2)?, project_id: None, author_id: r.get(6)?,
-        visibility: String::new(), key: String::new(), title: String::new(), tags: Vec::new(), meta: r.get(5)?,
+        // Private comments: employees only (Scope::visible_in).
+        visibility: if r.get::<_, bool>(7)? { "employees".into() } else { String::new() }, key: String::new(), title: String::new(), tags: Vec::new(), meta: r.get(5)?,
         body: text::plain_text(&content), updated_at: r.get(4)?,
     })
 }
@@ -424,6 +425,7 @@ impl Scope {
                 self.accessible.contains(&pid).then_some(Some(pid))
             }
             Kind::Comment => {
+                if d.visibility == "employees" && !self.employee { return None; }
                 let task = engine.get(Kind::Task, d.task_id?)?; // parent trashed/deleted → hidden
                 let pid = task.project_id?;
                 (task.group_id == self.group_id && self.accessible.contains(&pid)).then_some(Some(pid))

@@ -50,7 +50,7 @@ export const onlineIds = computed(() => new Set(online.value.map(o => o.member_i
 export const presenceOf = (memberId: number) => online.value.find(o => o.member_id === memberId)
 /** Other members currently viewing a task. */
 export const viewersOf = (taskId: number) => online.value.filter(o => o.task_id === taskId && o.member_id !== me.value?.id).map(o => o.member_id)
-/** Latest activity-relevant event (comment, task_update, task_changed, private_description_changed). */
+/** Latest activity-relevant event (comment, task_update, task_changed). */
 export const lastActivityEvent = shallowRef<ServerEvent | null>(null)
 
 const typing = ref<Record<number, Record<number, number>>>({})
@@ -234,7 +234,7 @@ function handle(m: ServerEvent) {
       return // handled by onServerEvent subscribers (TaskWatchers, ProjectTrash, stores/views.ts, stores/transfer.ts)
     case 'ai_config_changed':
       return // lib/editor/ai.ts refetches /api/ai/config (onServerEvent)
-    case 'task_update': case 'private_description_changed':
+    case 'task_update':
       bumpActivity(m)
       return
     case 'relation_changed': {

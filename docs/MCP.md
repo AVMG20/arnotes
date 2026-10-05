@@ -101,7 +101,7 @@ are limited to http/https/mailto, `#tags` stay plain text, mentions come out as 
 | `create_task {project, title, description_markdown?, state?, assignee?, priority?, due_date?, start_date?, labels?, parent?, estimate?, cycle?, properties?}` | changes | Create a task (or subtask) |
 | `update_task {task, title?, description_markdown?, state?, assignee?, priority?, due_date?, start_date?, labels?, estimate?, cycle?, properties?}` | changes | Edit fields; `null` clears |
 | `move_task {task, state?, project?, position?: top\|bottom, before?, after?}` | changes | Change column / order, or move to another project |
-| `add_comment {task, markdown}` | changes | Comment (notifies watchers) |
+| `add_comment {task, markdown, private?}` | changes | Comment (notifies watchers); `private`: employees only |
 | `delete_task {task}` | changes | Move a task and its sub-tasks to the trash (restorable) |
 | `restore_task {task}` | changes | Bring a trashed task back, with the sub-tasks trashed together with it |
 | `link_tasks {task, relation: blocks\|blocked_by\|relates_to\|duplicate_of, other}` | changes | Relate two tasks (one link per pair, may cross projects); shown by `get_task` under relations |

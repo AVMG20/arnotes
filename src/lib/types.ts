@@ -78,8 +78,9 @@ export interface TaskRelation { id: number; task_id: number; related_id: number;
 export interface Attachment { id: number; task_id: number; member_id: number | null; filename: string; mime: string; size: number; created_at: string }
 export interface ActivityItem { id: number; task_id: number; member_id: number | null; content: string; kind: 'comment' | 'note' | 'event'; created_at: string }
 export interface Reaction { emoji: string; member_ids: number[] }
-/** A task comment: optionally a one-level reply (`parent_id`), editable by its author, with emoji reactions. */
-export interface CommentItem extends ActivityItem { kind: 'comment'; parent_id: number | null; edited_at: string | null; reactions: Reaction[] }
+/** A task comment: optionally a one-level reply (`parent_id`), editable by its author, with emoji reactions.
+ * `private`: employees only (Admins and Members); replies inherit their thread's flag. */
+export interface CommentItem extends ActivityItem { kind: 'comment'; parent_id: number | null; edited_at: string | null; private: boolean; reactions: Reaction[] }
 export interface TaskActivity { updates: ActivityItem[]; comments: CommentItem[] }
 /** Saved view config — opaque to the server; the frontend owns its shape. */
 export interface SavedViewConfig { layout?: ViewKind; groupBy?: GroupBy; filters?: Partial<Filters> }

@@ -144,8 +144,6 @@ pub struct Activity { pub updates: Vec<ActivityItem>, pub comments: Vec<crate::c
 
 #[derive(Deserialize)]
 pub struct ContentInput { pub content: String }
-#[derive(Serialize)]
-pub struct ContentOutput { pub content: String }
 
 fn task_row(row: &rusqlite::Row) -> rusqlite::Result<Task> {
     Ok(Task {
@@ -715,7 +713,7 @@ pub async fn activity(State(state): State<AppState>, headers: HeaderMap, Path(id
         let updates = db.prepare("SELECT id,task_id,member_id,content,kind,created_at FROM task_updates WHERE task_id=? ORDER BY id")?
             .query_map([id], |r| Ok(ActivityItem { id: r.get(0)?, task_id: r.get(1)?, member_id: r.get(2)?, content: r.get(3)?, kind: r.get(4)?, created_at: r.get(5)? }))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let comments = crate::comments::list(&db, id)?;
+        let comments = crate::comments::list(&db, id, &role)?;
         Ok(Json(Activity { updates, comments }))
     }).await
 }
@@ -736,28 +734,6 @@ pub async fn add_update(State(state): State<AppState>, headers: HeaderMap, Path(
 }
 
 // Comment create/edit/delete/reactions live in comments.rs.
-
-pub async fn get_private_description(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> ApiResult<ContentOutput> {
-    let (actor, group_id, role) = active_group(&state, &headers)?;
-    if role == "Client" { return Err(crate::forbidden()); }
-    state.read(move |db| {
-        access::require_task(&db, actor.id, group_id, &role, id, ProjectRole::Editor)?;
-        let content = db.query_row("SELECT content FROM task_private_descriptions WHERE task_id=?", [id], |r| r.get(0)).optional()?.unwrap_or_default();
-        Ok(Json(ContentOutput { content }))
-    }).await
-}
-
-pub async fn put_private_description(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<ContentInput>) -> ApiResult<ContentOutput> {
-    let (member, group_id, role) = active_group(&state, &headers)?;
-    if role == "Client" { return Err(crate::forbidden()); }
-    if input.content.len() > 262_144 { return Err(bad_request("Private description is too long")); }
-    state.clone().write(move |db| {
-        let (task, _) = access::require_task(&db, member.id, group_id, &role, id, ProjectRole::Editor)?;
-        db.execute("INSERT INTO task_private_descriptions(task_id,content) VALUES(?,?) ON CONFLICT(task_id) DO UPDATE SET content=excluded.content", params![id, input.content])?;
-        state.emit(serde_json::json!({"type":"private_description_changed","group_id":group_id,"task_id":id,"project_id":task.project_id,"actor_id":member.id}));
-        Ok(Json(ContentOutput { content: input.content }))
-    }).await
-}
 
 // --- Labels (group-level) --------------------------------------------------------------
 #[derive(Deserialize)]

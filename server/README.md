@@ -25,15 +25,12 @@ The demo accounts only exist on a demo instance (`ARNOTES_DEMO=1`, wiped and res
 - `GET /api/invites/:token` returns `{ "group_name", "email", "expires_at" }` while the invite is valid.
 - `POST /api/invites/:token/accept` requires sign-in, joins and activates the group, and returns `{ "group", "active_group_id" }`.
 
-The legacy `Studio North` data is migrated into a group. `/api/workspace`, task routes, project routes, comments, private notes, and WebSocket events are scoped to the active group. Members added through the legacy `POST /api/members` route must have an explicit password; removing a member removes their group membership only.
+The legacy `Studio North` data is migrated into a group. `/api/workspace`, task routes, project routes, comments, and WebSocket events are scoped to the active group. Members added through the legacy `POST /api/members` route must have an explicit password; removing a member removes their group membership only.
 
-`GET /api/workspace` requires a signed-in session and returns projects, members, and tasks. Public task `description` is a text field that can hold serialized TipTap JSON. Private descriptions are stored separately and never appear in the workspace payload:
+`GET /api/workspace` requires a signed-in session and returns projects, members, and tasks. Task `description` is a text field that can hold serialized TipTap JSON.
 
-- `GET /api/tasks/:id/private-description` returns `{ "content": string }`.
-- `PUT /api/tasks/:id/private-description` accepts `{ "content": string }`.
+Project and task writes require an employee session. Member writes require `Admin`.
 
-Both private description routes require an employee session (`Admin` or `Member`). A `Client` session receives 403; an anonymous request receives 401. Project and task writes require an employee session. Member writes require `Admin`.
+`GET /api/tasks/:id/activity` returns `{ "updates": ActivityItem[], "comments": ActivityItem[] }`. `POST /api/tasks/:id/updates` and `/comments` accept `{ "content": string }`; authorship comes from the signed-in session. Updates require an employee; comments allow any signed-in member. Comments with `"private": true` are employee-only: a `Client` cannot post (403) or see them anywhere. Each activity item contains `id`, `task_id`, `member_id`, `content`, and `created_at`.
 
-`GET /api/tasks/:id/activity` returns `{ "updates": ActivityItem[], "comments": ActivityItem[] }`. `POST /api/tasks/:id/updates` and `/comments` accept `{ "content": string }`; authorship comes from the signed-in session. Updates require an employee; comments allow any signed-in member. Each activity item contains `id`, `task_id`, `member_id`, `content`, and `created_at`.
-
-`GET /api/ws` upgrades an authenticated request to WebSocket. It broadcasts JSON messages on changes across every project: `project_changed`, `project_deleted`, `member_changed`, `task_changed`, `task_deleted`, `task_update`, `comment`, and `private_description_changed`. Messages include the affected `project_id` or `task_id` when relevant. Update and comment messages also include the new `update` or `comment` object. Private description messages contain no content. Clients can refetch workspace or task activity after an event.
+`GET /api/ws` upgrades an authenticated request to WebSocket. It broadcasts JSON messages on changes across every project: `project_changed`, `project_deleted`, `member_changed`, `task_changed`, `task_deleted`, `task_update`, and `comment`. Messages include the affected `project_id` or `task_id` when relevant. Update and comment messages also include the new `update` or `comment` object; private comment messages only reach employees. Clients can refetch workspace or task activity after an event.

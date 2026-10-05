@@ -128,10 +128,6 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
           value TEXT NOT NULL,
           PRIMARY KEY(task_id,field_id)
         );
-        CREATE TABLE IF NOT EXISTS task_private_descriptions (
-          task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
-          content TEXT NOT NULL DEFAULT ''
-        );
         CREATE TABLE IF NOT EXISTS task_updates (
           id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
           member_id INTEGER REFERENCES members(id) ON DELETE SET NULL,

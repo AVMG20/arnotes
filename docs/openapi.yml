@@ -159,6 +159,9 @@ tags:
       letters/markup/whitespace/bidi), max 20 different emoji per comment; toggling is per member + emoji. Every
       create/edit/reaction emits `comment` with the full updated `comment` (clients upsert by id); delete emits
       `comment {comment_id, deleted:true}` for the comment and each reply.
+      **Private comments** (`private: true`, employees only): only Admins and Members post, see, reply to or react to
+      them; Clients get them nowhere (activity, `comment` events — sent with `audience: employees` —, inbox, search,
+      MCP) and a Client acting on one gets `404`. A reply always takes its thread's `private` flag.
   - name: Watchers
     description: |
       `server/src/watchers.rs`, table `task_watchers(task_id, member_id, subscribed)`; `subscribed=0` = explicitly
@@ -1252,38 +1255,6 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
-  /tasks/{id}/private-description:
-    parameters: [{ $ref: "#/components/parameters/Id" }]
-    get:
-      tags: [Tasks]
-      summary: Read the private description (project editor+, never Clients)
-      responses:
-        "200":
-          description: Content
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ContentBody" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
-    put:
-      tags: [Tasks]
-      summary: Write the private description (project editor+, never Clients)
-      description: Emits `private_description_changed`.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/ContentBody" }
-      responses:
-        "200":
-          description: Content
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ContentBody" }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
-
   # ---------------------------------------------------------------- Comments
   /tasks/{id}/comments:
     parameters: [{ $ref: "#/components/parameters/Id" }]
@@ -1300,6 +1271,7 @@ paths:
               properties:
                 content: { type: string, description: "TipTap JSON string, ≤ 64 KB." }
                 parent_id: { type: [integer, "null"] }
+                private: { type: boolean, default: false, description: "Employees only (`403` for Clients); ignored for replies, which inherit their thread's flag." }
       responses:
         "200":
           description: Created
@@ -1307,6 +1279,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Comment" }
         "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
   /comments/{id}:
     parameters: [{ $ref: "#/components/parameters/Id" }]
@@ -1789,7 +1762,7 @@ paths:
         description, priority, dates, labels, custom fields (mapped as for a move), state (same state in the same
         project, else by category), assignee (only if they can see the target project), estimate (in another
         project only if it fits its scale), cycle (same project only, and only while that cycle is not completed).
-        **Not** copied: comments, attachments, relations, watchers, private notes, activity. The copy gets
+        **Not** copied: comments, attachments, relations, watchers, activity. The copy gets
         `duplicated from WEB-3`, `created_by` = caller, is placed at the end of its column, and is announced like a
         normal create (`task_changed` per task, inbox assigned/mention notifications).
       requestBody:
@@ -2305,7 +2278,7 @@ paths:
 
         **Mutation events.** Every mutation emits `{type, group_id, ...}` with type in: `task_changed, task_deleted,
         project_changed, project_deleted, member_changed, field_changed, label_changed, group_changed, group_deleted,
-        comment, task_update, private_description_changed, attachments_changed, project_access_changed,
+        comment, task_update, attachments_changed, project_access_changed,
         project_archived, project_restored, watchers_changed, trash_changed, view_changed, state_changed,
         relation_changed, note, note_comment, cycle_changed, template_changed, tasks_imported, ai_config_changed`
         (`attachments_changed` carries `task_id`, `project_id`; `project_access_changed` carries `project_id`,
@@ -3734,11 +3707,12 @@ components:
       allOf:
         - { $ref: "#/components/schemas/ActivityItem" }
         - type: object
-          required: [parent_id, edited_at, reactions]
+          required: [parent_id, edited_at, private, reactions]
           properties:
             kind: { const: comment }
             parent_id: { type: [integer, "null"] }
             edited_at: { type: [string, "null"] }
+            private: { type: boolean, description: Employees only; never returned to Clients. }
             reactions: { type: array, items: { $ref: "#/components/schemas/Reaction" } }
     Watchers:
       type: object

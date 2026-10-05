@@ -133,7 +133,7 @@ pub async fn delete_group(State(state): State<AppState>, headers: HeaderMap, Pat
 /// group_invites, labels (→ task_labels), group_ai_settings, mcp_tokens (scopes are a JSON column),
 /// notifications, notes (→ note_comments, note_attachments; `notes_fts` by trigger) and projects
 /// (→ fields → task_field_values, project_members, project_states, cycles, saved_views,
-/// task_templates, tasks → subtasks, task_labels, task_private_descriptions, task_updates,
+/// task_templates, tasks → subtasks, task_labels, task_updates,
 /// comments → comment_reactions, attachments, task_watchers, task_relations). Tasks and notes are
 /// deleted explicitly first so the bulk work is not spread over SET NULL updates (tasks.state_id /
 /// cycle_id, notes.project_id). Sessions pointing at the workspace are moved to another workspace of

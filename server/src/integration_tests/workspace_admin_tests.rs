@@ -228,7 +228,6 @@ async fn populate(t: &TestApp, cookie: &str, group: i64, admin: i64, project: i6
         let comment = db.last_insert_rowid();
         run("INSERT INTO comment_reactions(comment_id,member_id,emoji) VALUES(?,?,'x')", params![comment, admin]);
         run("INSERT INTO comments(task_id,member_id,content,parent_id) VALUES(?,?,'reply',?)", params![task, admin, comment]);
-        run("INSERT INTO task_private_descriptions(task_id,content) VALUES(?,'secret')", params![task]);
         run("INSERT INTO fields(project_id,name,kind) VALUES(?,'Estimate','number')", params![project]);
         let field = db.last_insert_rowid();
         run("INSERT INTO task_field_values(task_id,field_id,value) VALUES(?,?,'3')", params![task, field]);
@@ -260,7 +259,6 @@ const OWNED: &[(&str, &str)] = &[
     ("tasks", "project_id IN (SELECT id FROM projects WHERE group_id=?1)"),
     ("task_labels", "task_id IN (SELECT t.id FROM tasks t JOIN projects p ON p.id=t.project_id WHERE p.group_id=?1)"),
     ("task_field_values", "task_id IN (SELECT t.id FROM tasks t JOIN projects p ON p.id=t.project_id WHERE p.group_id=?1)"),
-    ("task_private_descriptions", "task_id IN (SELECT t.id FROM tasks t JOIN projects p ON p.id=t.project_id WHERE p.group_id=?1)"),
     ("task_updates", "task_id IN (SELECT t.id FROM tasks t JOIN projects p ON p.id=t.project_id WHERE p.group_id=?1)"),
     ("comments", "task_id IN (SELECT t.id FROM tasks t JOIN projects p ON p.id=t.project_id WHERE p.group_id=?1)"),
     ("comment_reactions", "comment_id IN (SELECT c.id FROM comments c JOIN tasks t ON t.id=c.task_id JOIN projects p ON p.id=t.project_id WHERE p.group_id=?1)"),

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
-import { MessageSquareReply, Pencil, SmilePlus, Trash2 } from '@lucide/vue'
+import { Lock, MessageSquareReply, Pencil, SmilePlus, Trash2 } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -29,6 +29,8 @@ const emit = defineEmits<{ change: [comment: CommentItem]; remove: [comment: Com
 const isReply = computed(() => props.comment.parent_id != null)
 const mine = computed(() => props.comment.member_id != null && props.comment.member_id === me.value?.id)
 const canDelete = computed(() => mine.value || canAdminProject(props.projectId))
+/** Clients never see private threads, so they aren't offered as @mentions there. */
+const editorMentionables = computed(() => (props.comment.private ? props.mentionables.filter(m => m.role !== 'Client') : props.mentionables))
 const fail = (e: unknown) => toast.error(e instanceof Error ? e.message : String(e))
 
 // ---------- edit ----------
@@ -99,7 +101,7 @@ function startReply() {
 }
 function onReplyDraft(value: string) {
   replyDraft.value = value
-  if (value) notifyTyping(props.comment.task_id)
+  if (value && !props.comment.private) notifyTyping(props.comment.task_id) // Clients never see private threads
   else stopTyping(props.comment.task_id)
 }
 async function sendReply() {
@@ -123,9 +125,13 @@ defineExpose({ startReply })
     <div class="group/comment flex gap-2">
       <MemberAvatar :member="member(comment.member_id)" :size="isReply ? 18 : 22" class="mt-0.5" />
       <div class="min-w-0 flex-1">
-        <div class="rounded-lg bg-accent/60 px-2.5 py-1.5" :class="editing && 'bg-transparent px-0 py-0'">
+        <div class="rounded-lg px-2.5 py-1.5"
+          :class="editing ? 'bg-transparent px-0 py-0' : comment.private ? 'bg-amber-500/10 ring-1 ring-inset ring-amber-500/25' : 'bg-accent/60'">
           <div v-if="!editing" class="flex items-center gap-1.5">
             <span class="text-xs font-medium">{{ member(comment.member_id)?.name ?? 'Unknown' }}</span>
+            <span v-if="comment.private && !isReply" class="flex items-center gap-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400" title="Only Admins and Members can see this">
+              <Lock class="size-2.5" /> Private
+            </span>
             <span class="text-[11px] text-faint" :title="comment.created_at">{{ timeAgo(comment.created_at) }}</span>
             <span v-if="comment.edited_at" class="text-[11px] text-faint" :title="`Edited ${timeAgo(comment.edited_at)}`">· edited</span>
             <div class="ml-auto flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/comment:opacity-100 focus-within:opacity-100">
@@ -139,7 +145,7 @@ defineExpose({ startReply })
           </div>
           <RichView v-if="!editing" :content="comment.content" small empty="" />
           <div v-else @keydown.esc.stop.prevent="editing = false">
-            <RichEditor ref="editor" preset="simple" variant="compact" label="Edit comment" placeholder="Edit comment…" :model-value="editDraft" :mentionables="mentionables" :upload="upload" ai
+            <RichEditor ref="editor" preset="simple" variant="compact" label="Edit comment" placeholder="Edit comment…" :model-value="editDraft" :mentionables="editorMentionables" :upload="upload" ai
               @update:model-value="v => (editDraft = v)" @submit="saveEdit" />
             <div class="mt-1 flex items-center justify-end gap-1">
               <span class="mr-auto text-[11px] text-faint">Esc to cancel</span>
@@ -179,8 +185,8 @@ defineExpose({ startReply })
               @change="c => emit('change', c)" @remove="c => emit('remove', c)" />
             <button v-if="replies.length > 3" type="button" class="text-[11px] text-faint hover:text-foreground" @click="collapsed = true">Hide replies</button>
             <div v-if="replying" class="flex items-end gap-1.5" @keydown.esc.stop.prevent="cancelReply">
-              <RichEditor ref="replyEditor" class="min-w-0 flex-1" preset="simple" variant="compact" label="Reply" placeholder="Reply…"
-                :model-value="replyDraft" :mentionables="mentionables" :upload="upload" ai @update:model-value="onReplyDraft" @submit="sendReply" @blur="stopTyping(comment.task_id)" />
+              <RichEditor ref="replyEditor" class="min-w-0 flex-1" preset="simple" variant="compact" label="Reply" :placeholder="comment.private ? 'Private reply…' : 'Reply…'"
+                :model-value="replyDraft" :mentionables="editorMentionables" :upload="upload" ai @update:model-value="onReplyDraft" @submit="sendReply" @blur="stopTyping(comment.task_id)" />
               <Button size="sm" class="h-8 px-2.5 text-xs" :disabled="!replyDraft || sendingReply" @click="sendReply">Reply</Button>
             </div>
             <button v-else-if="replies.length" type="button" class="flex items-center gap-1 text-[11px] text-faint hover:text-foreground" @click="startReply">
