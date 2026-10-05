@@ -99,9 +99,9 @@ async fn hidden_properties_permissions_validation_and_deleted_fields() {
     };
 
     assert_eq!(hidden_in_snapshot().await, json!([]), "nothing hidden by default");
-    let body = json!({"hidden":["estimate", format!("field:{field}")]});
+    let body = json!({"hidden":["due_date", format!("field:{field}")]});
     assert_eq!(t.call("PUT", &uri, Some(&editor_cookie), Some(body.clone())).await.status, StatusCode::FORBIDDEN);
-    for bad in [json!({"hidden":["bogus"]}), json!({"hidden":["status","status"]}), json!({"hidden":["field:9999999"]})] {
+    for bad in [json!({"hidden":["bogus"]}), json!({"hidden":["status","status"]}), json!({"hidden":["field:9999999"]}), json!({"hidden":["estimate"]}), json!({"key":"cycle","hide":true})] {
         assert_eq!(t.call("PUT", &uri, Some(&admin), Some(bad.clone())).await.status, StatusCode::BAD_REQUEST, "{bad}");
     }
     let res = t.call("PUT", &uri, Some(&admin), Some(body.clone())).await;
@@ -110,12 +110,12 @@ async fn hidden_properties_permissions_validation_and_deleted_fields() {
 
     // A deleted field drops out; null shows everything again.
     assert!(t.call("DELETE", &format!("/api/fields/{field}"), Some(&admin), None).await.status.is_success());
-    assert_eq!(hidden_in_snapshot().await, json!(["estimate"]));
+    assert_eq!(hidden_in_snapshot().await, json!(["due_date"]));
 
     // Per-key toggles apply against the stored list (no lost updates between quick toggles).
     let res = t.call("PUT", &uri, Some(&admin), Some(json!({"key":"priority","hide":true}))).await;
-    assert_eq!((res.status, res.body["hidden_properties"].clone()), (StatusCode::OK, json!(["estimate", "priority"])));
-    assert_eq!(t.call("PUT", &uri, Some(&admin), Some(json!({"key":"estimate","hide":false}))).await.body["hidden_properties"], json!(["priority"]));
+    assert_eq!((res.status, res.body["hidden_properties"].clone()), (StatusCode::OK, json!(["due_date", "priority"])));
+    assert_eq!(t.call("PUT", &uri, Some(&admin), Some(json!({"key":"due_date","hide":false}))).await.body["hidden_properties"], json!(["priority"]));
     assert_eq!(t.call("PUT", &uri, Some(&admin), Some(json!({"key":"priority","hide":true}))).await.body["hidden_properties"], json!(["priority"]), "idempotent");
     assert_eq!(t.call("PUT", &uri, Some(&admin), Some(json!({"key":"bogus","hide":true}))).await.status, StatusCode::BAD_REQUEST);
     assert_eq!(t.call("PUT", &uri, Some(&admin), Some(json!({"key":"priority"}))).await.status, StatusCode::BAD_REQUEST);

@@ -831,9 +831,9 @@ async fn mcp_link_and_unlink_tasks() {
 }
 
 #[tokio::test]
-async fn mcp_cycles_follow_the_workspace_switch() {
+async fn mcp_cycles_follow_the_project_switch() {
     let t = &TestApp::new(105);
-    let (group, _, admin, web) = t.workspace("mcpcyc").await;
+    let (_, _, admin, web) = t.workspace("mcpcyc").await;
     let (_, token) = make_token(t, &admin, full()).await;
     let date = |offset: i64| t.exec(|db| db.query_row("SELECT date('now', ?)", [format!("{offset} days")], |r| r.get::<_, String>(0)).unwrap());
     let schema_has_cycle = |tools: &Value, name: &str| tools.as_array().unwrap().iter().find(|t| t["name"] == name).unwrap()["inputSchema"]["properties"].get("cycle").is_some();
@@ -850,7 +850,9 @@ async fn mcp_cycles_follow_the_workspace_switch() {
     assert_eq!(t.exec(|db| db.query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get::<_, i64>(0)).unwrap()), 0);
 
     // On.
-    assert_eq!(t.call("PUT", &format!("/api/groups/{group}"), Some(&admin), Some(json!({"cycles_enabled": true}))).await.status, StatusCode::OK);
+    assert_eq!(t.call("PUT", &format!("/api/projects/{web}/cycles-enabled"), Some(&admin), Some(json!({"enabled": true}))).await.status, StatusCode::OK);
+    let (_, projects) = tool(t, &token, "list_projects", json!({})).await;
+    assert_eq!(projects["projects"][0]["cycles"], json!(true), "{projects}");
     let names = tool_names(t, &token).await;
     assert!(names.contains(&"list_cycles".to_string()) && names.contains(&"create_cycle".to_string()));
     let listed = rpc(t, &token, "tools/list", json!({})).await.body["result"]["tools"].clone();
@@ -911,7 +913,24 @@ async fn mcp_cycles_follow_the_workspace_switch() {
 
     // Off again: tasks keep their cycle in the database, but MCP neither shows nor takes it.
     tool(t, &token, "update_task", json!({"task": "WEBS-1", "cycle": "current"})).await;
-    assert_eq!(t.call("PUT", &format!("/api/groups/{group}"), Some(&admin), Some(json!({"cycles_enabled": false}))).await.status, StatusCode::OK);
+    // A second project without Cycles refuses them while WEBS still takes them.
+    let other = t.call("POST", "/api/projects", Some(&admin), Some(json!({"name":"Ops","description":"","color":"#ff6600","icon":"globe","identifier":"OPSX"}))).await.body["id"].as_i64().unwrap();
+    let (_, okey) = make_token(t, &admin, full()).await;
+    let ops = t.exec(|db| db.query_row("SELECT identifier FROM projects WHERE id=?", [other], |r| r.get::<_, String>(0)).unwrap());
+    let (err, msg) = tool(t, &okey, "list_cycles", json!({"project": ops})).await;
+    assert!(err && msg.as_str().unwrap().contains("turned off for"), "{msg}");
+    let (err, msg) = tool(t, &okey, "create_task", json!({"project": ops, "title": "x", "cycle": "none"})).await;
+    assert!(err && msg.as_str().unwrap().contains("turned off for"), "{msg}");
+    // A token that only sees projects without Cycles doesn't get the cycle tools listed.
+    let (_, scoped) = make_token(t, &admin, scopes(json!([other]), "write", json!("none"), "read")).await;
+    let names = tool_names(t, &scoped).await;
+    assert!(!names.contains(&"list_cycles".to_string()) && !names.contains(&"create_cycle".to_string()), "{names:?}");
+    // Estimates off: stored values are kept but not shown.
+    t.exec(|db| db.execute("UPDATE projects SET estimate_scale='off' WHERE id=?", [web]).unwrap());
+    let (_, got) = tool(t, &token, "get_task", json!({"task": "WEBS-1"})).await;
+    assert!(got.get("estimate").is_none(), "{got}");
+    assert!(t.exec(|db| db.query_row("SELECT estimate IS NOT NULL FROM tasks WHERE seq=1", [], |r| r.get::<_, bool>(0)).unwrap()));
+    assert_eq!(t.call("PUT", &format!("/api/projects/{web}/cycles-enabled"), Some(&admin), Some(json!({"enabled": false}))).await.status, StatusCode::OK);
     let (_, got) = tool(t, &token, "get_task", json!({"task": "WEBS-1"})).await;
     assert!(got.get("cycle").is_none(), "{got}");
     let (_, board) = tool(t, &token, "get_board", json!({"project": "WEBS", "include_closed": true})).await;

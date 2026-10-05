@@ -40,7 +40,7 @@ const PRIORITY_DESC: &str = "urgent | high | medium | low | none";
 
 const TOOLS: &[ToolDef] = &[
     ToolDef { name: "list_projects", title: "List projects", needs: Needs::Read,
-        description: "Projects this token can see, with their key (task prefix), workflow states (board columns, in order, with category), members, plus workspace labels and who you are. Call this first.",
+        description: "Projects this token can see, with their key (task prefix), workflow states (board columns, in order, with category), members, estimate scale and whether they use cycles, plus workspace labels and who you are. Call this first.",
         schema: || obj(json!({}), &[]) },
     ToolDef { name: "get_board", title: "Get board", needs: Needs::Read,
         description: "A project's board: tasks grouped by workflow state in board order (key, title, assignee, priority, due date, labels, estimate, cycle when Cycles are on). Closed columns (completed/cancelled) only show counts unless include_closed is true.",
@@ -249,13 +249,20 @@ pub fn exists(name: &str) -> bool { TOOLS.iter().any(|t| t.name == name) }
 // Context + errors
 // ---------------------------------------------------------------------------------------------
 
-/// `cycles`: the workspace has Cycles turned on (Workspace settings); otherwise the cycle tools and
-/// the `cycle` argument are hidden and refused.
+/// `cycles`: some project of the workspace uses Cycles (Project settings → Properties); otherwise
+/// the cycle tools and the `cycle` argument are hidden and refused. Per project, `require_cycles`.
 pub struct Ctx { state: AppState, auth: TokenAuth, cycles: bool }
 
 fn fail(message: impl Into<String>) -> ApiError { ApiError(StatusCode::BAD_REQUEST, message.into()) }
 
-const CYCLES_OFF: &str = "Cycles are turned off for this workspace (an Admin can turn them on in Workspace settings).";
+const CYCLES_OFF: &str = "Cycles are turned off in every project of this workspace (a project admin can turn them on in Project settings → Properties).";
+
+/// Refuses cycle arguments / tools for a project that doesn't use Cycles.
+fn require_cycles(db: &Connection, project_id: i64) -> Result<(), ApiError> {
+    if crate::cycles::enabled(db, project_id)? { return Ok(()); }
+    let key: String = db.query_row("SELECT identifier FROM projects WHERE id = ?", [project_id], |r| r.get(0))?;
+    Err(fail(format!("Cycles are turned off for {key} (a project admin can turn them on in Project settings → Properties).")))
+}
 
 impl Ctx {
     pub fn new(state: AppState, auth: TokenAuth, cycles: bool) -> Self { Ctx { state, auth, cycles } }
@@ -340,7 +347,7 @@ impl Ctx {
             "resolve_note_comment" => self.resolve_note_comment(args).await,
             "list_inbox" => self.list_inbox(args).await,
             "mark_read" => self.mark_read(args).await,
-            "list_activity" => { let cycles = self.cycles; self.state.read(move |db| list_activity(db, &a, &args, cycles)).await }
+            "list_activity" => self.state.read(move |db| list_activity(db, &a, &args)).await,
             "link_tasks" => self.link_tasks(args).await,
             "unlink_tasks" => self.unlink_tasks(args).await,
             "list_cycles" => self.state.read(move |db| list_cycles(db, &a, &args)).await,
@@ -416,7 +423,7 @@ fn token_notes(db: &Connection, a: &TokenAuth) -> Result<HashSet<i64>, ApiError>
     crate::inbox::visible_notes(db, a.member_id, a.group_id, &a.role, |n| a.scopes.note_allowed(n.id, &n.visibility, n.project_id))
 }
 
-fn visible_projects(db: &Connection, a: &TokenAuth) -> Result<HashSet<i64>, ApiError> {
+pub(super) fn visible_projects(db: &Connection, a: &TokenAuth) -> Result<HashSet<i64>, ApiError> {
     let mut ids = access::accessible_project_ids(db, a.member_id, a.group_id, &a.role)?;
     ids.retain(|id| a.scopes.project_allowed(*id));
     Ok(ids)
@@ -554,14 +561,14 @@ fn priority_arg(args: &Args) -> Result<Option<String>, ApiError> {
 // ---------------------------------------------------------------------------------------------
 
 /// Names for ids, loaded once per call.
-struct Names { members: HashMap<i64, String>, labels: HashMap<i64, String>, states: HashMap<i64, (String, String)>, keys: HashMap<i64, String>, cycles: HashMap<i64, String>, task_keys: HashMap<i64, String> }
+struct Names { members: HashMap<i64, String>, labels: HashMap<i64, String>, states: HashMap<i64, (String, String)>, keys: HashMap<i64, String>, cycles: HashMap<i64, String>, task_keys: HashMap<i64, String>, no_estimates: HashSet<i64> }
 
 impl Names {
     fn load(db: &Connection, group_id: i64) -> Result<Self, ApiError> {
         let map2 = |sql: &str| -> Result<HashMap<i64, String>, ApiError> {
             Ok(db.prepare(sql)?.query_map([group_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
         };
-        let cycles = if crate::cycles::enabled(db, group_id)? { map2("SELECT c.id, c.name FROM cycles c JOIN projects p ON p.id = c.project_id WHERE p.group_id = ?")? } else { HashMap::new() };
+        let cycles = map2("SELECT c.id, c.name FROM cycles c JOIN projects p ON p.id = c.project_id WHERE p.group_id = ? AND p.cycles_enabled = 1")?;
         Ok(Names {
             members: member_names(db, group_id)?,
             labels: map2("SELECT id, name FROM labels WHERE group_id = ?")?,
@@ -570,6 +577,9 @@ impl Names {
             keys: map2("SELECT id, identifier FROM projects WHERE group_id = ?")?,
             cycles,
             task_keys: map2("SELECT t.id, p.identifier || '-' || t.seq FROM tasks t JOIN projects p ON p.id = t.project_id WHERE p.group_id = ?")?,
+            // Projects with estimates off: stored values are kept but not shown, like in the app.
+            no_estimates: db.prepare("SELECT id FROM projects WHERE group_id = ? AND estimate_scale = 'off'")?
+                .query_map([group_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?,
         })
     }
     fn member(&self, id: Option<i64>) -> Value { id.map(|id| json!(member_label(&self.members, id))).unwrap_or(Value::Null) }
@@ -585,7 +595,7 @@ impl Names {
             "assignee": self.member(t.assignee_id),
             "due_date": t.due_date, "start_date": t.start_date,
             "labels": t.label_ids.iter().filter_map(|l| self.labels.get(l)).collect::<Vec<_>>(),
-            "estimate": t.estimate,
+            "estimate": t.estimate.filter(|_| !self.no_estimates.contains(&t.project_id)),
             "cycle": t.cycle_id.and_then(|c| self.cycles.get(&c)),
             "parent": t.parent_id.and_then(|p| self.task_keys.get(&p)),
         });
@@ -630,6 +640,8 @@ fn list_projects(db: &Connection, a: &TokenAuth) -> Result<Value, ApiError> {
         projects_out.push(compact(json!({
             "id": p.id, "key": p.key, "name": p.name, "description": if p.description.is_empty() { Value::Null } else { json!(p.description) },
             "can_edit": can_edit,
+            "estimates": Some(crate::cycles::project_scale(db, p.id)?).filter(|s| s != "off"),
+            "cycles": crate::cycles::enabled(db, p.id)?.then_some(true),
             "states": states_of(db, p.id)?.iter().map(|s| json!({"id": s.id, "name": s.name, "category": s.category})).collect::<Vec<_>>(),
             "members": members,
             "properties": crate::transfer::project_fields(db, p.id)?.iter().map(|f| compact(json!({
@@ -983,7 +995,7 @@ impl Ctx {
                 label_ids: str_list(&args, "labels")?.map(|l| label_ids(db, &a2, &l)).transpose()?,
                 parent_id: opt_ref(&args, "parent")?.map(|p| task_ref(db, &a2, &p).map(|t| t.id)).transpose()?,
                 estimate: args.get("estimate").filter(|v| !v.is_null()).cloned(),
-                cycle_id: opt_ref(&args, "cycle")?.filter(|c| !no_cycle(c)).map(|c| cycle_ref(db, project.id, &c)).transpose()?,
+                cycle_id: if args.contains_key("cycle") { require_cycles(db, project.id)?; opt_ref(&args, "cycle")?.filter(|c| !no_cycle(c)).map(|c| cycle_ref(db, project.id, &c)).transpose()? } else { None },
                 fields: properties_arg(db, &a2, project.id, &args)?,
                 ..Default::default()
             })
@@ -1017,6 +1029,7 @@ impl Ctx {
             if let Some(l) = str_list(&args, "labels")? { p.insert("label_ids".into(), json!(label_ids(db, &a2, &l)?)); }
             if let Some(e) = args.get("estimate") { p.insert("estimate".into(), e.clone()); }
             if args.contains_key("cycle") {
+                require_cycles(db, task.project_id)?;
                 p.insert("cycle_id".into(), match opt_ref(&args, "cycle")? {
                     None => Value::Null,
                     Some(c) if no_cycle(&c) => Value::Null,
@@ -1289,8 +1302,8 @@ fn shorten(text: String, max: usize) -> String {
     out
 }
 
-/// `cycles`: the workspace has Cycles on; when off, cycle events are left out like everywhere else.
-fn list_activity(db: &Connection, a: &TokenAuth, args: &Args, cycles: bool) -> Result<Value, ApiError> {
+/// Cycle events of projects that don't use Cycles are left out, like everywhere else.
+fn list_activity(db: &Connection, a: &TokenAuth, args: &Args) -> Result<Value, ApiError> {
     let since = since_arg(db, args)?;
     let max = limit(args, "limit", 100, MAX_LIMIT);
     let task = opt_ref(args, "task")?.map(|t| task_ref(db, a, &t)).transpose()?;
@@ -1309,7 +1322,8 @@ fn list_activity(db: &Connection, a: &TokenAuth, args: &Args, cycles: bool) -> R
     let want = |kind: &str| types.is_empty() || types.iter().any(|t| t == kind);
     if projects.is_empty() { return Ok(json!({"since": since, "items": []})); }
     let scope = format!("t.project_id IN ({}) AND t.deleted_at IS NULL AND (?2 IS NULL OR t.id = ?2)", crate::db::id_list(projects.iter().copied()));
-    let no_cycles = if cycles { "" } else { " AND (u.kind <> 'event' OR NOT (u.content LIKE 'added to cycle %' OR u.content LIKE 'removed from cycle %' OR u.content LIKE 'moved from cycle %'))" };
+    let no_cycles = format!(" AND (u.kind <> 'event' OR t.project_id IN ({}) OR NOT (u.content LIKE 'added to cycle %' OR u.content LIKE 'removed from cycle %' OR u.content LIKE 'moved from cycle %'))",
+        crate::db::id_list(crate::cycles::enabled_projects(db, a.group_id)?));
     let mut parts = Vec::new();
     if want("created") {
         parts.push(format!("SELECT 'created', t.id, t.created_by, '', t.created_at, 0 FROM tasks t WHERE {scope} AND t.created_at >= ?1 AND (?3 IS NULL OR t.created_by = ?3)"));
@@ -1391,6 +1405,7 @@ fn cycle_ref(db: &Connection, project_id: i64, reference: &str) -> Result<i64, A
 
 fn list_cycles(db: &Connection, a: &TokenAuth, args: &Args) -> Result<Value, ApiError> {
     let project = project_ref(db, a, &req_ref(args, "project")?)?;
+    require_cycles(db, project.id)?;
     let include_completed = opt_bool(args, "include_completed");
     let today: String = db.query_row("SELECT date('now')", [], |r| r.get(0))?;
     let estimates = crate::cycles::project_scale(db, project.id)? != "off";
@@ -1504,6 +1519,7 @@ impl Ctx {
         let project = self.state.read(move |db| {
             let project = project_ref(db, &a2, &req_ref(&args, "project")?)?;
             require_writable(db, &a2, project.id)?;
+            require_cycles(db, project.id)?;
             Ok(project)
         }).await?;
         let cycle = crate::cycles::create_as(&self.state, a.member_id, a.group_id, a.role.clone(), project.id, input).await?;

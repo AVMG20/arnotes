@@ -136,14 +136,16 @@ export const openProject = (projectId: number, view?: ViewKind) =>
 // ---------- derived ----------
 export const role = computed(() => data.value.group.role)
 export const isAdmin = computed(() => role.value === 'Admin')
-/** Workspace feature flag (Settings → Features): cycles are off by default. */
-export const cyclesEnabled = computed(() => data.value.group.cycles_enabled === true)
 /** Workspace setting (Settings → Features): Done button in the task panel header, on by default. */
 export const doneButtonEnabled = computed(() => data.value.group.done_button !== false)
 /** Workspace Admin/Member ("employee"): may create projects and labels. */
 export const isEmployee = computed(() => role.value === 'Admin' || role.value === 'Member')
 export const activeProjectId = computed(() => 'projectId' in route.value ? route.value.projectId : null)
 export const activeProject = computed(() => data.value.projects.find(p => p.id === activeProjectId.value) ?? null)
+/** Does a project use Cycles (Project settings → Properties → Cycle; off by default)? */
+export const cyclesEnabledFor = (projectId: number | null | undefined) => data.value.projects.some(p => p.id === projectId && p.cycles_enabled === true)
+/** The open project uses Cycles (false outside a project). */
+export const cyclesEnabled = computed(() => activeProject.value?.cycles_enabled === true)
 
 // ---------- project access (see docs/openapi.yml "Project access") ----------
 const ROLE_RANK: Record<ProjectRole, number> = { viewer: 0, editor: 1, admin: 2 }
@@ -227,11 +229,14 @@ export const subtasksOf = (taskId: number): Task[] => childrenByParent.value.get
 export const filters = reactive<Filters>({ search: '', statuses: [], states: [], cycles: [], priorities: [], assignees: [], labels: [], showCompleted: true, showSubtasks: false })
 export const groupBy = ref<GroupBy>((readPref('arnotes-group', 'status') as GroupBy))
 watch(groupBy, v => writePref('arnotes-group', v))
-// Cycles off: a remembered "group by cycle" / cycle filter must not linger (skipped until the snapshot loaded).
-watch([() => data.value.group.id, cyclesEnabled, groupBy], () => {
-  if (!data.value.group.id || cyclesEnabled.value) return
-  if (groupBy.value === 'cycle') groupBy.value = 'status'
-  if (filters.cycles?.length) filters.cycles = []
+/**
+ * The grouping the open project's views use: "group by cycle" falls back to status in a project without
+ * Cycles. `groupBy` itself (global, remembered) is left alone, so a project with Cycles gets it back.
+ */
+export const viewGroupBy = computed<GroupBy>(() => (groupBy.value === 'cycle' && !cyclesEnabled.value ? 'status' : groupBy.value))
+// A project without Cycles: a cycle filter must not linger (only on a loaded project page).
+watch([activeProject, cyclesEnabled, () => filters.cycles?.length], () => {
+  if (activeProject.value && !cyclesEnabled.value && filters.cycles?.length) filters.cycles = []
 }, { immediate: true })
 export const filtersActive = computed(() => !!(filters.search || filters.statuses.length || filters.states?.length || filters.cycles?.length || filters.priorities.length || filters.assignees.length || filters.labels.length || !filters.showCompleted))
 export function clearFilters() {
@@ -332,8 +337,11 @@ async function switchReload() {
 export async function renameGroup(name: string) {
   try { await put(`/groups/${data.value.group.id}`, { name }); await Promise.all([refresh(), loadGroups()]); toast.success('Workspace renamed') } catch (e) { fail(e) }
 }
-export async function setCyclesEnabled(on: boolean) {
-  try { await put(`/groups/${data.value.group.id}`, { cycles_enabled: on }); await Promise.all([refresh(), loadGroups()]) } catch (e) { fail(e) }
+/** Turns Cycles on/off for one project (project admin); optimistic, rolled back on failure. */
+export async function setCyclesEnabled(projectId: number, on: boolean) {
+  const apply = (cycles_enabled: boolean) => { data.value = { ...data.value, projects: data.value.projects.map(p => (p.id === projectId ? { ...p, cycles_enabled } : p)) } }
+  apply(on)
+  try { await put(`/projects/${projectId}/cycles-enabled`, { enabled: on }) } catch (e) { apply(!on); fail(e) }
 }
 export async function setDoneButtonEnabled(on: boolean) {
   try { await put(`/groups/${data.value.group.id}`, { done_button: on }); await Promise.all([refresh(), loadGroups()]) } catch (e) { fail(e) }

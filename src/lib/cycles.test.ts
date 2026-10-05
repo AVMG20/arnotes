@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { burndownSeries, burndownUnit, cycleProgress, cycleStatus, estimateValues, sumEstimates } from './cycles'
+import { burndownSeries, burndownUnit, cycleProgress, cycleStatus, estimateValues, scaleForKeptEstimates, sumEstimates } from './cycles'
 import { groupPatch, groupTasks } from '@/components/views/grouping'
 import type { Cycle, Task } from './types'
 
@@ -10,6 +10,13 @@ const task = (over: Partial<Task>): Task => ({
 })
 
 describe('cycles helpers', () => {
+  it('turns estimates back on with the scale the kept values fit', () => {
+    expect(scaleForKeptEstimates([])).toBe('points')
+    expect(scaleForKeptEstimates([null, 3, 8, undefined])).toBe('points')
+    expect(scaleForKeptEstimates([3, 4])).toBe('linear')
+    expect(scaleForKeptEstimates([0])).toBe('linear')
+  })
+
   it('derives the cycle status from dates and completion', () => {
     const c = { start_date: '2026-09-01', end_date: '2026-09-14', completed_at: null }
     expect(cycleStatus(c, '2026-08-31')).toBe('upcoming')

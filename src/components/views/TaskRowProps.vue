@@ -4,9 +4,10 @@ import type { FieldValue, Task } from '@/lib/types'
 import { isOverdue } from '@/lib/meta'
 import { taskChecklist } from '@/lib/taskDescription'
 import { blockedTaskIds } from '@/stores/states'
+import { estimateScale } from '@/stores/cycles'
 import { ListChecks } from '@lucide/vue'
 import { isNarrow } from '@/lib/viewport'
-import { canEdit, cyclesEnabled, fieldsFor, hiddenPropertiesFor, updateTask } from '@/stores/workspace'
+import { canEdit, cyclesEnabledFor, fieldsFor, hiddenPropertiesFor, updateTask } from '@/stores/workspace'
 import { fieldPropertyKey } from '@/lib/propertyOrder'
 import LabelPicker from '@/components/props/LabelPicker.vue'
 import PriorityPicker from '@/components/props/PriorityPicker.vue'
@@ -47,8 +48,8 @@ function setField(id: number, value: FieldValue) { updateTask(props.task.id, { f
     <FieldValueEditor v-for="f in visibleFields" :key="f.id" :field="f" :model-value="task.fields[String(f.id)]" :disabled="!canEdit"
       @update:model-value="v => setField(f.id, v)" />
     <span v-if="hiddenCount && !compactRow" class="px-0.5 text-[11px] text-faint">+{{ hiddenCount }}</span>
-    <CyclePicker v-if="cyclesEnabled && task.cycle_id != null && !hideCycle && !compactRow && shows('cycle')" :model-value="task.cycle_id" :project-id="task.project_id" compact :disabled="!canEdit" @update:model-value="v => updateTask(task.id, { cycle_id: v })" />
-    <EstimatePicker v-if="task.estimate != null && !compactRow && shows('estimate')" :model-value="task.estimate" :project-id="task.project_id" compact :disabled="!canEdit" @update:model-value="v => updateTask(task.id, { estimate: v })" />
+    <CyclePicker v-if="cyclesEnabledFor(task.project_id) && task.cycle_id != null && !hideCycle && !compactRow" :model-value="task.cycle_id" :project-id="task.project_id" compact :disabled="!canEdit" @update:model-value="v => updateTask(task.id, { cycle_id: v })" />
+    <EstimatePicker v-if="task.estimate != null && !compactRow && estimateScale(task.project_id) !== 'off'" :model-value="task.estimate" :project-id="task.project_id" compact :disabled="!canEdit" @update:model-value="v => updateTask(task.id, { estimate: v })" />
     <PriorityPicker v-if="!compactRow && shows('priority')" :model-value="task.priority" compact :disabled="!canEdit" @update:model-value="v => updateTask(task.id, { priority: v })" />
     <DatePicker v-if="shows('due_date')" :model-value="task.due_date" compact :overdue="isOverdue(task)" :disabled="!canEdit" @update:model-value="v => updateTask(task.id, { due_date: v })" />
     <AssigneePicker v-if="shows('assignee')" :model-value="task.assignee_id" :project-id="task.project_id" compact :disabled="!canEdit" @update:model-value="v => updateTask(task.id, { assignee_id: v })" />

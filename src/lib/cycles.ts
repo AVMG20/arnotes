@@ -11,6 +11,12 @@ export const ESTIMATE_SCALES: { id: EstimateScale; label: string; hint: string }
 ]
 /** Values selectable on a scale (empty when estimates are off). */
 export const estimateValues = (scale: EstimateScale) => (scale === 'points' ? POINT_VALUES : scale === 'linear' ? LINEAR_VALUES : [])
+/**
+ * The scale to turn estimates back on with: the project's kept values decide (any value that only
+ * exists on the 0–10 scale means it was Linear), so they stay valid; points otherwise.
+ */
+export const scaleForKeptEstimates = (values: (number | null | undefined)[]): Exclude<EstimateScale, 'off'> =>
+  (values.some(v => v != null && !POINT_VALUES.includes(v)) ? 'linear' : 'points')
 export const estimateLabel = (n: number, scale: EstimateScale = 'points') => (scale === 'linear' ? `${n}` : `${n} ${n === 1 ? 'pt' : 'pts'}`)
 
 /** Sum of the tasks' estimates (tasks without one count 0). */

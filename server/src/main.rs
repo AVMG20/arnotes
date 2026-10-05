@@ -155,6 +155,8 @@ pub(crate) struct Project {
     property_order: Option<Vec<String>>,
     // Properties hidden from list rows / board cards / Table columns (property_order.rs).
     hidden_properties: Vec<String>,
+    // The project uses Cycles (cycles.rs).
+    cycles_enabled: bool,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -211,9 +213,9 @@ struct RegisterInput { name: String, email: String, password: String, #[serde(de
 #[derive(Deserialize)]
 struct GroupInput { name: String }
 #[derive(Serialize)]
-struct Group { id: i64, name: String, role: String, cycles_enabled: bool, done_button: bool }
+struct Group { id: i64, name: String, role: String, done_button: bool }
 #[derive(Deserialize)]
-struct UpdateGroupInput { #[serde(default)] name: Option<String>, #[serde(default)] cycles_enabled: Option<bool>, #[serde(default)] done_button: Option<bool> }
+struct UpdateGroupInput { #[serde(default)] name: Option<String>, #[serde(default)] done_button: Option<bool> }
 #[derive(Serialize)]
 struct GroupsOutput { groups: Vec<Group>, active_group_id: Option<i64> }
 #[derive(Serialize)]
@@ -382,8 +384,8 @@ async fn register(State(state): State<AppState>, Extension(ClientIp(ip)): Extens
 async fn groups(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<GroupsOutput> {
     let session = session_info(&state, &headers)?;
     state.read(move |db| {
-        let groups = db.prepare("SELECT g.id,g.name,gm.role,g.cycles_enabled,g.done_button FROM groups g JOIN group_members gm ON gm.group_id=g.id WHERE gm.member_id=? ORDER BY g.id")?
-            .query_map([session.member_id], |r| Ok(Group { id: r.get(0)?, name: r.get(1)?, role: r.get(2)?, cycles_enabled: r.get(3)?, done_button: r.get(4)? }))?
+        let groups = db.prepare("SELECT g.id,g.name,gm.role,g.done_button FROM groups g JOIN group_members gm ON gm.group_id=g.id WHERE gm.member_id=? ORDER BY g.id")?
+            .query_map([session.member_id], |r| Ok(Group { id: r.get(0)?, name: r.get(1)?, role: r.get(2)?, done_button: r.get(3)? }))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         // Only report the active group while the member still belongs to it.
         let active_group_id = session.group_id.filter(|id| groups.iter().any(|g| g.id == *id));
@@ -401,7 +403,7 @@ async fn create_group(State(state): State<AppState>, headers: HeaderMap, Json(in
         let id = db.last_insert_rowid();
         db.execute("INSERT INTO group_members(group_id,member_id,role) VALUES(?,?,'Admin')", params![id,member.id])?;
         set_active_group(&db, &headers, id)?;
-        Ok(Json(Group { id, name, role: "Admin".into(), cycles_enabled: false, done_button: true }))
+        Ok(Json(Group { id, name, role: "Admin".into(), done_button: true }))
     }).await
 }
 async fn activate_group(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> ApiResult<ActiveGroupOutput> {
@@ -416,17 +418,16 @@ async fn activate_group(State(state): State<AppState>, headers: HeaderMap, Path(
 async fn update_group(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<UpdateGroupInput>) -> ApiResult<Group> {
     let member = session_member(&state, &headers)?;
     let name = input.name.as_deref().map(|n| security::clean_line(n, "Group name", 1, 100).map(|c| c.as_str().to_owned())).transpose()?;
-    let (cycles_enabled, done_button) = (input.cycles_enabled, input.done_button);
-    if name.is_none() && cycles_enabled.is_none() && done_button.is_none() { return Err(bad_request("Nothing to update")); }
+    let done_button = input.done_button;
+    if name.is_none() && done_button.is_none() { return Err(bad_request("Nothing to update")); }
     state.clone().write(move |db| {
         let role: Option<String> = db.query_row("SELECT role FROM group_members WHERE group_id=? AND member_id=?", params![id,member.id], |r| r.get(0)).optional()?;
         if role.as_deref() != Some("Admin") { return Err(forbidden()); }
         if let Some(name) = &name { if db.execute("UPDATE groups SET name=? WHERE id=?", params![name, id])? == 0 { return Err(not_found()); } }
-        if let Some(on) = cycles_enabled { if db.execute("UPDATE groups SET cycles_enabled=? WHERE id=?", params![on, id])? == 0 { return Err(not_found()); } }
         if let Some(on) = done_button { if db.execute("UPDATE groups SET done_button=? WHERE id=?", params![on, id])? == 0 { return Err(not_found()); } }
-        let (name, cycles_enabled, done_button): (String, bool, bool) = db.query_row("SELECT name,cycles_enabled,done_button FROM groups WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let (name, done_button): (String, bool) = db.query_row("SELECT name,done_button FROM groups WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         state.emit(serde_json::json!({"type":"group_changed","group_id":id,"actor_id":member.id}));
-        Ok(Json(Group { id, name, role: "Admin".into(), cycles_enabled, done_button }))
+        Ok(Json(Group { id, name, role: "Admin".into(), done_button }))
     }).await
 }
 fn invite_record(db: &Connection, token: &str) -> Result<(i64, Option<String>, String), ApiError> {
@@ -483,9 +484,9 @@ async fn accept_invite(State(state): State<AppState>, headers: HeaderMap, Path(t
         // Already a member: just switch to the group and leave the invite unused for someone else.
         let existing: Option<String> = db.query_row("SELECT role FROM group_members WHERE group_id=? AND member_id=?", params![group_id,member.id], |r| r.get(0)).optional()?;
         if let Some(role) = existing {
-            let (name, cycles_enabled, done_button) = db.query_row("SELECT name,cycles_enabled,done_button FROM groups WHERE id=?", [group_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            let (name, done_button) = db.query_row("SELECT name,done_button FROM groups WHERE id=?", [group_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
             set_active_group(&db,&headers,group_id)?;
-            return Ok(Json(AcceptOutput { group: Group { id: group_id,name,role,cycles_enabled,done_button }, active_group_id: group_id }));
+            return Ok(Json(AcceptOutput { group: Group { id: group_id,name,role,done_button }, active_group_id: group_id }));
         }
         let tx = db.transaction()?;
         let invite_id: i64 = token.split_once('.').and_then(|(id, _)| id.parse().ok()).ok_or_else(not_found)?;
@@ -493,16 +494,16 @@ async fn accept_invite(State(state): State<AppState>, headers: HeaderMap, Path(t
             return Err(not_found());
         }
         tx.execute("INSERT OR IGNORE INTO group_members(group_id,member_id,role) VALUES(?,?,'Member')", params![group_id,member.id])?;
-        let (name, cycles_enabled, done_button) = tx.query_row("SELECT name,cycles_enabled,done_button FROM groups WHERE id=?", [group_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let (name, done_button) = tx.query_row("SELECT name,done_button FROM groups WHERE id=?", [group_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         tx.commit()?;
         set_active_group(&db,&headers,group_id)?;
         state.emit(serde_json::json!({"type":"member_changed","group_id":group_id,"member_id":member.id,"actor_id":member.id}));
-        Ok(Json(AcceptOutput { group: Group { id: group_id,name,role: "Member".into(), cycles_enabled, done_button }, active_group_id: group_id }))
+        Ok(Json(AcceptOutput { group: Group { id: group_id,name,role: "Member".into(), done_button }, active_group_id: group_id }))
     }).await
 }
 
 fn project_row(row: &rusqlite::Row) -> rusqlite::Result<Project> {
-    Ok(Project { id: row.get(0)?, name: row.get(1)?, description: row.get(2)?, color: row.get(3)?, icon: row.get(4)?, identifier: row.get(5)?, lead_id: row.get(6)?, created_at: row.get(7)?, property_order: property_order::parse(row.get(8)?), hidden_properties: property_order::parse(row.get(9)?).unwrap_or_default() })
+    Ok(Project { id: row.get(0)?, name: row.get(1)?, description: row.get(2)?, color: row.get(3)?, icon: row.get(4)?, identifier: row.get(5)?, lead_id: row.get(6)?, created_at: row.get(7)?, property_order: property_order::parse(row.get(8)?), hidden_properties: property_order::parse(row.get(9)?).unwrap_or_default(), cycles_enabled: row.get(10)? })
 }
 fn member_row(row: &rusqlite::Row) -> rusqlite::Result<Member> {
     // Status columns (5..=7) are optional so SELECTs that only list the first five still work.
@@ -513,7 +514,7 @@ fn member_row(row: &rusqlite::Row) -> rusqlite::Result<Member> {
     })
 }
 fn get_project(db: &Connection, id: i64) -> Result<Project, ApiError> {
-    let mut project = db.query_row("SELECT id,name,description,color,icon,identifier,lead_id,created_at,property_order,hidden_properties FROM projects WHERE id=?", [id], project_row).optional()?.ok_or_else(not_found)?;
+    let mut project = db.query_row("SELECT id,name,description,color,icon,identifier,lead_id,created_at,property_order,hidden_properties,cycles_enabled FROM projects WHERE id=?", [id], project_row).optional()?.ok_or_else(not_found)?;
     property_order::prune_in_db(db, id, &mut project.property_order)?;
     property_order::prune_hidden_in_db(db, id, &mut project.hidden_properties)?;
     Ok(project)
@@ -530,10 +531,10 @@ async fn workspace(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
     state.read(move |db| {
         let role: String = db.query_row("SELECT role FROM group_members WHERE group_id=? AND member_id=?", params![group_id, member.id], |r| r.get(0))
             .optional()?.ok_or_else(|| ApiError(StatusCode::CONFLICT, "No workspace".into()))?;
-        let (group_name, cycles_enabled, done_button): (String, bool, bool) = db.query_row("SELECT name,cycles_enabled,done_button FROM groups WHERE id=?", [group_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let (group_name, done_button): (String, bool) = db.query_row("SELECT name,done_button FROM groups WHERE id=?", [group_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         // Project ACL: only projects the caller can access (and their tasks/fields/access lists).
         let visible = access::accessible_project_ids(&db, member.id, group_id, &role)?;
-        let mut projects = db.prepare("SELECT id,name,description,color,icon,identifier,lead_id,created_at,property_order,hidden_properties FROM projects WHERE group_id=? ORDER BY id")?.query_map([group_id], project_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut projects = db.prepare("SELECT id,name,description,color,icon,identifier,lead_id,created_at,property_order,hidden_properties,cycles_enabled FROM projects WHERE group_id=? ORDER BY id")?.query_map([group_id], project_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         projects.retain(|p| visible.contains(&p.id));
         let mut members = db.prepare("SELECT m.id,m.name,m.email,m.color,gm.role,m.status,m.status_text,m.status_until FROM members m JOIN group_members gm ON gm.member_id=m.id WHERE gm.group_id=? ORDER BY m.id")?.query_map([group_id], member_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         let agents = agents::listed_by_member(&db, group_id)?;
@@ -560,7 +561,7 @@ async fn workspace(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
         let states = states::list_for_group(&db, group_id, &visible)?;
         let relations = states::relations_for_group(&db, group_id, &visible)?;
         let (cycles, estimate_scales) = (cycles::list_for_group(&db, group_id, &visible)?, cycles::scales_for_group(&db, group_id, &visible)?);
-        Ok(Workspace { group: Group { id: group_id, name: group_name, role, cycles_enabled, done_button }, projects, members, tasks, labels, fields, project_members, saved_views, states, relations, cycles, estimate_scales, project_prefs })
+        Ok(Workspace { group: Group { id: group_id, name: group_name, role, done_button }, projects, members, tasks, labels, fields, project_members, saved_views, states, relations, cycles, estimate_scales, project_prefs })
     }).await.map(Json)
 }
 
@@ -841,6 +842,7 @@ fn build_app(state: AppState) -> Router {
         .route("/projects/{id}/property-order", axum::routing::put(property_order::set_order))
         .route("/projects/{id}/hidden-properties", axum::routing::put(property_order::set_hidden))
         .route("/projects/{id}/estimates", axum::routing::put(cycles::set_scale))
+        .route("/projects/{id}/cycles-enabled", axum::routing::put(cycles::set_enabled))
         .route("/cycles/{id}", axum::routing::put(cycles::update).delete(cycles::delete))
         .route("/cycles/{id}/complete", post(cycles::complete))
         .route("/labels", post(tasks::create_label))

@@ -7,6 +7,9 @@
 //   derived from the dates by the client.
 // * `tasks.estimate` (nullable integer) validated against the project's scale
 //   (`projects.estimate_scale`: off | points (1,2,3,5,8,13) | linear (0–10)).
+// * Both are per-project features: `projects.cycles_enabled` (off by default) and the estimate
+//   scale (`off` = no estimates). The Estimate / Cycle rows in Project settings → Properties switch
+//   them; turning one off keeps the stored values.
 use axum::{extract::{Path, State}, http::{HeaderMap, StatusCode}, Json};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -28,8 +31,8 @@ fn cycle_row(r: &rusqlite::Row) -> rusqlite::Result<Cycle> {
     Ok(Cycle { id: r.get(0)?, project_id: r.get(1)?, name: r.get(2)?, start_date: r.get(3)?, end_date: r.get(4)?, created_by: r.get(5)?, created_at: r.get(6)?, completed_at: r.get(7)? })
 }
 
-/// Idempotent schema (every start, after `db::init`): `cycles`, `tasks.cycle_id`, `tasks.estimate`,
-/// `projects.estimate_scale`.
+/// Idempotent schema (every start, after `db::init` and `property_order::init_schema`): `cycles`,
+/// `tasks.cycle_id`, `tasks.estimate`, `projects.estimate_scale`, `projects.cycles_enabled`.
 pub fn init_schema(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(r#"
         CREATE TABLE IF NOT EXISTS cycles (
@@ -53,6 +56,13 @@ pub fn init_schema(db: &Connection) -> rusqlite::Result<()> {
     if !crate::db::has_column(db, "projects", "estimate_scale")? {
         db.execute("ALTER TABLE projects ADD COLUMN estimate_scale TEXT NOT NULL DEFAULT 'off'", [])?;
     }
+    if !crate::db::has_column(db, "projects", "cycles_enabled")? {
+        // One transaction: a failed migration must not leave the column behind (it would never re-run).
+        let tx = db.unchecked_transaction()?;
+        tx.execute("ALTER TABLE projects ADD COLUMN cycles_enabled INTEGER NOT NULL DEFAULT 0", [])?;
+        migrate_to_project_features(&tx)?;
+        tx.commit()?;
+    }
     db.execute("CREATE INDEX IF NOT EXISTS idx_tasks_cycle ON tasks(cycle_id)", [])?;
     Ok(())
 }
@@ -61,9 +71,40 @@ pub fn get_cycle(db: &Connection, id: i64) -> Result<Cycle, ApiError> {
     db.query_row(&format!("SELECT {CYCLE_COLUMNS} FROM cycles WHERE id=?"), [id], cycle_row).optional()?.ok_or_else(not_found)
 }
 
-/// Is the Cycles feature turned on for the workspace (Workspace settings → Cycles)?
-pub fn enabled(db: &Connection, group_id: i64) -> Result<bool, ApiError> {
-    Ok(db.query_row("SELECT cycles_enabled FROM groups WHERE id=?", [group_id], |r| r.get(0)).optional()?.unwrap_or(false))
+/// One-off, when `projects.cycles_enabled` is added: Cycles used to be a workspace switch
+/// (`groups.cycles_enabled`, now unused), so every project of a workspace that had it on keeps
+/// them. Estimate / Cycle used to be hideable from views while the panel kept them; a project that
+/// hid one meant "we don't use it", so it is turned off and dropped from the hidden list (those
+/// two rows now switch the feature itself).
+fn migrate_to_project_features(db: &Connection) -> rusqlite::Result<()> {
+    if crate::db::has_column(db, "groups", "cycles_enabled")? {
+        db.execute("UPDATE projects SET cycles_enabled=1 WHERE group_id IN (SELECT id FROM groups WHERE cycles_enabled=1)", [])?;
+    }
+    if !crate::db::has_column(db, "projects", "hidden_properties")? { return Ok(()); }
+    let rows: Vec<(i64, String)> = db.prepare("SELECT id,hidden_properties FROM projects WHERE hidden_properties IS NOT NULL")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    for (id, raw) in rows {
+        let Some(mut hidden) = crate::property_order::parse(Some(raw)) else { continue };
+        if hidden.iter().any(|k| k == "estimate") { db.execute("UPDATE projects SET estimate_scale='off' WHERE id=?", [id])?; }
+        if hidden.iter().any(|k| k == "cycle") { db.execute("UPDATE projects SET cycles_enabled=0 WHERE id=?", [id])?; }
+        let before = hidden.len();
+        hidden.retain(|k| k != "estimate" && k != "cycle");
+        if hidden.len() != before {
+            let raw = (!hidden.is_empty()).then(|| serde_json::to_string(&hidden).unwrap_or_default());
+            db.execute("UPDATE projects SET hidden_properties=? WHERE id=?", params![raw, id])?;
+        }
+    }
+    Ok(())
+}
+
+/// Does the project use Cycles (Project settings → Properties → Cycle)?
+pub fn enabled(db: &Connection, project_id: i64) -> Result<bool, ApiError> {
+    Ok(db.query_row("SELECT cycles_enabled FROM projects WHERE id=?", [project_id], |r| r.get(0)).optional()?.unwrap_or(false))
+}
+
+/// Projects of a group that use Cycles.
+pub fn enabled_projects(db: &Connection, group_id: i64) -> Result<HashSet<i64>, ApiError> {
+    Ok(db.prepare("SELECT id FROM projects WHERE group_id=? AND cycles_enabled=1")?.query_map([group_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Cycles of one project, by start date.
@@ -248,6 +289,23 @@ pub async fn set_scale(State(state): State<AppState>, headers: HeaderMap, Path(p
         db.execute("UPDATE projects SET estimate_scale=? WHERE id=?", params![input.scale, project_id])?;
         state.emit(serde_json::json!({"type":"project_changed","group_id":group_id,"project_id":project_id,"actor_id":actor.id}));
         Ok(Json(ScaleOutput { project_id, scale: input.scale }))
+    }).await
+}
+
+#[derive(Deserialize)]
+pub struct CyclesEnabledInput { pub enabled: bool }
+#[derive(Serialize)]
+pub struct CyclesEnabledOutput { pub project_id: i64, pub cycles_enabled: bool }
+
+/// `PUT /projects/{id}/cycles-enabled {enabled}` — project admin. Turning Cycles off keeps the
+/// cycles and the tasks' cycle (they show again when switched back on).
+pub async fn set_enabled(State(state): State<AppState>, headers: HeaderMap, Path(project_id): Path<i64>, Json(input): Json<CyclesEnabledInput>) -> ApiResult<CyclesEnabledOutput> {
+    let (actor, group_id, role) = active_group(&state, &headers)?;
+    state.clone().write(move |db| {
+        access::require_project(&db, actor.id, group_id, &role, project_id, ProjectRole::Admin)?;
+        db.execute("UPDATE projects SET cycles_enabled=? WHERE id=?", params![input.enabled, project_id])?;
+        state.emit(serde_json::json!({"type":"project_changed","group_id":group_id,"project_id":project_id,"actor_id":actor.id}));
+        Ok(Json(CyclesEnabledOutput { project_id, cycles_enabled: input.enabled }))
     }).await
 }
 

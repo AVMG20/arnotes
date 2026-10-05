@@ -22,7 +22,6 @@ import ProjectTemplates from '@/components/pages/ProjectTemplates.vue'
 import ProjectImportExport from '@/components/pages/ProjectImportExport.vue'
 import ProjectStates from '@/components/states/ProjectStates.vue'
 import ProjectProperties from '@/components/pages/ProjectProperties.vue'
-import EstimateScaleSetting from '@/components/cycles/EstimateScaleSetting.vue'
 import { canEditProject, route } from '@/stores/workspace'
 import type { Member, ProjectRole } from '@/lib/types'
 import { PALETTE, PROJECT_ICONS } from '@/lib/meta'
@@ -150,8 +149,6 @@ async function confirmArchive() {
             <Label class="text-xs text-muted-foreground">Project lead</Label>
             <AssigneePicker v-model="form.lead_id" placeholder="No lead" />
           </div>
-
-          <EstimateScaleSetting :project-id="proj.id" :disabled="!canAdmin" />
 
           <div v-if="canAdmin" class="flex items-center justify-between border-t pt-4">
             <Button size="sm" :disabled="!valid || saving" @click="save">Save changes</Button>

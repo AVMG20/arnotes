@@ -12,7 +12,7 @@ import type { Task, TaskCreate } from '@/lib/types'
 import StateMenu from '@/components/states/StateMenu.vue'
 import StateName from '@/components/states/StateName.vue'
 import AddStateColumn from '@/components/states/AddStateColumn.vue'
-import { activeProject, assigneePeople, canAdminProject, canEdit, createTask, data, filters, groupBy, hiddenPropertiesFor, isFreshTask, newTask, peekTaskId, subtasksOf, tempIdOf, updateTask, viewTasks } from '@/stores/workspace'
+import { activeProject, assigneePeople, canAdminProject, canEdit, createTask, data, filters, hiddenPropertiesFor, isFreshTask, newTask, peekTaskId, subtasksOf, tempIdOf, viewGroupBy, updateTask, viewTasks } from '@/stores/workspace'
 import { RENDER_PAGE, useRenderLimit } from './renderLimit'
 import { groupTasks, type TaskGroup } from './grouping'
 import { useDragReorder } from './dragReorder'
@@ -27,11 +27,11 @@ import { togglePin } from '@/stores/pinned'
 // `tasks`/`defaults`: render a subset (e.g. one cycle, CycleDetail.vue) instead of the project view.
 const props = defineProps<{ tasks?: Task[]; defaults?: Partial<TaskCreate>; hideCycle?: boolean }>()
 // Render at most 20 rows per group (+ "Show more"); filters/search still see every task.
-const limit = useRenderLimit(() => [activeProject.value?.id, groupBy.value, JSON.stringify(filters)])
-const groups = computed(() => groupTasks(props.tasks ?? viewTasks.value, groupBy.value, { members: assigneePeople.value, labels: data.value.labels, states: statesFor(activeProject.value?.id), cycles: cyclesFor(activeProject.value?.id) }))
+const limit = useRenderLimit(() => [activeProject.value?.id, viewGroupBy.value, JSON.stringify(filters)])
+const groups = computed(() => groupTasks(props.tasks ?? viewTasks.value, viewGroupBy.value, { members: assigneePeople.value, labels: data.value.labels, states: statesFor(activeProject.value?.id), cycles: cyclesFor(activeProject.value?.id) }))
 const showPoints = computed(() => estimateScale(activeProject.value?.id) !== 'off')
 // Workflow states are editable from the group headers (project admins).
-const manageStates = computed(() => groupBy.value === 'status' && canAdminProject(activeProject.value?.id))
+const manageStates = computed(() => viewGroupBy.value === 'status' && canAdminProject(activeProject.value?.id))
 const renamingId = ref<string | null>(null)
 const projectEmpty = computed(() => !props.tasks && activeProject.value != null && !data.value.tasks.some(t => t.project_id === activeProject.value!.id))
 

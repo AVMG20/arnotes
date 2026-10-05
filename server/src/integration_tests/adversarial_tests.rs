@@ -298,7 +298,7 @@ async fn read_only_keys_cannot_write_through_any_door() {
     t.join(group, mia, "Member");
     t.grant(p, mia, "editor");
     let mia_cookie = t.session(mia, Some(group));
-    t.exec(|db| db.execute("UPDATE groups SET cycles_enabled=1 WHERE id=?", [group]).unwrap());
+    t.exec(|db| db.execute("UPDATE projects SET cycles_enabled=1 WHERE id=?", [p]).unwrap());
     t.call("POST", &format!("/api/tasks/{task}/comments"), Some(&mia_cookie), Some(json!({"content": "for the admin's inbox"}))).await;
     let note_comment = t.call("POST", &format!("/api/notes/{note}/comments"), Some(&admin), Some(json!({"body": "open"}))).await.body["id"].as_i64().unwrap();
     // Linked, so unlink_tasks would really remove something if its gate broke.

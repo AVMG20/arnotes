@@ -140,36 +140,65 @@ async fn cycles_of_archived_projects_are_hidden() {
 }
 
 #[tokio::test]
-async fn cycles_workspace_toggle() {
+async fn cycles_project_toggle() {
     let t = &TestApp::new(43);
-    let (group, _, admin, _) = t.workspace("cyclesoff").await;
+    let (group, _, admin, project) = t.workspace("cyclesoff").await;
     let member = t.member("plain", "plain@cyclesoff.example", None);
     t.join(group, member, "Member");
+    t.grant(project, member, "editor");
     let member_cookie = t.session(member, Some(group));
-    let uri = format!("/api/groups/{group}");
+    let uri = format!("/api/projects/{project}/cycles-enabled");
+    let flag = |cookie: &str| {
+        let cookie = cookie.to_string();
+        async move {
+            let ws = t.call("GET", "/api/workspace", Some(&cookie), None).await.body;
+            assert!(ws["group"].get("cycles_enabled").is_none(), "no workspace switch any more");
+            ws["projects"].as_array().unwrap().iter().find(|p| p["id"] == project).unwrap()["cycles_enabled"].clone()
+        }
+    };
 
-    // Off by default, in the snapshot and in the groups list.
+    // Off by default; only project admins switch it.
+    assert_eq!(flag(&admin).await, json!(false));
+    assert_eq!(t.call("PUT", &uri, Some(&member_cookie), Some(json!({"enabled":true}))).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(flag(&admin).await, json!(false));
+    let res = t.call("PUT", &uri, Some(&admin), Some(json!({"enabled":true}))).await;
+    assert_eq!((res.status, res.body["cycles_enabled"].clone()), (StatusCode::OK, json!(true)), "{:?}", res.body);
+    assert_eq!(flag(&member_cookie).await, json!(true));
+    // Other projects are unaffected.
+    let other = t.call("POST", "/api/projects", Some(&admin), Some(json!({"name":"Other","description":"","color":"#ff6600","icon":"globe"}))).await.body["id"].as_i64().unwrap();
     let ws = t.call("GET", "/api/workspace", Some(&admin), None).await.body;
-    assert_eq!(ws["group"]["cycles_enabled"], json!(false));
-    let list = t.call("GET", "/api/groups", Some(&admin), None).await.body;
-    assert_eq!(list["groups"][0]["cycles_enabled"], json!(false));
+    assert_eq!(ws["projects"].as_array().unwrap().iter().find(|p| p["id"] == other).unwrap()["cycles_enabled"], json!(false));
+    assert_eq!(t.call("PUT", &uri, Some(&admin), Some(json!({"enabled":false}))).await.status, StatusCode::OK);
+    assert_eq!(flag(&admin).await, json!(false));
+    // The old workspace field is ignored.
+    t.call("PUT", &format!("/api/groups/{group}"), Some(&admin), Some(json!({"name":"Renamed","cycles_enabled":true}))).await;
+    assert_eq!(flag(&admin).await, json!(false));
+}
 
-    // Non-admins cannot change it; an empty update is a 400.
-    assert_eq!(t.call("PUT", &uri, Some(&member_cookie), Some(json!({"cycles_enabled":true}))).await.status, StatusCode::FORBIDDEN);
-    assert_eq!(t.call("GET", "/api/workspace", Some(&admin), None).await.body["group"]["cycles_enabled"], json!(false));
-    assert_eq!(t.call("PUT", &uri, Some(&admin), Some(json!({}))).await.status, StatusCode::BAD_REQUEST);
-
-    // Admin toggles on; the name is untouched, other members see the flag.
-    let name = ws["group"]["name"].clone();
-    let res = t.call("PUT", &uri, Some(&admin), Some(json!({"cycles_enabled":true}))).await;
-    assert_eq!((res.status, res.body["cycles_enabled"].clone(), res.body["name"].clone()), (StatusCode::OK, json!(true), name), "{:?}", res.body);
-    assert_eq!(t.call("GET", "/api/workspace", Some(&member_cookie), None).await.body["group"]["cycles_enabled"], json!(true));
-
-    // Renaming alone keeps the flag; toggling off again works.
-    let res = t.call("PUT", &uri, Some(&admin), Some(json!({"name":"Renamed"}))).await;
-    assert_eq!((res.status, res.body["cycles_enabled"].clone()), (StatusCode::OK, json!(true)));
-    let res = t.call("PUT", &uri, Some(&admin), Some(json!({"cycles_enabled":false}))).await;
-    assert_eq!((res.status, res.body["cycles_enabled"].clone(), res.body["name"].clone()), (StatusCode::OK, json!(false), json!("Renamed")));
+#[test]
+fn workspace_cycles_and_hidden_features_migrate_to_projects() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch(r#"
+        CREATE TABLE members(id INTEGER PRIMARY KEY);
+        CREATE TABLE groups(id INTEGER PRIMARY KEY, cycles_enabled INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE projects(id INTEGER PRIMARY KEY, group_id INTEGER, hidden_properties TEXT, estimate_scale TEXT NOT NULL DEFAULT 'off');
+        CREATE TABLE tasks(id INTEGER PRIMARY KEY, project_id INTEGER);
+        INSERT INTO groups VALUES(1,1),(2,0);
+        INSERT INTO projects VALUES(1,1,NULL,'points'),(2,1,'["cycle","estimate","priority"]','points'),(3,2,'["estimate"]','linear'),(4,2,NULL,'points');
+    "#).unwrap();
+    crate::cycles::init_schema(&db).unwrap();
+    let rows: Vec<(i64, bool, String, Option<String>)> = db.prepare("SELECT id,cycles_enabled,estimate_scale,hidden_properties FROM projects ORDER BY id").unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    assert_eq!(rows, vec![
+        (1, true, "points".into(), None),
+        (2, false, "off".into(), Some(r#"["priority"]"#.into())),
+        (3, false, "off".into(), None),
+        (4, false, "points".into(), None),
+    ]);
+    // Runs once: a later start leaves what admins changed alone.
+    db.execute("UPDATE projects SET estimate_scale='points', hidden_properties='[\"estimate\"]' WHERE id=3", []).unwrap();
+    crate::cycles::init_schema(&db).unwrap();
+    assert_eq!(db.query_row("SELECT estimate_scale FROM projects WHERE id=3", [], |r| r.get::<_, String>(0)).unwrap(), "points");
 }
 
 #[tokio::test]
@@ -189,9 +218,9 @@ async fn done_button_workspace_toggle() {
     assert_eq!(t.call("PUT", &uri, Some(&member_cookie), Some(json!({"done_button":false}))).await.status, StatusCode::FORBIDDEN);
     assert_eq!(t.call("GET", "/api/workspace", Some(&member_cookie), None).await.body["group"]["done_button"], json!(true));
 
-    // Admin toggles off; it persists and leaves cycles untouched.
+    // Admin toggles off; it persists.
     let res = t.call("PUT", &uri, Some(&admin), Some(json!({"done_button":false}))).await;
-    assert_eq!((res.status, res.body["done_button"].clone(), res.body["cycles_enabled"].clone()), (StatusCode::OK, json!(false), json!(false)), "{:?}", res.body);
+    assert_eq!((res.status, res.body["done_button"].clone()), (StatusCode::OK, json!(false)), "{:?}", res.body);
     assert_eq!(t.call("GET", "/api/workspace", Some(&member_cookie), None).await.body["group"]["done_button"], json!(false));
     let res = t.call("PUT", &uri, Some(&admin), Some(json!({"name":"Renamed"}))).await;
     assert_eq!((res.status, res.body["done_button"].clone()), (StatusCode::OK, json!(false)));

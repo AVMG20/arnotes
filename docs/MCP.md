@@ -106,8 +106,8 @@ are limited to http/https/mailto, `#tags` stay plain text, mentions come out as 
 | `restore_task {task}` | changes | Bring a trashed task back, with the sub-tasks trashed together with it |
 | `link_tasks {task, relation: blocks\|blocked_by\|relates_to\|duplicate_of, other}` | changes | Relate two tasks (one link per pair, may cross projects); shown by `get_task` under relations |
 | `unlink_tasks {task, other}` | changes | Remove the link between two tasks, whichever direction it was made in |
-| `list_cycles {project, include_completed?}` | Cycles on | Cycles (sprints) with dates, status (current / upcoming / ended / completed), open/closed task counts and points |
-| `create_cycle {project, name, start_date, end_date}` | changes + Cycles on | New cycle; put tasks in it with `cycle` on create/update_task (name, id, `current` or `next`; `null` takes a task out) |
+| `list_cycles {project, include_completed?}` | project uses Cycles | Cycles (sprints) with dates, status (current / upcoming / ended / completed), open/closed task counts and points |
+| `create_cycle {project, name, start_date, end_date}` | changes + project uses Cycles | New cycle; put tasks in it with `cycle` on create/update_task (name, id, `current` or `next`; `null` takes a task out) |
 | `create_property {project, name, kind, options?}` | changes + custom properties | Add a custom property (text, number, duration, select, multi_select, date, checkbox, url, person) to a project |
 | `create_project {name, description?, key?, color?, icon?}` | changes + all projects | New project with the default states; you become its admin (Admins/Members only) |
 | `list_notes {query?, tags?, limit?}` | notes | Notes, newest first (full-text `query`) |
@@ -123,8 +123,10 @@ option label, person by name / email / `me`, dates `YYYY-MM-DD`, durations `"2h 
 minutes, also as a unit-less string like `"90"`); `null` clears, properties not named stay as they
 are. `list_projects` lists each project's properties with their kind and options.
 
-**Cycles** are a per-workspace switch (Workspace settings). While it is off, `list_cycles` / `create_cycle` and the `cycle`
-argument are left out of `tools/list` and refused when called anyway, and tasks show no cycle.
+**Cycles** are switched per project (Project settings → Properties → Cycle); `list_projects` marks those with
+`"cycles": true` (and gives `estimates`: `points` / `linear` when the project uses estimates). While no project uses them,
+`list_cycles` / `create_cycle` and the `cycle` argument are left out of `tools/list`. For a project with Cycles off, the
+cycle tools and any `cycle` argument are refused and its tasks show no cycle.
 
 **Inbox and scope**: `list_inbox` / `mark_read` only see and change notifications about live tasks in projects the token
 can see, so a token limited to some projects leaves the others' notifications alone (also with `all`). Read-only tokens

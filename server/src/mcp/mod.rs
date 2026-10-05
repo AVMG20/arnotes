@@ -80,7 +80,8 @@ async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Bytes) 
     let token = token.to_string();
     let found = state.read(move |db| {
         let auth = tokens::authenticate(db, &token)?;
-        let cycles = match &auth { Some(a) => crate::cycles::enabled(db, a.group_id)?, None => false };
+        // Cycle tools are listed when a project this token can see uses Cycles.
+        let cycles = match &auth { Some(a) => !crate::cycles::enabled_projects(db, a.group_id)?.is_disjoint(&tools::visible_projects(db, a)?), None => false };
         Ok(auth.map(|a| (a, cycles)))
     }).await;
     let (auth, cycles) = match found {

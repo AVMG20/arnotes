@@ -5,7 +5,7 @@ import { Switch } from '@/components/ui/switch'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import type { GroupBy } from '@/lib/types'
 import { computed } from 'vue'
-import { cyclesEnabled, filters, groupBy } from '@/stores/workspace'
+import { cyclesEnabled, filters, groupBy, viewGroupBy } from '@/stores/workspace'
 
 const allGroupOptions: { id: GroupBy; label: string }[] = [
   { id: 'status', label: 'Status' },
@@ -27,7 +27,7 @@ const groupOptions = computed(() => allGroupOptions.filter(g => g.id !== 'cycle'
       <div class="space-y-3">
         <div>
           <p class="section-label mb-1.5">Group by</p>
-          <ToggleGroup type="single" variant="outline" size="sm" :model-value="groupBy" class="flex-wrap gap-1"
+          <ToggleGroup type="single" variant="outline" size="sm" :model-value="viewGroupBy" class="flex-wrap gap-1"
             @update:model-value="v => { if (v) groupBy = v as GroupBy }">
             <ToggleGroupItem v-for="g in groupOptions" :key="g.id" :value="g.id" class="h-7 rounded-md! border! text-xs">
               {{ g.label }}

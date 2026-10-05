@@ -4,7 +4,7 @@ import { KanbanSquare, Paperclip, Plus, Triangle } from '@lucide/vue'
 import StatusIcon from '@/components/props/StatusIcon.vue'
 import { isClosed, isClosedCategory, taskKey } from '@/lib/meta'
 import type { GroupBy } from '@/lib/types'
-import { activeProject, assigneePeople, canAdminProject, canEdit, createTask, data, filters, groupBy, hiddenPropertiesFor, isFreshTask, newTask, peekTaskId, tempIdOf, viewTasks } from '@/stores/workspace'
+import { activeProject, assigneePeople, canAdminProject, canEdit, createTask, data, filters, hiddenPropertiesFor, viewGroupBy, isFreshTask, newTask, peekTaskId, tempIdOf, viewTasks } from '@/stores/workspace'
 import { RENDER_PAGE, useRenderLimit } from './renderLimit'
 import { statesFor } from '@/stores/states'
 import { cyclesFor, estimateScale } from '@/stores/cycles'
@@ -19,7 +19,7 @@ import GroupIcon from './GroupIcon.vue'
 import TaskRowProps from './TaskRowProps.vue'
 import TaskContextMenu from './TaskContextMenu.vue'
 
-const effectiveGroupBy = computed<GroupBy>(() => (groupBy.value === 'none' ? 'status' : groupBy.value))
+const effectiveGroupBy = computed<GroupBy>(() => (viewGroupBy.value === 'none' ? 'status' : viewGroupBy.value))
 const states = computed(() => statesFor(activeProject.value?.id))
 const groups = computed(() => groupTasks(viewTasks.value, effectiveGroupBy.value, { members: assigneePeople.value, labels: data.value.labels, states: states.value, cycles: cyclesFor(activeProject.value?.id) }))
 // Render at most 20 cards per column (+ "Show more"); filters/search still see every task.

@@ -14,14 +14,17 @@ import { useKeyReorder } from '@/components/views/dragReorder'
 import { mergeVisibleOrder, moveKey } from '@/lib/propertyOrder'
 import type { Field, FieldKind } from '@/lib/types'
 import { FIELD_KINDS, PALETTE } from '@/lib/meta'
-import { createField, cyclesEnabled, deleteField, hiddenPropertiesFor, propertiesFor, setPropertyHidden, setPropertyOrder, updateField } from '@/stores/workspace'
-import { estimateScale } from '@/stores/cycles'
+import { createField, cyclesEnabledFor, data, deleteField, hiddenPropertiesFor, propertiesFor, setCyclesEnabled, setPropertyHidden, setPropertyOrder, updateField } from '@/stores/workspace'
+import { estimateScale, setEstimateScale } from '@/stores/cycles'
+import { ESTIMATE_SCALES, scaleForKeptEstimates } from '@/lib/cycles'
 
 /**
  * Project settings → Properties: the built-in task properties and the project's custom fields in one
  * list. Drag the grip (or Alt+↑/↓ on it, or the arrow buttons) to change the order used by the task
  * panel and the Table view. The switch keeps a property out of list rows, board cards and Table columns
- * (it stays in the task panel). Saves immediately; only project admins can change either.
+ * (it stays in the task panel), except for Estimate and Cycle: those are project features, and their
+ * switch turns them on/off everywhere (values are kept). Saves immediately; only project admins can
+ * change any of it.
  */
 const props = defineProps<{ projectId: number; disabled?: boolean }>()
 
@@ -32,13 +35,27 @@ const BUILTIN_ICON: Record<string, typeof Type> = {
   status: CircleDot, priority: Flag, assignee: UserRound, labels: Tag, start_date: CalendarDays, due_date: CalendarClock, estimate: Triangle, cycle: IterationCw,
 }
 
-// Cycle / Estimate only exist while cycles / estimates are on (Project settings → Cycles & estimates).
-const entries = computed(() => propertiesFor(props.projectId).filter(e => (e.key !== 'cycle' || cyclesEnabled.value) && (e.key !== 'estimate' || estimateScale(props.projectId) !== 'off')))
+const entries = computed(() => propertiesFor(props.projectId))
 const hidden = computed(() => hiddenPropertiesFor(props.projectId))
 const keys = computed(() => entries.value.map(e => e.key))
 
+// ---------- features (Estimate / Cycle): the switch turns them on/off for the whole project ----------
+const scale = computed(() => estimateScale(props.projectId))
+const SCALES = ESTIMATE_SCALES.filter(s => s.id !== 'off')
+const isFeature = (key: string) => key === 'estimate' || key === 'cycle'
+const isOn = (key: string) => (key === 'estimate' ? scale.value !== 'off' : key === 'cycle' ? cyclesEnabledFor(props.projectId) : !hidden.value.has(key))
+function toggle(key: string, on: boolean) {
+  if (key === 'estimate') void setEstimateScale(props.projectId, on ? scaleForKeptEstimates(data.value.tasks.filter(t => t.project_id === props.projectId).map(t => t.estimate)) : 'off')
+  else if (key === 'cycle') void setCyclesEnabled(props.projectId, on)
+  else void setPropertyHidden(props.projectId, key, !on)
+}
+function switchTitle(key: string, label: string) {
+  if (key === 'estimate') return scale.value === 'off' ? 'Estimates are off for this project' : 'Estimates are on; off removes them everywhere (values are kept)'
+  if (key === 'cycle') return cyclesEnabledFor(props.projectId) ? 'Cycles are on; off removes them everywhere (cycles and task values are kept)' : 'Cycles are off for this project'
+  return hidden.value.has(key) ? `${label} is hidden in list, board and table (still in the task panel)` : `${label} is shown in list, board and table`
+}
+
 // ---------- ordering ----------
-// Hidden-from-this-list entries (Cycle/Estimate while off) keep their saved place.
 const save = (order: string[]) => setPropertyOrder(props.projectId, mergeVisibleOrder(propertiesFor(props.projectId).map(e => e.key), order))
 const { dragKey, onDragStart, onDragOver, onDrop, end, dropAbove, dropBelow } = useKeyReorder(() => keys.value, save, () => !props.disabled)
 /** Keyboard / button move; focus follows the row (re-ordering re-inserts its DOM node). */
@@ -93,7 +110,7 @@ function removeOption(field: Field, id: string) {
 
 <template>
   <fieldset :disabled="disabled" class="min-w-0 space-y-4">
-    <p class="text-xs text-muted-foreground">Drag to reorder. Switch a property off to keep it out of list rows, board cards and table columns; it stays in the task panel.</p>
+    <p class="text-xs text-muted-foreground">Drag to reorder. Switch a property off to keep it out of list rows, board cards and table columns; it stays in the task panel. Estimate and Cycle switch off for the whole project, task panel included (their values are kept).</p>
     <div class="divide-y rounded-lg border">
       <div v-for="(entry, i) in entries" :key="entry.key" :data-prop="entry.key" data-reorder-row
         class="flex min-h-11 items-center gap-2 px-3 py-2" :class="[dragKey === entry.key && 'opacity-40', dropAbove(entry.key) && '!border-t-2 !border-t-primary', dropBelow(entry.key) && '!border-b-2 !border-b-primary']"
@@ -137,15 +154,25 @@ function removeOption(field: Field, id: string) {
         </template>
         <template v-else>
           <component :is="BUILTIN_ICON[entry.key]" class="size-3.5 shrink-0 text-faint" />
-          <span class="min-w-0 flex-1 truncate px-1 text-[13px]">{{ entry.label }}</span>
+          <span class="min-w-0 truncate px-1 text-[13px]" :class="[!isFeature(entry.key) && 'flex-1', isFeature(entry.key) && !isOn(entry.key) && 'text-muted-foreground']">{{ entry.label }}</span>
+          <span v-if="isFeature(entry.key)" class="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+            <template v-if="entry.key === 'estimate' && scale !== 'off'">
+              <button v-for="s in SCALES" :key="s.id" type="button" class="h-6 shrink-0 rounded-md border px-2 text-[11px] transition-colors"
+                :class="scale === s.id ? 'border-foreground/30 bg-accent font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'"
+                :title="s.hint" :aria-pressed="scale === s.id" @click="scale !== s.id && setEstimateScale(projectId, s.id)">{{ s.label }} <span class="text-faint">{{ s.hint }}</span></button>
+            </template>
+            <span v-else class="truncate text-[11px] text-faint"
+              :title="entry.key === 'estimate' ? 'Relative effort for cycle planning and burndown. To log time (&quot;2h 30m&quot;), add a Duration property instead.' : undefined">
+              {{ entry.key === 'estimate' ? 'Story points for planning and burndown' : 'Time-boxed sprints with burndown' }}
+            </span>
+          </span>
           <span class="inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-px text-[10px] font-medium text-muted-foreground" title="Built-in properties can be reordered but not renamed or deleted">
             <Lock class="size-2.5" /> Built-in
           </span>
         </template>
 
-        <Switch :model-value="!hidden.has(entry.key)" :disabled="disabled" class="shrink-0"
-          :title="hidden.has(entry.key) ? 'Hidden in list, board and table (still in the task panel)' : 'Shown in list, board and table'"
-          :aria-label="`Show ${entry.label} in list, board and table`" @update:model-value="setPropertyHidden(projectId, entry.key, !$event)" />
+        <Switch :model-value="isOn(entry.key)" :disabled="disabled" class="shrink-0" :title="switchTitle(entry.key, entry.label)"
+          :aria-label="isFeature(entry.key) ? `Use ${entry.label} in this project` : `Show ${entry.label} in list, board and table`" @update:model-value="toggle(entry.key, !!$event)" />
         <div class="flex shrink-0 items-center">
           <button type="button" data-focus="up" class="grid size-6 place-items-center rounded text-faint hover:bg-accent hover:text-foreground disabled:opacity-30" :disabled="i === 0" :aria-label="`Move ${entry.label} up`" @click="move(entry.key, -1, 'up')"><ChevronUp class="size-3.5" /></button>
           <button type="button" data-focus="down" class="grid size-6 place-items-center rounded text-faint hover:bg-accent hover:text-foreground disabled:opacity-30" :disabled="i === entries.length - 1" :aria-label="`Move ${entry.label} down`" @click="move(entry.key, 1, 'down')"><ChevronDown class="size-3.5" /></button>

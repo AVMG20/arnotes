@@ -516,10 +516,9 @@ paths:
       tags: [Workspaces]
       summary: Update a workspace (Admin)
       description: |
-        At least one field, else 400. `cycles_enabled` is the workspace feature switch for cycles (default
-        `false`); emits `group_changed`. The cycle endpoints keep working while it is off (data is preserved) —
-        the client just hides every cycle affordance. `done_button` (default `true`) shows a "Done" button in the
-        task panel header.
+        At least one field, else 400; emits `group_changed`. `done_button` (default `true`) shows a "Done" button
+        in the task panel header. Cycles are switched per project (`PUT /projects/{id}/cycles-enabled`); a
+        `cycles_enabled` sent here is ignored.
       requestBody:
         required: true
         content:
@@ -528,7 +527,6 @@ paths:
               type: object
               properties:
                 name: { type: string, minLength: 1, maxLength: 100 }
-                cycles_enabled: { type: boolean }
                 done_button: { type: boolean }
       responses:
         "200":
@@ -977,7 +975,10 @@ paths:
       summary: Hide properties from list rows, board cards and Table columns
       description: |
         Project admin (`403` otherwise, `404` without access). Emits `project_changed`. Same keys and validation as
-        the property order. Hidden properties still show in the task panel. Send `{key, hide}` to hide/show one
+        the property order, except that `estimate` and `cycle` cannot be hidden (`400` for `{key, hide: true}` or in
+        `{hidden}`; `{key, hide: false}` is a no-op): they are project features, switched
+        with `PUT /projects/{id}/estimates` and `PUT /projects/{id}/cycles-enabled`. Hidden properties still show in
+        the task panel. Send `{key, hide}` to hide/show one
         property against the stored list, or `{hidden}` to replace it (`null` or `[]` shows everything again).
         Stored in `projects.hidden_properties`; returned as `Project.hidden_properties` (deleted fields dropped).
       requestBody:
@@ -1030,6 +1031,37 @@ paths:
             application/json:
               schema: { type: array, items: { $ref: "#/components/schemas/ProjectPref" } }
         "400": { $ref: "#/components/responses/BadRequest" }
+  /projects/{id}/cycles-enabled:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    put:
+      tags: [Cycles & estimates]
+      summary: Turn Cycles on or off for the project (project admin)
+      description: |
+        Emits `project_changed`; returned as `Project.cycles_enabled` (default `false`). Turning it off keeps the
+        cycles and the tasks' `cycle_id` (the REST cycle endpoints keep working; the client hides every cycle
+        affordance and MCP refuses cycles for the project).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        "200":
+          description: Stored flag
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [project_id, cycles_enabled]
+                properties:
+                  project_id: { type: integer }
+                  cycles_enabled: { type: boolean }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /projects/{id}/estimates:
     parameters: [{ $ref: "#/components/parameters/Id" }]
     put:
@@ -3384,12 +3416,11 @@ components:
         instance_admin: { type: boolean, description: Only present (true) for the instance admin. }
     Group:
       type: object
-      required: [id, name, role, cycles_enabled, done_button]
+      required: [id, name, role, done_button]
       properties:
         id: { type: integer }
         name: { type: string }
         role: { $ref: "#/components/schemas/GroupRole" }
-        cycles_enabled: { type: boolean }
         done_button: { type: boolean, description: Workspace setting (default true) — show a Done button in the task panel header. }
     ActiveGroup:
       type: object
@@ -3450,7 +3481,7 @@ components:
 
     Project:
       type: object
-      required: [id, name, description, color, icon, identifier, lead_id, created_at, property_order, hidden_properties]
+      required: [id, name, description, color, icon, identifier, lead_id, created_at, property_order, hidden_properties, cycles_enabled]
       properties:
         id: { type: integer }
         name: { type: string }
@@ -3467,7 +3498,8 @@ components:
         hidden_properties:
           type: array
           items: { type: string }
-          description: Properties kept out of list rows, board cards and Table columns (see "Property order"); empty = none.
+          description: Properties kept out of list rows, board cards and Table columns (see "Property order"); empty = none. Never `estimate` / `cycle`.
+        cycles_enabled: { type: boolean, description: The project uses Cycles (PUT /projects/{id}/cycles-enabled). }
     ProjectInput:
       type: object
       required: [name, description, color, icon]

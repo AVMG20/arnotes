@@ -57,10 +57,10 @@ watch([() => data.value.projects, route], () => {
   if (!loading.value && 'projectId' in route.value && data.value.group.id && !activeProject.value) navigate({ name: 'home' })
 })
 watch(route, () => { mobileNav.value = false })
-// Cycles are a workspace feature (Settings → Features): the cycles route falls back to the project list while it is off.
-watch([route, cyclesEnabled, () => data.value.group.id], () => {
+// Cycles are a per-project feature (Project settings → Properties): the cycles route falls back to the project list while it is off.
+watch([route, cyclesEnabled, activeProject], () => {
   const r = route.value
-  if (r.name === 'cycles' && data.value.group.id && !cyclesEnabled.value) openProject(r.projectId, 'list')
+  if (r.name === 'cycles' && activeProject.value && !cyclesEnabled.value) openProject(r.projectId, 'list')
 }, { immediate: true })
 // Notes are for the team (server/src/notes.rs refuses Clients): a Client landing on #/notes goes home.
 watch([route, () => data.value.group.id], () => {

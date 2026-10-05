@@ -6,6 +6,8 @@
 //
 // `projects.hidden_properties` (nullable JSON array, same keys): properties kept out of list rows,
 // board cards and Table columns (the task panel still shows them). NULL/[] = everything shown.
+// Estimate and Cycle are not hideable: they are per-project features switched on/off as a whole
+// (cycles.rs), so they are dropped from the list.
 use axum::{extract::{Path, State}, http::HeaderMap, Json};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -14,6 +16,8 @@ use std::collections::HashSet;
 use crate::{access::{self, ProjectRole}, active_group, bad_request, AppState, ApiError, ApiResult};
 
 pub const BUILTINS: [&str; 8] = ["status", "priority", "assignee", "labels", "start_date", "due_date", "estimate", "cycle"];
+/// Built-ins that are project features (cycles.rs) rather than hideable properties.
+const FEATURES: [&str; 2] = ["estimate", "cycle"];
 const MAX_KEYS: usize = 200;
 
 pub fn init_schema(db: &Connection) -> rusqlite::Result<()> {
@@ -46,11 +50,12 @@ pub fn prune(order: &mut Option<Vec<String>>, field_ids: &HashSet<i64>) {
     }
 }
 
-/// `prune` for the hidden list (empty = nothing hidden).
+/// `prune` for the hidden list (empty = nothing hidden); also drops the feature keys.
 pub fn prune_hidden(hidden: &mut Vec<String>, field_ids: &HashSet<i64>) {
     let mut list = Some(std::mem::take(hidden));
     prune(&mut list, field_ids);
     *hidden = list.unwrap_or_default();
+    hidden.retain(|k| !FEATURES.contains(&k.as_str()));
 }
 
 pub fn prune_hidden_in_db(db: &Connection, project_id: i64, hidden: &mut Vec<String>) -> rusqlite::Result<()> {
@@ -129,7 +134,10 @@ pub async fn set_hidden(State(state): State<AppState>, headers: HeaderMap, Path(
             (None, None) => input.hidden.filter(|h| !h.is_empty()),
             _ => return Err(bad_request("Send {key, hide} or {hidden}")),
         };
-        if let Some(list) = &hidden { validate(list, &field_ids)?; }
+        if let Some(list) = &hidden {
+            validate(list, &field_ids)?;
+            if list.iter().any(|k| FEATURES.contains(&k.as_str())) { return Err(bad_request("Estimate and Cycle are switched on or off for the project, not hidden")); }
+        }
         let raw = hidden.as_ref().map(|h| serde_json::to_string(h).unwrap_or_default());
         db.execute("UPDATE projects SET hidden_properties=? WHERE id=?", params![raw, project_id])?;
         state.emit(serde_json::json!({"type":"project_changed","group_id":group_id,"project_id":project_id,"actor_id":actor.id}));
@@ -159,5 +167,8 @@ mod tests {
         assert_eq!(order, None);
         assert_eq!(parse(Some("not json".into())), None);
         assert_eq!(parse(Some("[]".into())), None);
+        let mut hidden = s(&["estimate", "priority", "cycle", "field:9"]);
+        prune_hidden(&mut hidden, &ids);
+        assert_eq!(hidden, s(&["priority"]));
     }
 }

@@ -12,7 +12,7 @@ import { statesFor } from '@/stores/states'
 import { estimateScale, openCyclesFor } from '@/stores/cycles'
 import { estimateLabel, estimateValues } from '@/lib/cycles'
 import type { TaskPatch } from '@/lib/types'
-import { activeProjectId, canEdit, cyclesEnabled, data, deleteTasks, editableProjects, memberHasAccess, people, taskById, updateTask } from '@/stores/workspace'
+import { activeProjectId, canEdit, cyclesEnabledFor, data, deleteTasks, editableProjects, memberHasAccess, people, taskById, updateTask } from '@/stores/workspace'
 import { requestMove } from '@/stores/transfer'
 import { clearSelection, selectedIds } from './selection'
 
@@ -121,7 +121,7 @@ async function handleDelete() {
           </DropdownMenuContent>
         </DropdownMenu>
 
-        <DropdownMenu v-if="cyclesEnabled && sharedProject != null && bulkCycles.length">
+        <DropdownMenu v-if="sharedProject != null && cyclesEnabledFor(sharedProject) && bulkCycles.length">
           <DropdownMenuTrigger as-child>
             <button type="button" class="chip chip-ghost shrink-0"><IterationCw class="size-3.5" /> Cycle</button>
           </DropdownMenuTrigger>
