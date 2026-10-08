@@ -376,7 +376,8 @@ async function uploadOne(e: Editor, file: File, pos: number) {
   const where = uploadPos(e.state, id)
   setWidgets(e.view, { removeUpload: id })
   if (!result || where == null) return
-  const src = safeMediaSrc(result.url)
+  // `blob:` is fine here: the uploader staged the file for a task that doesn't exist yet (QuickCreate).
+  const src = safeMediaSrc(result.url, { transient: true })
   if (!src) { toast.error(`Couldn't insert "${file.name}"`); return }
   if (INLINE_IMAGE.includes(result.mime)) {
     e.chain().insertContentAt(blockInsertRange(e.state, where), { type: 'image', attrs: { src, alt: result.name } }).run()

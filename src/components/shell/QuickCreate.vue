@@ -16,10 +16,12 @@ import DatePicker from '@/components/props/DatePicker.vue'
 import FieldValueEditor from '@/components/props/FieldValueEditor.vue'
 import RichEditor from '@/components/editor/RichEditor.vue'
 import type { FieldValue, Priority, Status } from '@/lib/types'
+import { taskUploader } from '@/lib/attachments'
+import { replaceMediaSrcs } from '@/lib/editor/content'
 import { categoryOfStatus, taskKey, todayISO } from '@/lib/meta'
 import { parseTaskSyntax, stripTokens, type Token } from '@/lib/taskSyntax'
 import { stateById, stateForCategory } from '@/stores/states'
-import { createDraft, createTask, data, editableProjects, fieldsFor, labelById, me, member, memberHasAccess, peekTaskId, people, project } from '@/stores/workspace'
+import { createDraft, createTask, data, editableProjects, fieldsFor, labelById, me, member, memberHasAccess, peekTaskId, people, project, updateTask } from '@/stores/workspace'
 import { toast } from 'vue-sonner'
 
 /** Linear-style "new task" modal driven by `createDraft` (set via newTask()). */
@@ -45,7 +47,7 @@ function blank() {
     fields: { ...(d.fields ?? {}) } as Record<string, FieldValue>,
   }
 }
-watch(open, v => { if (v) { form.value = blank(); ignored.value = new Set(); nextTick(() => titleEl.value?.focus()) } })
+watch(open, v => { if (v) { form.value = blank(); ignored.value = new Set(); nextTick(() => titleEl.value?.focus()) } else discardStaged() })
 // Switching project keeps the chosen state's category (states are per project).
 watch(() => form.value.project_id, (pid, old) => {
   if (pid === old) return
@@ -97,12 +99,46 @@ function resolved() {
   return f
 }
 
+// ---------------------------------------------------------------- files in the description
+// Uploads need a task, so pasted/dropped files are staged under a `blob:` URL until it exists; then
+// they're uploaded as its attachments and the description is patched to point at them.
+let staged = new Map<string, File>()
+async function stageFile(file: File) {
+  const url = URL.createObjectURL(file)
+  staged.set(url, file)
+  return { url, name: file.name, mime: file.type, size: file.size }
+}
+function discardStaged() {
+  for (const url of staged.keys()) URL.revokeObjectURL(url)
+  staged = new Map()
+}
+async function attachStaged(taskId: number, description: string, files: Map<string, File>) {
+  const upload = taskUploader(taskId)
+  const urls = new Map<string, string>()
+  await Promise.all([...files].map(async ([blob, file]) => {
+    try {
+      const result = await upload(file)
+      if (result) urls.set(blob, result.url)
+    } catch (e) {
+      toast.error(`Couldn't upload "${file.name}"`, { description: e instanceof Error ? e.message : String(e) })
+    }
+  }))
+  for (const blob of files.keys()) URL.revokeObjectURL(blob)
+  if (urls.size) void updateTask(taskId, { description: replaceMediaSrcs(description, src => urls.get(src) ?? (src.startsWith('blob:') ? null : src)) })
+}
+
 function submit() {
   if (!cleanTitle.value || !form.value.project_id) return
   const { description, state_id, ...rest } = resolved()
+  const files = staged
+  staged = new Map()
+  // Created without the staged files (their blob: URLs mean nothing elsewhere); they follow once uploaded.
+  const initial = files.size ? replaceMediaSrcs(description, src => (src.startsWith('blob:') ? null : src)) : description
   // Optimistic (stores/workspace.ts): the task shows at once, so the modal doesn't wait for the server.
-  void createTask({ ...rest, ...(state_id != null ? { state_id } : {}), title: rest.title, description }).then(task => {
+  void createTask({ ...rest, ...(state_id != null ? { state_id } : {}), title: rest.title, description: initial }).then(task => {
     if (task) toast.success(`${taskKey(task, project(task.project_id))} created`, { action: { label: 'Open', onClick: () => { peekTaskId.value = task.id } } })
+    if (task && files.size) void attachStaged(task.id, description, files)
+    else for (const blob of files.keys()) URL.revokeObjectURL(blob)
   })
   if (keepOpen.value) { form.value = { ...form.value, title: '', description: '' }; ignored.value = new Set(); nextTick(() => titleEl.value?.focus()) }
   else open.value = false
@@ -144,10 +180,10 @@ const mentionables = computed(() => (form.value.project_id != null ? people.valu
             <button type="button" class="grid size-4 place-items-center rounded text-muted-foreground hover:bg-accent hover:text-foreground" :aria-label="`Keep “${t.text}” as text`" @click="dismiss(t)"><X class="size-3" /></button>
           </span>
         </div>
-        <!-- Same rich editor as the task panel (TipTap JSON string; '' when empty). Uploads need a task, so they're off here. -->
+        <!-- Same rich editor as the task panel (TipTap JSON string; '' when empty). Files are staged until the task exists. -->
         <div ref="descWrap">
           <RichEditor v-model="form.description" class="mt-1 mb-3 max-h-[40vh] overflow-y-auto [&_.ProseMirror]:min-h-16!" preset="simple" label="Description"
-            placeholder="Add description, or type / for blocks…" :mentionables="mentionables" />
+            placeholder="Add description, or type / for blocks…" :mentionables="mentionables" :upload="stageFile" />
         </div>
       </form>
       <div class="flex flex-wrap items-center gap-1.5 px-4 pb-3">

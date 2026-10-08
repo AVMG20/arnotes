@@ -247,3 +247,21 @@ export function isEmptyDoc(doc: JSONNode | null | undefined): boolean {
   walk(doc)
   return empty
 }
+
+/**
+ * A stored value with every image / file chip src passed through `replace` (null drops the node);
+ * '' when nothing is left. Used to swap the `blob:` srcs of files staged before their task existed.
+ */
+export function replaceMediaSrcs(value: string, replace: (src: string) => string | null): string {
+  const stored = parseStored(value)
+  if (!stored || !('doc' in stored)) return value
+  const walk = (n: JSONNode): JSONNode | null => {
+    if (n.type === 'image' || n.type === 'fileAttachment') {
+      const src = typeof n.attrs?.src === 'string' ? replace(n.attrs.src) : null
+      return src ? { ...n, attrs: { ...n.attrs, src } } : null
+    }
+    return n.content ? { ...n, content: n.content.map(walk).filter((c): c is JSONNode => c !== null) } : n
+  }
+  const doc = walk(stored.doc)!
+  return isEmptyDoc(doc) ? '' : JSON.stringify(doc)
+}
