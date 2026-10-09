@@ -346,7 +346,9 @@ fn value_text(v: &Value) -> String {
 struct ExportRow { task: Task, key: String, state: String, assignee: String, labels: Vec<String>, parent_key: String, fields: Vec<Value> }
 struct ExportData { project_name: String, identifier: String, description: String, states: Vec<ProjectState>, fields: Vec<Field>, rows: Vec<ExportRow> }
 
-fn load_export(db: &Connection, group_id: i64, project_id: i64) -> Result<ExportData, ApiError> {
+/// People are exported by email, except for Clients, who get names (they never see other
+/// members' email addresses, see `restrict_members_for_client` in main.rs).
+fn load_export(db: &Connection, group_id: i64, project_id: i64, emails_visible: bool) -> Result<ExportData, ApiError> {
     let (project_name, identifier, description): (String, String, String) =
         db.query_row("SELECT name,identifier,description FROM projects WHERE id=?", [project_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     let state_list: Vec<ProjectState> = {
@@ -362,7 +364,8 @@ fn load_export(db: &Connection, group_id: i64, project_id: i64) -> Result<Export
     let mut emails: HashMap<i64, String> = HashMap::new();
     let mut email_of = |db: &Connection, id: i64| -> Result<String, ApiError> {
         if let Some(e) = emails.get(&id) { return Ok(e.clone()); }
-        let e: String = db.query_row("SELECT email FROM members WHERE id=?", [id], |r| r.get(0)).optional()?.unwrap_or_default();
+        let sql = if emails_visible { "SELECT email FROM members WHERE id=?" } else { "SELECT name FROM members WHERE id=?" };
+        let e: String = db.query_row(sql, [id], |r| r.get(0)).optional()?.unwrap_or_default();
         emails.insert(id, e.clone());
         Ok(e)
     };
@@ -455,7 +458,7 @@ async fn export(State(state): State<AppState>, headers: HeaderMap, Path(project_
     };
     state.read(move |db| {
         access::require_project(db, actor.id, group_id, &role, project_id, ProjectRole::Viewer)?;
-        let data = load_export(db, group_id, project_id)?;
+        let data = load_export(db, group_id, project_id, role != "Client")?;
         let (body, content_type, ext) = if as_json { (export_json(db, &data)?, "application/json; charset=utf-8", "json") } else { (export_csv(&data), "text/csv; charset=utf-8", "csv") };
         let filename = format!("{}-tasks.{ext}", data.identifier.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>());
         let mut res = body.into_response();

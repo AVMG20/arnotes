@@ -303,6 +303,18 @@ async fn export_csv_json_is_injection_safe_and_round_trips() {
     assert_eq!(rich_json["description"], "=cmd|' /C calc'!A0\nsecond line");
     assert_eq!((&rich_json["fields"]["Team"], &rich_json["fields"]["Score"]), (&json!("Design"), &json!(-4)));
     assert!(rich_json["description_doc"]["content"].is_array());
+    assert_eq!(rich_json["assignee"], "admin-exp@example.com");
+
+    // Clients never see other members' email addresses: people are exported by name.
+    let client_id = t.member("Cleo", "cleo@example.com", None);
+    t.join(group, client_id, "Client");
+    t.grant(p1, client_id, "viewer");
+    let client = t.session(client_id, Some(group));
+    let res = t.call("GET", &format!("/api/projects/{p1}/export?format=csv"), Some(&client), None).await;
+    assert_eq!(res.status, StatusCode::OK);
+    let client_csv = res.body.as_str().unwrap();
+    assert!(!client_csv.contains("admin-exp@example.com"), "{client_csv}");
+    assert_eq!(tests_parse_csv(client_csv).iter().find(|r| r[1].starts_with("Comma")).unwrap()[5], "Admin");
 
     assert_eq!(t.call("GET", &format!("/api/projects/{p1}/export?format=xml"), Some(&admin), None).await.status, StatusCode::BAD_REQUEST);
     assert_eq!(t.call("GET", &format!("/api/projects/{p1}/export"), Some(&outsider), None).await.status, StatusCode::NOT_FOUND);
