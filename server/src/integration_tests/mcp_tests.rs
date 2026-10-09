@@ -202,6 +202,21 @@ async fn mcp_scopes_never_exceed_the_token_or_its_owner() {
     assert!(err && msg.as_str().unwrap().contains("admins and members"), "{msg}");
     let (err, _) = tool(t, &ctok, "create_note", json!({"title": "private scratch"})).await;
     assert!(err, "clients can't keep notes at all");
+    // People lookups only reach the Client's own roster (Admins + project peers), never staff emails.
+    let stranger = t.member("Stella Staff", "stella@mcp.example", None);
+    t.join(group, stranger, "Member");
+    t.grant(ops, stranger, "editor");
+    for who in ["Stella", "stella@mcp.example", &stranger.to_string()] {
+        let (err, msg) = tool(t, &ctok, "list_tasks", json!({"assignee": who})).await;
+        assert!(err && msg.as_str().unwrap().starts_with("Nobody called"), "{who}: {msg}");
+    }
+    let (err, msg) = tool(t, &ctok, "list_tasks", json!({"assignee": "S"})).await;
+    assert!(err && !msg.as_str().unwrap().contains("Stella Staff"), "{msg}");
+    let (err, msg) = tool(t, &ctok, "list_tasks", json!({"assignee": "admin-mcpscope@example.com"})).await;
+    assert!(err, "no email lookups for Clients: {msg}");
+    assert!(!tool(t, &ctok, "list_tasks", json!({"assignee": "Admin"})).await.0);
+    assert!(!tool(t, &ctok, "list_tasks", json!({"assignee": "cleo@mcp.example"})).await.0);
+    assert!(!tool(t, &ro, "list_tasks", json!({"assignee": "stella@mcp.example"})).await.0, "employees still look people up by email");
 
     // Archived projects disappear; leaving the workspace kills the token.
     let (_, full_tok) = make_token(t, &admin, full()).await;

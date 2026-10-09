@@ -520,12 +520,26 @@ fn member_ref(db: &Connection, a: &TokenAuth, reference: &str) -> Result<i64, Ap
     let r = norm(reference);
     if r == "me" || r == "myself" { return Ok(a.member_id); }
     // Hidden agents (agents.rs) are nobody's to pick, so they never make a name ambiguous.
-    let all: Vec<(i64, String, String)> = db.prepare(
-        "SELECT m.id, m.name, m.email FROM members m JOIN group_members gm ON gm.member_id = m.id
+    let mut all: Vec<(i64, String, String, String)> = db.prepare(
+        "SELECT m.id, m.name, m.email, gm.role FROM members m JOIN group_members gm ON gm.member_id = m.id
          WHERE gm.group_id = ?1 AND NOT EXISTS(SELECT 1 FROM agents ag WHERE ag.member_id = m.id AND ag.group_id = ?1 AND ag.listed = 0) ORDER BY m.id")?
-        .query_map([a.group_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    if let Some(m) = all.iter().find(|m| m.0.to_string() == r || norm(&m.2) == r || norm(&m.1) == r) { return Ok(m.0); }
-    let partial: Vec<&(i64, String, String)> = all.iter().filter(|m| norm(&m.1).split_whitespace().any(|w| w.starts_with(&r)) || norm(&m.1).starts_with(&r)).collect();
+        .query_map([a.group_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let client = a.role == "Client";
+    if client {
+        // Same roster as `/api/workspace` gives Clients: Admins plus people they share a project
+        // or a visible task with, and no email addresses but their own.
+        let visible = access::accessible_project_ids(db, a.member_id, a.group_id, &a.role)?;
+        let mut peers = HashSet::from([a.member_id]);
+        let mut members = db.prepare("SELECT member_id FROM project_members WHERE project_id = ?")?;
+        let mut assignees = db.prepare("SELECT DISTINCT assignee_id FROM tasks WHERE project_id = ? AND deleted_at IS NULL AND assignee_id IS NOT NULL")?;
+        for pid in &visible {
+            for id in members.query_map([pid], |r| r.get::<_, i64>(0))? { peers.insert(id?); }
+            for id in assignees.query_map([pid], |r| r.get::<_, i64>(0))? { peers.insert(id?); }
+        }
+        all.retain(|m| m.3 == "Admin" || peers.contains(&m.0));
+    }
+    if let Some(m) = all.iter().find(|m| m.0.to_string() == r || ((!client || m.0 == a.member_id) && norm(&m.2) == r) || norm(&m.1) == r) { return Ok(m.0); }
+    let partial: Vec<&(i64, String, String, String)> = all.iter().filter(|m| norm(&m.1).split_whitespace().any(|w| w.starts_with(&r)) || norm(&m.1).starts_with(&r)).collect();
     match partial.as_slice() {
         [one] => Ok(one.0),
         [] => Err(fail(format!("Nobody called \"{reference}\" in this workspace"))),
