@@ -201,6 +201,9 @@ struct Conn {
     role: String,
     headers: HeaderMap,
     last_auth: Instant,
+    /// Re-check on the next tick: access events are emitted before their transaction commits, so
+    /// the check they trigger may still read the old role / project rows.
+    recheck: bool,
     bucket: Bucket,
     /// task id → its project id if the task is in this group and visible to the member.
     tasks: HashMap<i64, Option<i64>>,
@@ -236,7 +239,7 @@ async fn run(mut socket: WebSocket, state: AppState, headers: HeaderMap, member_
     let _guard = LeaveGuard { id, tx: state.events.clone() };
     let mut shutdown = SHUTDOWN.subscribe();
     let mut conn = Conn {
-        id, member_id, group_id, role, headers, last_auth: Instant::now(),
+        id, member_id, group_id, role, headers, last_auth: Instant::now(), recheck: false,
         bucket: Bucket { tokens: RATE_PER_SEC, at: Instant::now(), dropped: 0 },
         tasks: HashMap::new(), projects: HashMap::new(),
     };
@@ -257,13 +260,17 @@ async fn run(mut socket: WebSocket, state: AppState, headers: HeaderMap, member_
             result = rx.recv() => match result {
                 Ok(event) => conn.forward(&state, &event),
                 // Missed events: tell the client to refetch its snapshot.
-                Err(broadcast::error::RecvError::Lagged(_)) => Outcome::Send(json!({"type":"resync","group_id":group_id}).to_string()),
+                // Missed events may include access changes, so re-check before anything else goes out.
+                Err(broadcast::error::RecvError::Lagged(_)) => match conn.reauthorize(&state) {
+                    Ok(()) => Outcome::Send(json!({"type":"resync","group_id":group_id}).to_string()),
+                    Err((code, reason)) => Outcome::Close(code, reason),
+                },
                 Err(broadcast::error::RecvError::Closed) => break,
             },
             _ = shutdown.changed() => Outcome::Close(1001, "server shutting down"),
             _ = tick.tick() => {
                 if last_seen.elapsed() > IDLE_TIMEOUT { Outcome::Close(1001, "idle timeout") }
-                else if conn.last_auth.elapsed() > AUTH_RECHECK { conn.authorize(&state).err().map_or(Outcome::Skip, |(c, r)| Outcome::Close(c, r)) }
+                else if conn.recheck || conn.last_auth.elapsed() > AUTH_RECHECK { conn.reauthorize(&state).err().map_or(Outcome::Skip, |(c, r)| Outcome::Close(c, r)) }
                 else { Outcome::Skip }
             }
         };
@@ -289,6 +296,14 @@ impl Conn {
         self.role = role.ok_or((4403, "not a member of this workspace"))?;
         self.last_auth = Instant::now();
         Ok(())
+    }
+
+    /// [`Self::authorize`] and forget every cached access decision.
+    fn reauthorize(&mut self, state: &AppState) -> Result<(), (u16, &'static str)> {
+        self.projects.clear();
+        self.tasks.clear();
+        self.recheck = false;
+        self.authorize(state)
     }
 
     /// Project-level access decision for this socket's member (single hook for project ACLs).
@@ -331,9 +346,8 @@ impl Conn {
         // Targeted (personal) events, e.g. inbox notifications: only the addressed member's sockets.
         if event.target_member_id.is_some_and(|m| m != self.member_id) { return Outcome::Skip; }
         if event.invalidate {
-            self.projects.clear();
-            self.tasks.clear();
-            if let Err((code, reason)) = self.authorize(state) { return Outcome::Close(code, reason); }
+            if let Err((code, reason)) = self.reauthorize(state) { return Outcome::Close(code, reason); }
+            self.recheck = true;
         }
         // Project access filter: events about a project (tasks, comments, typing, drafts, fields…)
         // only reach members who can access that project.
