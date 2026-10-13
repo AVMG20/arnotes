@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { History, Lock, SendHorizontal } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
@@ -16,7 +16,12 @@ import { lastActivityEvent, notifyTyping, stopTyping, typingIn } from '@/stores/
 const props = withDefaults(defineProps<{ taskId: number; mentionables?: Member[] }>(), { mentionables: () => [] })
 
 type Tab = 'all' | 'comments' | 'private' | 'history'
-const tab = ref<Tab>('all')
+const TAB_KEY = 'arnotes-activity-tab'
+const ALL_TABS: Tab[] = ['all', 'comments', 'private', 'history']
+function readTab(): Tab { try { const v = localStorage.getItem(TAB_KEY) as Tab; return ALL_TABS.includes(v) ? v : 'all' } catch { return 'all' } }
+/** The last tab picked sticks: newly opened tasks open on it too. */
+const tab = ref<Tab>(readTab())
+watch(tab, v => { try { localStorage.setItem(TAB_KEY, v) } catch { /* private mode */ } })
 /** Private comments (employees only): their own tab; the composer posts privately while it is open. */
 const tabs = computed<Tab[]>(() => (isEmployee.value ? ['all', 'comments', 'private', 'history'] : ['all', 'comments', 'history']))
 const tabLabel = (t: Tab) => (t === 'all' ? 'All' : t)
@@ -27,6 +32,24 @@ const comments = ref<CommentItem[]>([])
 const loading = ref(true)
 /** Rows that just arrived live (subtle entrance animation). */
 const fresh = ref(new Set<string>())
+
+// ---------- auto-scroll ----------
+const root = ref<HTMLElement>()
+/** The panel that scrolls the feed (the task detail column). */
+function scroller(): HTMLElement | null {
+  for (let el = root.value?.parentElement; el; el = el.parentElement) {
+    const { overflowY } = getComputedStyle(el)
+    if ((overflowY === 'auto' || overflowY === 'scroll') && el.scrollHeight > el.clientHeight) return el
+  }
+  return null
+}
+const nearBottom = () => { const el = scroller(); return !el || el.scrollHeight - el.scrollTop - el.clientHeight < 80 }
+/** Bring a newly added message into view (no-op when it already is). */
+async function scrollToBottom() {
+  await nextTick()
+  const el = scroller()
+  if (el && el.scrollHeight - el.scrollTop - el.clientHeight > 1) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+}
 
 let loadSeq = 0
 async function load(silent = false) {
@@ -59,8 +82,12 @@ watch(lastActivityEvent, event => {
   if (event.type === 'comment') {
     if (event.deleted) comments.value = comments.value.filter(c => c.id !== event.comment_id && c.parent_id !== event.comment_id)
     else if (event.comment) {
-      if (!comments.value.some(c => c.id === event.comment!.id)) markFresh(`comment-${event.comment.id}`)
+      const added = !comments.value.some(c => c.id === event.comment!.id)
+      // Someone else's message: follow along only if the reader is already at the bottom.
+      const follow = added && nearBottom()
+      if (added) markFresh(`comment-${event.comment.id}`)
       comments.value = upsert(comments.value, event.comment)
+      if (follow) scrollToBottom()
     } else reloadSoon()
   } else if (event.type === 'task_update') {
     if (event.update) updates.value = upsert(updates.value, event.update)
@@ -134,6 +161,7 @@ async function send() {
     if (drafts.value[mode] === content) drafts.value[mode] = ''
     stopTyping(props.taskId)
     tab.value = tab.value === 'history' ? 'all' : tab.value
+    scrollToBottom()
   } catch (e) { toast.error(e instanceof Error ? e.message : String(e)) }
   finally { sending.value = false }
 }
@@ -158,14 +186,15 @@ const typingText = computed(() => {
 })
 
 watch(() => props.taskId, (id, old) => {
-  if (old !== undefined) { stopTyping(old); drafts.value = { public: '', private: '' }; if (privateMode.value) tab.value = 'all' }
+  if (old !== undefined) { stopTyping(old); drafts.value = { public: '', private: '' } }
+  if (privateMode.value && !isEmployee.value) tab.value = 'all'
   load()
 }, { immediate: true })
 onUnmounted(() => { clearTimeout(reloadTimer); stopTyping(props.taskId) })
 </script>
 
 <template>
-  <section class="flex flex-1 flex-col">
+  <section ref="root" class="flex flex-1 flex-col">
     <div class="mb-2 flex items-center gap-1">
       <button v-for="t in tabs" :key="t" type="button"
         class="flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium capitalize transition-colors"
@@ -176,7 +205,7 @@ onUnmounted(() => { clearTimeout(reloadTimer); stopTyping(props.taskId) })
 
     <div v-if="loading" class="py-6 text-center text-xs text-faint">Loading activity…</div>
     <div v-else-if="!rows.length" class="py-6 text-center text-xs text-faint">{{ privateMode ? 'No private comments yet. Only Admins and Members can see them.' : 'No activity yet' }}</div>
-    <div v-else class="space-y-3">
+    <div v-else class="space-y-3 pb-4">
       <template v-for="entry in feed" :key="entry.key">
       <button v-if="'collapsed' in entry" type="button" class="flex items-center gap-2 py-0.5 pl-[1px] text-xs text-muted-foreground hover:text-foreground" @click="expandRun(entry.run)">
         <span class="grid size-3 place-items-center text-[10px] leading-none">⋮</span> Show {{ entry.collapsed }} more changes
