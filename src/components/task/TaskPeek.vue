@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ArrowRightLeft, Check, ChevronLeft, ChevronRight, Copy, LayoutTemplate, Link2, ListChecks, MoreHorizontal, Pin, PinOff, Trash2, X } from '@lucide/vue'
+import { ArrowRightLeft, Check, ChevronLeft, ChevronRight, Copy, CornerLeftUp, ListTree, LayoutTemplate, Link2, ListChecks, MoreHorizontal, Pin, PinOff, Trash2, X } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
@@ -19,7 +19,7 @@ import type { Member } from '@/lib/types'
 import {
   canEditTask, deleteTask, doneButtonEnabled, editableProjects, isPendingTask, member, openTaskInProject, peekTaskId, project, stepTask, taskById, taskUrl, viewTasks,
 } from '@/stores/workspace'
-import { duplicateTask, requestMove, requestSaveTemplate } from '@/stores/transfer'
+import { convertToTask, duplicateTask, requestMove, requestNest, requestSaveTemplate } from '@/stores/transfer'
 import { viewersOf } from '@/stores/realtime'
 import { isPinned, togglePin } from '@/stores/pinned'
 
@@ -164,6 +164,8 @@ const viewers = computed(() => (task.value ? viewersOf(task.value.id).map(id => 
                   <PinOff v-if="isPinned(task.id)" class="size-3.5" /><Pin v-else class="size-3.5" /> {{ isPinned(task.id) ? 'Unpin from Home' : 'Pin to Home' }}
                 </DropdownMenuItem>
                 <DropdownMenuItem v-if="canEdit && !pending" @select="duplicateTask(task.id)"><Copy class="size-3.5" /> Duplicate</DropdownMenuItem>
+                <DropdownMenuItem v-if="canEdit && !pending && task.parent_id != null" @select="convertToTask(task.id)"><CornerLeftUp class="size-3.5" /> Convert to task</DropdownMenuItem>
+                <DropdownMenuItem v-if="canEdit && !pending" @select="requestNest(task.id)"><ListTree class="size-3.5" /> {{ task.parent_id != null ? 'Change parent task…' : 'Make sub-task of…' }}</DropdownMenuItem>
                 <DropdownMenuItem v-if="canEdit && !pending && editableProjects.length > 1" @select="requestMove([task.id])"><ArrowRightLeft class="size-3.5" /> Move to project…</DropdownMenuItem>
                 <DropdownMenuItem v-if="canEdit && !pending" @select="requestSaveTemplate(task.id)"><LayoutTemplate class="size-3.5" /> Save as template…</DropdownMenuItem>
                 <DropdownMenuItem v-if="canEdit" class="text-destructive focus:text-destructive" @select="deleteConfirm = true"><Trash2 class="size-3.5" /> Delete task</DropdownMenuItem>

@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Plus, X } from '@lucide/vue'
+import { CornerDownRight, CornerLeftUp, ExternalLink, Plus, Unlink, X } from '@lucide/vue'
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/context-menu'
 import OptionPicker from '@/components/props/OptionPicker.vue'
 import StatusIcon from '@/components/props/StatusIcon.vue'
 import { isClosed, taskKey } from '@/lib/meta'
+import { nestBlocker } from '@/lib/reparent'
 import type { RelationKind, Task } from '@/lib/types'
 import { addRelation, relationGroups, removeRelation, type RelatedTask } from '@/stores/states'
-import { canEditTask, data, project } from '@/stores/workspace'
+import { makeSubtask } from '@/stores/transfer'
+import { canEditTask, data, project, taskById } from '@/stores/workspace'
 
 /** "Relations" section of the task panel: blocked by / blocking / related / duplicates. */
 const props = defineProps<{ task: Task }>()
@@ -43,6 +46,8 @@ async function pick(relatedId: number) {
   await addRelation(props.task.id, relatedId, kind.value)
 }
 const key = (r: RelatedTask) => taskKey(r.task, project(r.task.project_id))
+// Right-click: turn the relation into a parent/sub-task link, either way round (stores/transfer.ts `makeSubtask`).
+const canNest = (childId: number, parentId: number) => !nestBlocker(taskById.value, childId, parentId)
 </script>
 
 <template>
@@ -64,12 +69,35 @@ const key = (r: RelatedTask) => taskKey(r.task, project(r.task.project_id))
       <div v-for="g in groups" :key="g.key">
         <p class="mb-1 text-[11px] font-medium" :class="g.key === 'blockedBy' && g.items.some(i => !isClosed(i.task.status)) ? 'text-destructive' : 'text-faint'">{{ g.label }}</p>
         <div class="divide-y rounded-md border">
-          <div v-for="r in g.items" :key="r.relation.id" class="group flex h-9 items-center gap-2 px-2 hover:bg-hover">
-            <StatusIcon :status="r.task.status" :state-id="r.task.state_id" />
-            <span class="task-key">{{ key(r) }}</span>
-            <button type="button" class="min-w-0 flex-1 truncate text-left text-[13px]" :class="isClosed(r.task.status) && 'text-muted-foreground line-through'" @click="emit('open', r.task.id)">{{ r.task.title }}</button>
-            <button v-if="canEdit" type="button" class="grid size-6 place-items-center rounded text-faint opacity-0 hover:bg-accent hover:text-foreground group-hover:opacity-100" title="Remove relation" @click="removeRelation(r.relation.id)"><X class="size-3.5" /></button>
-          </div>
+          <ContextMenu v-for="r in g.items" :key="r.relation.id">
+            <ContextMenuTrigger as-child>
+              <div class="group flex h-9 items-center gap-2 px-2 hover:bg-hover data-[state=open]:bg-hover">
+                <StatusIcon :status="r.task.status" :state-id="r.task.state_id" />
+                <span class="task-key">{{ key(r) }}</span>
+                <button type="button" class="min-w-0 flex-1 truncate text-left text-[13px]" :class="isClosed(r.task.status) && 'text-muted-foreground line-through'" @click="emit('open', r.task.id)">{{ r.task.title }}</button>
+                <button v-if="canEdit" type="button" class="grid size-6 place-items-center rounded text-faint opacity-0 hover:bg-accent hover:text-foreground group-hover:opacity-100" title="Remove relation" @click="removeRelation(r.relation.id)"><X class="size-3.5" /></button>
+              </div>
+            </ContextMenuTrigger>
+            <ContextMenuContent class="w-72">
+              <ContextMenuItem @select="emit('open', r.task.id)"><ExternalLink class="size-3.5" /> Open {{ key(r) }}</ContextMenuItem>
+              <template v-if="canEdit">
+                <ContextMenuSeparator />
+                <ContextMenuLabel v-if="r.task.project_id !== task.project_id" class="text-[11px] font-normal leading-snug text-faint">
+                  Sub-tasks must be in the same project as their parent
+                </ContextMenuLabel>
+                <template v-else>
+                  <ContextMenuItem v-if="canNest(r.task.id, task.id) && canEditTask(r.task)" @select="makeSubtask(r.task.id, task.id)">
+                    <CornerDownRight class="size-3.5" /> <span class="truncate">Make <span class="font-mono">{{ key(r) }}</span> a sub-task of this task</span>
+                  </ContextMenuItem>
+                  <ContextMenuItem v-if="canNest(task.id, r.task.id)" @select="makeSubtask(task.id, r.task.id)">
+                    <CornerLeftUp class="size-3.5" /> <span class="truncate">Make this task a sub-task of <span class="font-mono">{{ key(r) }}</span></span>
+                  </ContextMenuItem>
+                </template>
+                <ContextMenuSeparator />
+                <ContextMenuItem variant="destructive" @select="removeRelation(r.relation.id)"><Unlink class="size-3.5" /> Remove relation</ContextMenuItem>
+              </template>
+            </ContextMenuContent>
+          </ContextMenu>
         </div>
       </div>
     </div>

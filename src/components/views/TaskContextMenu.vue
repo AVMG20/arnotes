@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { toast } from 'vue-sonner'
-import { ArrowRightLeft, Copy, CornerDownRight, ExternalLink, Hash, LayoutTemplate, Link2, Pin, PinOff, Trash2 } from '@lucide/vue'
+import { ArrowRightLeft, Copy, CornerDownRight, CornerLeftUp, ExternalLink, ListTree, Hash, LayoutTemplate, Link2, Pin, PinOff, Trash2 } from '@lucide/vue'
 import {
   ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut,
   ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger,
@@ -13,7 +13,7 @@ import type { Task } from '@/lib/types'
 import { PRIORITIES, taskKey } from '@/lib/meta'
 import { statesFor } from '@/stores/states'
 import { canEditTask, deleteTask, editableProjects, member, memberHasAccess, newTask, peekTaskId, people, project, taskUrl, updateTask } from '@/stores/workspace'
-import { duplicateTask, requestMove, requestSaveTemplate } from '@/stores/transfer'
+import { convertToTask, duplicateTask, requestMove, requestNest, requestSaveTemplate } from '@/stores/transfer'
 import { isPinned, togglePin } from '@/stores/pinned'
 
 const props = defineProps<{ task: Task }>()
@@ -73,8 +73,13 @@ function copyId() {
       </ContextMenuSub>
       <ContextMenuSeparator />
       <ContextMenuItem :disabled="!canEdit" @select="newTask({ project_id: task.project_id, parent_id: task.id, status: 'todo' })">
-        <CornerDownRight class="size-3.5" /> Add subtask
+        <CornerDownRight class="size-3.5" /> Add sub-task
       </ContextMenuItem>
+      <template v-if="task.parent_id != null">
+        <ContextMenuItem :disabled="!canEdit" @select="convertToTask(task.id)"><CornerLeftUp class="size-3.5" /> Convert to task</ContextMenuItem>
+        <ContextMenuItem :disabled="!canEdit" @select="requestNest(task.id)"><ListTree class="size-3.5" /> Change parent task…</ContextMenuItem>
+      </template>
+      <ContextMenuItem v-else :disabled="!canEdit" @select="requestNest(task.id)"><ListTree class="size-3.5" /> Make sub-task of…</ContextMenuItem>
       <ContextMenuItem :disabled="!canEdit" @select="duplicateTask(task.id)"><Copy class="size-3.5" /> Duplicate</ContextMenuItem>
       <ContextMenuItem :disabled="!canEdit || editableProjects.length < 2" @select="requestMove([task.id])"><ArrowRightLeft class="size-3.5" /> Move to project…</ContextMenuItem>
       <ContextMenuItem :disabled="!canEdit" @select="requestSaveTemplate(task.id)"><LayoutTemplate class="size-3.5" /> Save as template…</ContextMenuItem>

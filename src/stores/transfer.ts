@@ -3,11 +3,13 @@ import { toast } from 'vue-sonner'
 import { del, get, post, put } from '@/lib/api'
 import { addDays, taskKey, todayISO } from '@/lib/meta'
 import { clampTitle, isTempId } from '@/lib/optimisticCreate'
+import { endOfSubtasks, nestBlocker, positionAfterParent } from '@/lib/reparent'
 import { descriptionLoaded } from '@/lib/taskDescription'
 import type { FieldValue, Priority, Status, Task } from '@/lib/types'
 import { onServerEvent } from '@/stores/realtime'
 import { clearSelection } from '@/components/views/selection'
-import { applyRemoteTask, canEditProject, canEditTask, createTask, peekTaskId, project, refresh, taskById, updateTask } from '@/stores/workspace'
+import { addRelation, removeRelation } from '@/stores/states'
+import { applyRemoteTask, canEditProject, canEditTask, createTask, data, offerUndo, peekTaskId, project, refresh, taskById, updateTask } from '@/stores/workspace'
 
 /*
  * Move / duplicate tasks, task templates, CSV/JSON export + CSV import (docs/openapi.yml → "Move, duplicate,
@@ -20,6 +22,8 @@ const fail = (e: unknown) => toast.error(e instanceof Error ? e.message : String
 export const moveRequest = ref<number[] | null>(null)
 /** Task waiting for a template name (opens the "Save as template" dialog). */
 export const templateRequest = ref<number | null>(null)
+/** Task waiting for a new parent (opens the "Make sub-task of…" picker). */
+export const nestRequest = ref<number | null>(null)
 
 /** Drops tasks I can't edit and sub-tasks whose parent is moving too (they follow their parent). */
 function movable(ids: number[]) {
@@ -37,6 +41,42 @@ export function requestMove(ids: number[]) {
   moveRequest.value = list
 }
 export function requestSaveTemplate(taskId: number) { templateRequest.value = taskId }
+export function requestNest(taskId: number) { nestRequest.value = taskId }
+
+// ---------- sub-task <-> task ----------
+const keyOf = (t: Task) => taskKey(t, project(t.project_id))
+/**
+ * Nests a task under another one of the same project (at the end of its sub-tasks). A relation between
+ * the two (blocked by, related…) is superseded by the parent link and removed; Undo puts both back.
+ */
+export async function makeSubtask(childId: number, parentId: number) {
+  const tasks = taskById.value
+  const child = tasks.get(childId)
+  const parent = tasks.get(parentId)
+  if (!child || !parent || !canEditTask(child)) return
+  const blocker = nestBlocker(tasks, childId, parentId)
+  if (blocker) { toast.error(blocker); return }
+  const before = { parent_id: child.parent_id, position: child.position }
+  const links = (data.value.relations ?? []).filter(r =>
+    (r.task_id === childId && r.related_id === parentId) || (r.task_id === parentId && r.related_id === childId))
+  if (!await updateTask(childId, { parent_id: parentId, position: endOfSubtasks(tasks, parentId, childId) })) return
+  await Promise.all(links.map(r => removeRelation(r.id)))
+  offerUndo(`${keyOf(child)} is now a sub-task of ${keyOf(parent)}${links.length ? ' (relation removed)' : ''}`, async () => {
+    await updateTask(childId, before)
+    for (const r of links) await addRelation(r.task_id, r.related_id, r.kind)
+  })
+}
+/** Turns a sub-task (at any depth) into a top-level task, placed right after the task it was nested in. */
+export async function convertToTask(id: number) {
+  const tasks = taskById.value
+  const task = tasks.get(id)
+  if (!task || task.parent_id == null || !canEditTask(task)) return
+  let root = tasks.get(task.parent_id)
+  for (let n = 0; root?.parent_id != null && n < 64; n++) root = tasks.get(root.parent_id) ?? root
+  const before = { parent_id: task.parent_id, position: task.position }
+  if (!await updateTask(id, { parent_id: null, position: root ? positionAfterParent(tasks, root) : task.position })) return
+  offerUndo(`${keyOf(task)} is now a separate task`, () => updateTask(id, before))
+}
 
 /** Moves tasks (with their sub-tasks) into another project: state by category, properties by name. */
 export async function moveTasks(ids: number[], projectId: number) {
