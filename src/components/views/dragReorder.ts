@@ -61,10 +61,11 @@ export function useDragReorder() {
 
 /**
  * Same HTML5 drag mechanics for a flat list of keyed rows (Project settings → Properties).
- * `keys()` is the current order; `commit` receives the new one. The drop target is the key the
- * dragged row lands in front of, or `null` for the end of the list.
+ * `keys()` is the current order; `commit` receives the new one and the moved key. The drop target is
+ * the key the dragged row lands in front of, or `null` for the end of the list. `axis: 'x'` for side-by-side
+ * items (Board columns).
  */
-export function useKeyReorder(keys: () => string[], commit: (order: string[]) => void, enabled: () => boolean) {
+export function useKeyReorder(keys: () => string[], commit: (order: string[], moved: string) => void, enabled: () => boolean, axis: 'x' | 'y' = 'y') {
   const dragKey = ref<string | null>(null)
   const before = ref<string | null | undefined>(undefined) // undefined = no drop target
 
@@ -83,7 +84,8 @@ export function useKeyReorder(keys: () => string[], commit: (order: string[]) =>
     e.preventDefault()
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
     const list = keys()
-    before.value = e.clientY - rect.top < rect.height / 2 ? key : (list[list.indexOf(key) + 1] ?? null)
+    const first = axis === 'x' ? e.clientX - rect.left < rect.width / 2 : e.clientY - rect.top < rect.height / 2
+    before.value = first ? key : (list[list.indexOf(key) + 1] ?? null)
   }
   function onDrop() {
     const key = dragKey.value
@@ -95,7 +97,7 @@ export function useKeyReorder(keys: () => string[], commit: (order: string[]) =>
     const at = target === null ? rest.length : rest.indexOf(target)
     if (at < 0) return
     rest.splice(at, 0, key)
-    if (rest.some((k, i) => k !== current[i])) commit(rest)
+    if (rest.some((k, i) => k !== current[i])) commit(rest, key)
   }
   function end() { dragKey.value = null; before.value = undefined }
   /** Drop indicator: a line above `key`, or below the last row when dropping at the end. */

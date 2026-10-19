@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ArrowLeft, ArrowRight, Check, MoreHorizontal, Palette, Pencil, Shapes, Trash2 } from '@lucide/vue'
+import { ArrowLeft, ArrowRight, Check, FoldHorizontal, MoreHorizontal, Palette, Pencil, Shapes, Trash2 } from '@lucide/vue'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent,
   DropdownMenuSubTrigger, DropdownMenuTrigger,
@@ -13,10 +13,11 @@ import StateDeleteDialog from './StateDeleteDialog.vue'
 
 /**
  * "…" menu on a Board column / List group header for a workflow state (project admins only):
- * rename (inline, via the `rename` event), colour, category, move left/right, delete.
+ * rename (inline, via the `rename` event), colour, category, move up/down (List; Board columns are
+ * dragged instead), delete. `collapsible` (Board) adds "Collapse column" (the `collapse` event).
  */
-const props = withDefaults(defineProps<{ state: ProjectState; vertical?: boolean }>(), {})
-const emit = defineEmits<{ rename: [] }>()
+const props = withDefaults(defineProps<{ state: ProjectState; vertical?: boolean; collapsible?: boolean }>(), {})
+const emit = defineEmits<{ rename: []; collapse: [] }>()
 const list = computed(() => statesFor(props.state.project_id))
 const index = computed(() => list.value.findIndex(s => s.id === props.state.id))
 const colors = computed(() => (PALETTE.includes(props.state.color) ? PALETTE : [props.state.color, ...PALETTE]))
@@ -35,6 +36,10 @@ const startDelete = () => later(() => { deleting.value = props.state })
       </button>
     </DropdownMenuTrigger>
     <DropdownMenuContent align="start" class="w-48" @click.stop @close-auto-focus.prevent>
+      <template v-if="collapsible">
+        <DropdownMenuItem class="h-7 text-[13px]" @select="emit('collapse')"><FoldHorizontal class="size-3.5" /> Collapse column</DropdownMenuItem>
+        <DropdownMenuSeparator />
+      </template>
       <DropdownMenuItem class="h-7 text-[13px]" @select="startRename"><Pencil class="size-3.5" /> Rename</DropdownMenuItem>
       <DropdownMenuSub>
         <DropdownMenuSubTrigger class="h-7 gap-2 text-[13px]"><Palette class="size-3.5 text-muted-foreground" /> Color</DropdownMenuSubTrigger>
@@ -57,13 +62,15 @@ const startDelete = () => later(() => { deleting.value = props.state })
           </DropdownMenuItem>
         </DropdownMenuSubContent>
       </DropdownMenuSub>
-      <DropdownMenuSeparator />
-      <DropdownMenuItem class="h-7 text-[13px]" :disabled="index <= 0" @select="moveState(state.id, -1)">
-        <ArrowLeft class="size-3.5" :class="vertical && 'rotate-90'" /> {{ vertical ? 'Move up' : 'Move left' }}
-      </DropdownMenuItem>
-      <DropdownMenuItem class="h-7 text-[13px]" :disabled="index === -1 || index >= list.length - 1" @select="moveState(state.id, 1)">
-        <ArrowRight class="size-3.5" :class="vertical && 'rotate-90'" /> {{ vertical ? 'Move down' : 'Move right' }}
-      </DropdownMenuItem>
+      <template v-if="vertical">
+        <DropdownMenuSeparator />
+        <DropdownMenuItem class="h-7 text-[13px]" :disabled="index <= 0" @select="moveState(state.id, -1)">
+          <ArrowLeft class="size-3.5 rotate-90" /> Move up
+        </DropdownMenuItem>
+        <DropdownMenuItem class="h-7 text-[13px]" :disabled="index === -1 || index >= list.length - 1" @select="moveState(state.id, 1)">
+          <ArrowRight class="size-3.5 rotate-90" /> Move down
+        </DropdownMenuItem>
+      </template>
       <DropdownMenuSeparator />
       <DropdownMenuItem variant="destructive" class="h-7 text-[13px]" @select="startDelete"><Trash2 class="size-3.5" /> Delete…</DropdownMenuItem>
     </DropdownMenuContent>

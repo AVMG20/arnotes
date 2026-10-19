@@ -16,6 +16,10 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-10-19 — Board columns: collapse from the menu, drag to reorder
+- [ux] Clicking a Board column header no longer collapses it (it happened by accident too often, U). **Collapse column** is now the first item of the column's "…" menu; every column has that menu (a Collapse-only one for non-admins and non-status grouping). A collapsed column still expands on click. — `BoardView.vue`, `StateMenu.vue` (`collapsible`)
+- [ux] Project admins **drag a column header** (or a collapsed column) to reorder workflow states, with a drop line between columns; Move left / Move right left the Board menu. The List view keeps Move up / Move down. Card drags are unaffected (column handlers run in the capture phase only while a column is dragged). — `BoardView.vue`, `dragReorder.ts` (`useKeyReorder` axis `x`), `stores/states.ts` (`placeState`)
+
 ### 2026-10-15 — Convert between task and sub-task
 - [feature] **Right-click a relation row** in the task panel (blocked by, related, …): "Make WEB-2 a sub-task of this task" or "Make this task a sub-task of WEB-2". The relation between the two is removed (the parent link replaces it); a task in another project only shows why it can't be nested (U). — `TaskRelations.vue`
 - [feature] Task right-click menu and task-panel "⋯" menu: **Make sub-task of…** (top-level task) or **Convert to task** / **Change parent task…** (sub-task). The picker lists open tasks of the same project, the task's related tasks first. Convert to task puts it right after its former top-level parent. Every change offers Undo (toast, Ctrl/Cmd+Z), which also restores a removed relation. No server change: `PATCH /tasks/{id}` `parent_id` already checks project and cycles. — `stores/transfer.ts` (`makeSubtask`, `convertToTask`), `lib/reparent.ts`, `TaskTransferDialogs.vue`, `TaskContextMenu.vue`, `TaskPeek.vue`

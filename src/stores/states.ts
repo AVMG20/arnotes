@@ -1,7 +1,7 @@
 import { computed, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { del, post, put } from '@/lib/api'
-import { categoryOfStatus, isClosed, isClosedCategory, statusMeta, statusOfCategory } from '@/lib/meta'
+import { between, categoryOfStatus, isClosed, isClosedCategory, statusMeta, statusOfCategory } from '@/lib/meta'
 import type { ProjectState, RelationKind, StateCategory, Status, Task, TaskRelation } from '@/lib/types'
 import { activeProjectId, data, filters, refresh, taskById, updateTask } from './workspace'
 
@@ -93,6 +93,14 @@ export function moveState(id: number, dir: -1 | 1) {
   const a = list[j], b = list[j + dir]
   const position = b ? (a.position + b.position) / 2 : a.position + dir * 1024
   return updateState(id, { position })
+}
+/** Puts a state at its slot in `order` (state ids, first to last): position between its new neighbours. */
+export function placeState(id: number, order: number[]) {
+  const i = order.indexOf(id)
+  if (i < 0) return
+  const prev = stateById.value.get(order[i - 1])
+  const next = stateById.value.get(order[i + 1])
+  return updateState(id, { position: between(prev?.position, next?.position) })
 }
 
 // ---------- relations ----------

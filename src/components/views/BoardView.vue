@@ -1,19 +1,20 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
-import { KanbanSquare, Paperclip, Plus, Triangle } from '@lucide/vue'
+import { FoldHorizontal, KanbanSquare, MoreHorizontal, Paperclip, Plus, Triangle } from '@lucide/vue'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import StatusIcon from '@/components/props/StatusIcon.vue'
 import { isClosed, isClosedCategory, taskKey } from '@/lib/meta'
 import type { GroupBy } from '@/lib/types'
 import { activeProject, assigneePeople, canAdminProject, canEdit, createTask, data, filters, hiddenPropertiesFor, viewGroupBy, isFreshTask, newTask, peekTaskId, tempIdOf, viewTasks } from '@/stores/workspace'
 import { RENDER_PAGE, useRenderLimit } from './renderLimit'
-import { statesFor } from '@/stores/states'
+import { placeState, statesFor } from '@/stores/states'
 import { cyclesFor, estimateScale } from '@/stores/cycles'
 import { sumEstimates } from '@/lib/cycles'
 import StateMenu from '@/components/states/StateMenu.vue'
 import StateName from '@/components/states/StateName.vue'
 import AddStateColumn from '@/components/states/AddStateColumn.vue'
 import { groupTasks, type TaskGroup } from './grouping'
-import { useDragReorder } from './dragReorder'
+import { useDragReorder, useKeyReorder } from './dragReorder'
 import { subtaskLabel } from './taskHelpers'
 import GroupIcon from './GroupIcon.vue'
 import TaskRowProps from './TaskRowProps.vue'
@@ -76,6 +77,37 @@ function submitAdd(group: TaskGroup) {
 }
 
 const { onDragStart, onItemDragOver, onGroupDragOver, onDrop, resetDrag, isDropBefore, isDropEnd, dragTask } = useDragReorder()
+
+// Workflow-state columns are reordered by dragging their header (project admins). Card drags are a separate
+// gesture (useDragReorder): the column handlers run in the capture phase and only while a column is dragged.
+const columnKeys = () => groups.value.filter(g => g.state).map(g => g.id)
+const stateIdOf = (groupId: string) => groups.value.find(g => g.id === groupId)?.state?.id
+const columns = useKeyReorder(columnKeys, (order, moved) => {
+  const id = stateIdOf(moved)
+  if (id != null) placeState(id, order.map(stateIdOf).filter((x): x is number => x != null))
+}, () => manageStates.value, 'x')
+const columnDraggable = (group: TaskGroup) => manageStates.value && !!group.state && renamingId.value !== group.id
+function onColumnDragOver(e: DragEvent, group: TaskGroup) {
+  if (columns.dragKey.value == null || !group.state) return
+  e.stopPropagation()
+  columns.onDragOver(e, group.id)
+}
+function onColumnDrop(e: DragEvent) {
+  if (columns.dragKey.value == null) return
+  e.preventDefault()
+  e.stopPropagation()
+  columns.onDrop()
+}
+// No indicator right next to the dragged column (dropping there changes nothing).
+function columnDropSide(groupId: string): 'before' | 'after' | null {
+  const dragged = columns.dragKey.value
+  if (dragged == null) return null
+  const keys = columnKeys()
+  const next = keys[keys.indexOf(dragged) + 1] ?? null
+  if (columns.dropAbove(groupId) && groupId !== next) return 'before'
+  if (columns.dropBelow(groupId) && groupId !== dragged) return 'after'
+  return null
+}
 </script>
 
 <template>
@@ -86,22 +118,36 @@ const { onDragStart, onItemDragOver, onGroupDragOver, onDrop, resetDrag, isDropB
   </div>
 
   <div v-else class="flex h-full snap-x snap-mandatory gap-3 overflow-x-auto scroll-px-3 p-3 sm:snap-none">
-    <div v-for="group in groups" :key="group.id" class="flex h-full shrink-0 snap-start flex-col" :class="collapsed(group.id) ? 'w-10' : 'w-[82vw] sm:w-[300px]'">
-      <button v-if="collapsed(group.id)" type="button" class="flex h-full w-10 flex-col items-center gap-2 rounded-lg bg-muted/40 py-3 text-xs font-medium hover:bg-muted/60" @click="toggleCollapse(group.id)">
+    <div v-for="group in groups" :key="group.id" class="relative flex h-full shrink-0 snap-start flex-col"
+      :class="[collapsed(group.id) ? 'w-10' : 'w-[82vw] sm:w-[300px]', columns.dragKey.value === group.id && 'dragging']"
+      @dragover.capture="onColumnDragOver($event, group)" @drop.capture="onColumnDrop">
+      <div v-if="columnDropSide(group.id)" class="pointer-events-none absolute inset-y-0 z-10 w-0.5 rounded-full bg-primary" :class="columnDropSide(group.id) === 'before' ? '-left-[7px]' : '-right-[7px]'" />
+      <button v-if="collapsed(group.id)" type="button" class="flex h-full w-10 flex-col items-center gap-2 rounded-lg bg-muted/40 py-3 text-xs font-medium hover:bg-muted/60"
+        :title="`Expand ${group.label}`" :draggable="columnDraggable(group)"
+        @dragstart="columns.onDragStart($event, group.id)" @dragend="columns.end" @click="toggleCollapse(group.id)">
         <GroupIcon :group="group" />
         <span class="flex-1 [writing-mode:vertical-rl]">{{ group.label }}</span>
         <span class="text-faint">{{ group.tasks.length }}</span>
       </button>
 
       <template v-else>
-        <div class="mb-2 flex shrink-0 cursor-pointer items-center gap-1.5 rounded-t-lg bg-muted/40 px-2.5 py-2" @click="toggleCollapse(group.id)">
+        <div class="mb-2 flex shrink-0 items-center gap-1.5 rounded-t-lg bg-muted/40 px-2.5 py-2" :class="columnDraggable(group) && 'cursor-grab active:cursor-grabbing'"
+          :draggable="columnDraggable(group)" @dragstart="columns.onDragStart($event, group.id)" @dragend="columns.end">
           <GroupIcon :group="group" />
           <StateName v-if="group.state" :state="group.state" :editing="renamingId === group.id" @update:editing="v => renamingId = v ? group.id : null" />
           <span v-else class="text-[12.5px] font-semibold">{{ group.label }}</span>
           <span class="text-[11px] tabular-nums text-faint">{{ group.tasks.length }}</span>
           <span v-if="showPoints && sumEstimates(group.tasks)" class="inline-flex items-center gap-0.5 text-[11px] tabular-nums text-faint" title="Total estimate"><Triangle class="size-2.5" />{{ sumEstimates(group.tasks) }}</span>
           <span class="ml-auto flex items-center">
-            <StateMenu v-if="manageStates && group.state" :state="group.state" @rename="renamingId = group.id" />
+            <StateMenu v-if="manageStates && group.state" :state="group.state" collapsible @rename="renamingId = group.id" @collapse="toggleCollapse(group.id)" />
+            <DropdownMenu v-else>
+              <DropdownMenuTrigger as-child>
+                <button type="button" class="grid size-6 place-items-center rounded text-faint hover:bg-accent hover:text-foreground" title="Column options"><MoreHorizontal class="size-3.5" /></button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" class="w-48" @close-auto-focus.prevent>
+                <DropdownMenuItem class="h-7 text-[13px]" @select="toggleCollapse(group.id)"><FoldHorizontal class="size-3.5" /> Collapse column</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
             <button v-if="canEdit" type="button" class="grid size-6 place-items-center rounded text-faint hover:bg-accent hover:text-foreground" @click.stop="startAdd(group)">
               <Plus class="size-3.5" />
             </button>
