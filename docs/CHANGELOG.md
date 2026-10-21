@@ -16,6 +16,9 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-10-21 — CI removed
+- [ci] Removed the GitHub Actions CI (`.github/workflows/ci.yml`) — it used most of the account's free Actions minutes; run `cargo clippy`/`cargo test` and `npm test`/`vue-tsc` locally before pushing.
+
 ### 2026-10-19 — Board columns: collapse from the menu, drag to reorder
 - [ux] Clicking a Board column header no longer collapses it (it happened by accident too often, U). **Collapse column** is now the first item of the column's "…" menu; every column has that menu (a Collapse-only one for non-admins and non-status grouping). A collapsed column still expands on click. — `BoardView.vue`, `StateMenu.vue` (`collapsible`)
 - [ux] Project admins **drag a column header** (or a collapsed column) to reorder workflow states, with a drop line between columns; Move left / Move right left the Board menu. The List view keeps Move up / Move down. Card drags are unaffected (column handlers run in the capture phase only while a column is dragged). — `BoardView.vue`, `dragReorder.ts` (`useKeyReorder` axis `x`), `stores/states.ts` (`placeState`)
