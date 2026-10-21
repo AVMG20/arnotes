@@ -16,8 +16,9 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
-### 2026-10-21 — CI removed
-- [ci] Removed the GitHub Actions CI (`.github/workflows/ci.yml`) — it used most of the account's free Actions minutes; run `cargo clippy`/`cargo test` and `npm test`/`vue-tsc` locally before pushing.
+### 2026-10-21 — CI only builds releases
+- [ci] Pushing a `v*` tag builds the Docker image (amd64 + arm64, native runners), pushes it to `ghcr.io/avmg20/arnotes:<version>` + `latest` and creates the GitHub release — `.github/workflows/release.yml`. No tests run in CI (nobody opens PRs); run `cargo clippy`/`cargo test` and `npm test`/`vue-tsc` locally before tagging.
+- [ci] Removed the per-push CI (`.github/workflows/ci.yml`) — it used most of the account's free Actions minutes.
 
 ### 2026-10-19 — Board columns: collapse from the menu, drag to reorder
 - [ux] Clicking a Board column header no longer collapses it (it happened by accident too often, U). **Collapse column** is now the first item of the column's "…" menu; every column has that menu (a Collapse-only one for non-admins and non-status grouping). A collapsed column still expands on click. — `BoardView.vue`, `StateMenu.vue` (`collapsible`)

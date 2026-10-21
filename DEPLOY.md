@@ -4,6 +4,10 @@ Arnotes ships as a single Docker image: the Rust server (axum) serves both the
 `/api/*` routes and the built Vue frontend, backed by a SQLite file on a
 persistent volume.
 
+Tagged releases (`v*`) also publish a prebuilt image for amd64 and arm64:
+`docker pull ghcr.io/avmg20/arnotes:latest` (or `:<version>`). Use it as `image:` in place of
+`build:` if you don't want to compile on the server.
+
 ## Coolify (recommended) — `docker-compose.coolify.yml`
 
 A compose file tailored for Coolify lives at the repo root: **`docker-compose.coolify.yml`**.

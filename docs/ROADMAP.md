@@ -90,7 +90,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · (U) = requested by the 
 - [x] Structured logging (tracing), request ids, graceful shutdown
 - [ ] DB migrations as versioned steps with tests
 - [~] Backend integration tests (auth, permissions, PATCH semantics) + frontend e2e smoke (Playwright) — Rust integration tests + Vitest unit tests done; Playwright e2e todo
-- [-] CI (GitHub Actions): removed 2026-10-21 to save Actions minutes; checks run locally
+- [x] CI (GitHub Actions): release-only — `v*` tags build and publish the Docker image to GHCR; checks run locally
 - [x] Rate limiting on all write endpoints, not only auth — per-member write bucket (180 burst, 3/s) + stricter PUT /me/password (security::write_rate_limit)
 - [x] Metrics/health: `/api/health` + `/api/ready` (DB check); metrics endpoint still todo
 - [~] Performance: writer + read-only pool with `state.read/write/write_tx` on the blocking pool (all handlers and background jobs converted, legacy `lock` unused); snapshot pagination/incremental sync todo
