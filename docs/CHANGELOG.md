@@ -16,6 +16,9 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-10-22 — Smoother Board card dragging
+- [ux] Board cards drag with pointer events instead of native HTML5 drag (it felt "meh", U): the card lifts into a tilted, shadowed ghost that follows the pointer, a dashed slot of the card's height opens where it will land and the other cards slide out of the way (FLIP, 180 ms); on release the ghost glides into place. The board and columns auto-scroll near their edges (also while the wheel scrolls), a collapsed column highlights and takes the card at its end, Escape cancels, a mouse press only becomes a drag after 4 px (plain clicks still open the task) and property chips on a card keep their own click. Touch: hold a card ~0.2 s, then drag (a quick swipe still scrolls; holding still still opens the right-click menu). Dropping below the last shown card of a long column lands in front of the hidden rest instead of at the very end. Column header drags and the List view keep native drag. — `views/boardDrag.ts` (`useBoardDrag`, `dropPatch` + tests), `BoardView.vue`, `style.css` (`.board-placeholder`, `.board-dragging`)
+
 ### 2026-10-21 — CI only builds releases
 - [ci] Pushing a `v*` tag builds the Docker image (amd64 + arm64, native runners), pushes it to `ghcr.io/avmg20/arnotes:<version>` + `latest` and creates the GitHub release — `.github/workflows/release.yml`. No tests run in CI (nobody opens PRs); run `cargo clippy`/`cargo test` and `npm test`/`vue-tsc` locally before tagging.
 - [ci] Removed the per-push CI (`.github/workflows/ci.yml`) — it used most of the account's free Actions minutes.

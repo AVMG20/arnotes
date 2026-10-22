@@ -5,7 +5,7 @@ import { canEdit, updateTask } from '@/stores/workspace'
 import { groupPatch, type TaskGroup } from './grouping'
 
 /**
- * Shared HTML5 drag-reorder logic for ListView rows and BoardView cards.
+ * HTML5 drag-reorder logic for ListView rows (BoardView cards use the pointer-driven `boardDrag.ts`).
  * A `TaskGroup`'s own tasks array (already in position order) is the source of truth for
  * neighbour lookup; dropping into a different group also applies that group's defining property.
  */

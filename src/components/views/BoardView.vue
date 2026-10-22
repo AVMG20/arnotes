@@ -14,7 +14,8 @@ import StateMenu from '@/components/states/StateMenu.vue'
 import StateName from '@/components/states/StateName.vue'
 import AddStateColumn from '@/components/states/AddStateColumn.vue'
 import { groupTasks, type TaskGroup } from './grouping'
-import { useDragReorder, useKeyReorder } from './dragReorder'
+import { useKeyReorder } from './dragReorder'
+import { useBoardDrag } from './boardDrag'
 import { subtaskLabel } from './taskHelpers'
 import GroupIcon from './GroupIcon.vue'
 import TaskRowProps from './TaskRowProps.vue'
@@ -76,7 +77,8 @@ function submitAdd(group: TaskGroup) {
   focusAddInput()
 }
 
-const { onDragStart, onItemDragOver, onGroupDragOver, onDrop, resetDrag, isDropBefore, isDropEnd, dragTask } = useDragReorder()
+const boardEl = ref<HTMLElement | null>(null)
+const cards = useBoardDrag(boardEl, () => groups.value)
 
 // Workflow-state columns are reordered by dragging their header (project admins). Card drags are a separate
 // gesture (useDragReorder): the column handlers run in the capture phase and only while a column is dragged.
@@ -117,12 +119,13 @@ function columnDropSide(groupId: string): 'before' | 'after' | null {
     <button v-if="canEdit" type="button" class="chip" @click="newTask()">Create task</button>
   </div>
 
-  <div v-else class="flex h-full snap-x snap-mandatory gap-3 overflow-x-auto scroll-px-3 p-3 sm:snap-none">
-    <div v-for="group in groups" :key="group.id" class="relative flex h-full shrink-0 snap-start flex-col"
+  <div v-else ref="boardEl" class="flex h-full snap-x snap-mandatory gap-3 overflow-x-auto scroll-px-3 p-3 sm:snap-none" :class="cards.dragId.value != null && '!snap-none'">
+    <div v-for="group in groups" :key="group.id" class="relative flex h-full shrink-0 snap-start flex-col" :data-board-column="group.id"
       :class="[collapsed(group.id) ? 'w-10' : 'w-[82vw] sm:w-[300px]', columns.dragKey.value === group.id && 'dragging']"
       @dragover.capture="onColumnDragOver($event, group)" @drop.capture="onColumnDrop">
       <div v-if="columnDropSide(group.id)" class="pointer-events-none absolute inset-y-0 z-10 w-0.5 rounded-full bg-primary" :class="columnDropSide(group.id) === 'before' ? '-left-[7px]' : '-right-[7px]'" />
-      <button v-if="collapsed(group.id)" type="button" class="flex h-full w-10 flex-col items-center gap-2 rounded-lg bg-muted/40 py-3 text-xs font-medium hover:bg-muted/60"
+      <button v-if="collapsed(group.id)" type="button" class="flex h-full w-10 flex-col items-center gap-2 rounded-lg bg-muted/40 py-3 text-xs font-medium transition-colors hover:bg-muted/60"
+        :class="cards.isDropColumn(group) && 'bg-primary/10 ring-2 ring-inset ring-primary/50'"
         :title="`Expand ${group.label}`" :draggable="columnDraggable(group)"
         @dragstart="columns.onDragStart($event, group.id)" @dragend="columns.end" @click="toggleCollapse(group.id)">
         <GroupIcon :group="group" />
@@ -154,18 +157,18 @@ function columnDropSide(groupId: string): 'before' | 'after' | null {
           </span>
         </div>
 
-        <div class="min-h-0 flex-1 overflow-y-auto rounded-b-lg bg-muted/20 px-2 pb-2" @dragover="onGroupDragOver($event, group)" @drop.prevent="onDrop(group)">
+        <div data-board-list class="relative min-h-0 flex-1 overflow-y-auto rounded-b-lg px-2 pb-2 transition-colors" :class="cards.isDropColumn(group) ? 'bg-muted/40' : 'bg-muted/20'">
           <template v-for="task in limit.visible(group.id, group.tasks)" :key="tempIdOf(task.id) ?? task.id">
-            <div v-if="isDropBefore(group, task)" class="my-1 h-0.5 rounded-full bg-primary" />
+            <div v-if="cards.placeholderBefore(group, task)" class="board-placeholder" :style="{ height: `${cards.placeholderHeight.value}px` }" />
             <TaskContextMenu :task="task">
               <div
-                class="mb-2 cursor-pointer rounded-md border bg-card p-2.5 text-[13px] shadow-xs transition-opacity"
-                :class="[peekTaskId === task.id && '!border-primary/70 bg-selected', dragTask?.id === task.id && 'dragging', isFreshTask(task.id) && 'row-fresh']"
-                draggable="true"
-                @dragstart="onDragStart($event, task)"
-                @dragend="resetDrag"
-                @dragover="onItemDragOver($event, group, task)"
-                @drop.stop.prevent="onDrop(group)"
+                class="mb-2 cursor-pointer select-none rounded-md border bg-card p-2.5 text-[13px] shadow-xs transition-shadow hover:border-foreground/15"
+                :class="[peekTaskId === task.id && '!border-primary/70 bg-selected', cards.dragId.value === task.id && 'hidden', cards.settlingId.value === task.id && 'opacity-0',
+                  cards.armedId.value === task.id && 'shadow-md ring-2 ring-primary/40', isFreshTask(task.id) && 'row-fresh']"
+                :data-board-card="task.id"
+                @pointerdown="cards.onPointerDown($event, task)"
+                @touchmove="cards.onTouchMove"
+                @dragstart.prevent
                 @click="peekTaskId = task.id"
               >
                 <div class="mb-1.5 flex items-center justify-between gap-2">
@@ -184,7 +187,7 @@ function columnDropSide(groupId: string): 'before' | 'after' | null {
           <button v-if="limit.hidden(group.id, group.tasks.length)" type="button" class="mb-2 flex h-8 w-full items-center justify-center gap-1 rounded-md border border-dashed text-xs text-muted-foreground hover:bg-accent hover:text-foreground" @click="limit.more(group.id)">
             Show {{ Math.min(RENDER_PAGE, limit.hidden(group.id, group.tasks.length)) }} more <span class="text-faint">· {{ limit.hidden(group.id, group.tasks.length) }} hidden</span>
           </button>
-          <div v-if="isDropEnd(group)" class="my-1 h-0.5 rounded-full bg-primary" />
+          <div v-if="cards.placeholderAtEnd(group)" class="board-placeholder" :style="{ height: `${cards.placeholderHeight.value}px` }" />
 
           <div v-if="canEdit" class="mt-1">
             <form v-if="addingGroupId === group.id" @submit.prevent="submitAdd(group)">
