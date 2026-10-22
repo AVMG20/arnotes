@@ -29,7 +29,9 @@ const TOUCH_HOLD = 220 // ms a finger rests on a card before it lifts (moving so
 const TOUCH_SLOP = 8
 const EDGE = 72 // auto-scroll zone at the board / column edges (px)
 const MAX_SPEED = 20 // auto-scroll px per frame at the very edge
-const LIFT: Keyframe = { transform: 'rotate(1.5deg) scale(1.03)', boxShadow: '0 14px 32px -10px rgb(0 0 0 / .35), 0 4px 12px -4px rgb(0 0 0 / .2)' }
+/** The card in hand shrinks to this size, off to the cursor's lower right, so the drop preview under it stays readable. */
+const HAND_SCALE = .6
+const HAND_OFFSET = 14 // px between the cursor and the shrunken card
 const REST: Keyframe = { transform: 'none', boxShadow: '0 1px 2px 0 rgb(0 0 0 / .05)' }
 
 function play(el: HTMLElement, frames: Keyframe[], ms: number): Promise<unknown> {
@@ -39,8 +41,8 @@ function play(el: HTMLElement, frames: Keyframe[], ms: number): Promise<unknown>
 const cardId = (el: HTMLElement) => Number(el.dataset.boardCard)
 
 /**
- * Pointer-driven card dragging for BoardView (mouse, pen and touch). The card lifts into a ghost that follows
- * the pointer, a placeholder of its height opens where it would land and the other cards glide out of the way
+ * Pointer-driven card dragging for BoardView (mouse, pen and touch). The card shrinks into a small ghost that
+ * follows the pointer, a faded full-size preview of it opens where it would land and the other cards glide out of the way
  * (FLIP); the board and columns auto-scroll near their edges; on release the ghost settles into the card's new
  * spot. Escape cancels. Touch: hold a card briefly, then drag (a quick swipe still scrolls).
  *
@@ -50,15 +52,16 @@ const cardId = (el: HTMLElement) => Number(el.dataset.boardCard)
 export function useBoardDrag(root: Ref<HTMLElement | null>, groups: () => TaskGroup[]) {
   /** Card being dragged: hidden in its column while the ghost stands in for it. */
   const dragId = ref<number | null>(null)
+  /** Its task, for the drop preview. */
+  const dragTask = ref<Task | null>(null)
   const spot = ref<DropSpot | null>(null)
-  const placeholderHeight = ref(0)
   /** Card the ghost is gliding into after a drop (kept invisible until it arrives). */
   const settlingId = ref<number | null>(null)
   /** Touch: held long enough, lifts on the first move. */
   const armedId = ref<number | null>(null)
 
   let press: { task: Task; el: HTMLElement; pointerId: number; touch: boolean; x: number; y: number; timer: number } | null = null
-  let ghost: { wrap: HTMLElement; card: HTMLElement; dx: number; dy: number } | null = null
+  let ghost: { wrap: HTMLElement; card: HTMLElement; dx: number; dy: number; lifted: Keyframe } | null = null
   let pointer = { x: 0, y: 0 }
   let frame = 0
   const flipping = new WeakMap<HTMLElement, Animation>()
@@ -109,22 +112,30 @@ export function useBoardDrag(root: Ref<HTMLElement | null>, groups: () => TaskGr
     card.classList.remove('row-fresh')
     card.style.margin = '0'
     card.style.cursor = 'grabbing'
+    card.style.transformOrigin = `${press!.x - rect.left}px ${press!.y - rect.top}px`
     wrap.appendChild(card)
     document.body.appendChild(wrap)
-    ghost = { wrap, card, dx: press!.x - rect.left, dy: press!.y - rect.top }
-    play(card, [REST, LIFT], 160)
+    const dx = press!.x - rect.left
+    const dy = press!.y - rect.top
+    // Scaled around the grab point, then nudged so its top-left corner sits just below-right of the cursor.
+    const lifted: Keyframe = {
+      transform: `translate(${dx * HAND_SCALE + HAND_OFFSET}px, ${dy * HAND_SCALE + HAND_OFFSET}px) rotate(2deg) scale(${HAND_SCALE})`,
+      boxShadow: '0 14px 32px -10px rgb(0 0 0 / .45), 0 4px 12px -4px rgb(0 0 0 / .25)',
+    }
+    ghost = { wrap, card, dx, dy, lifted }
+    play(card, [REST, lifted], 160)
 
-    // The placeholder opens exactly where the card was, so nothing moves on pickup.
+    // The preview opens exactly where the card was, so nothing moves on pickup.
     const list = el.closest<HTMLElement>('[data-board-list]')
     const cards = list ? [...list.querySelectorAll<HTMLElement>('[data-board-card]')] : []
     const i = cards.indexOf(el)
-    placeholderHeight.value = rect.height
     spot.value = {
       groupId: el.closest<HTMLElement>('[data-board-column]')?.dataset.boardColumn ?? '',
       beforeId: cards[i + 1] ? cardId(cards[i + 1]) : null,
       afterId: cards[i - 1] ? cardId(cards[i - 1]) : null,
     }
     dragId.value = task.id
+    dragTask.value = task
     armedId.value = null
     document.documentElement.classList.add('board-dragging')
     window.getSelection()?.removeAllRanges()
@@ -240,7 +251,7 @@ export function useBoardDrag(root: Ref<HTMLElement | null>, groups: () => TaskGr
       if (patch) updateTask(task.id, patch)
     }
     settlingId.value = task.id
-    flip(() => { dragId.value = null; spot.value = null }).then(() => settle(task.id, target?.groupId))
+    flip(() => { dragId.value = null; dragTask.value = null; spot.value = null }).then(() => settle(task.id, target?.groupId))
   }
 
   /** Glides the ghost into the card's (new) place, then hands over to the real card. */
@@ -255,7 +266,7 @@ export function useBoardDrag(root: Ref<HTMLElement | null>, groups: () => TaskGr
       if (r && r.width) {
         await Promise.all([
           play(g.wrap, [{ transform: from }, { transform: `translate3d(${r.left}px, ${r.top}px, 0)` }], 200),
-          play(g.card, [LIFT, REST], 200),
+          play(g.card, [g.lifted, REST], 200),
         ])
       } else {
         // Dropped on a collapsed column: the card has no place to fly to.
@@ -288,5 +299,5 @@ export function useBoardDrag(root: Ref<HTMLElement | null>, groups: () => TaskGr
     dragId.value != null && spot.value?.groupId === group.id && spot.value.beforeId == null
   const isDropColumn = (group: TaskGroup) => dragId.value != null && spot.value?.groupId === group.id
 
-  return { dragId, settlingId, armedId, placeholderHeight, onPointerDown, onTouchMove, placeholderBefore, placeholderAtEnd, isDropColumn }
+  return { dragId, dragTask, settlingId, armedId, onPointerDown, onTouchMove, placeholderBefore, placeholderAtEnd, isDropColumn }
 }

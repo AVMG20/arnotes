@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
-import { FoldHorizontal, KanbanSquare, MoreHorizontal, Paperclip, Plus, Triangle } from '@lucide/vue'
+import { FoldHorizontal, KanbanSquare, MoreHorizontal, Plus, Triangle } from '@lucide/vue'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import StatusIcon from '@/components/props/StatusIcon.vue'
-import { isClosed, isClosedCategory, taskKey } from '@/lib/meta'
+import { isClosedCategory } from '@/lib/meta'
 import type { GroupBy } from '@/lib/types'
-import { activeProject, assigneePeople, canAdminProject, canEdit, createTask, data, filters, hiddenPropertiesFor, viewGroupBy, isFreshTask, newTask, peekTaskId, tempIdOf, viewTasks } from '@/stores/workspace'
+import { activeProject, assigneePeople, canAdminProject, canEdit, createTask, data, filters, viewGroupBy, isFreshTask, newTask, peekTaskId, tempIdOf, viewTasks } from '@/stores/workspace'
 import { RENDER_PAGE, useRenderLimit } from './renderLimit'
 import { placeState, statesFor } from '@/stores/states'
 import { cyclesFor, estimateScale } from '@/stores/cycles'
@@ -16,9 +15,8 @@ import AddStateColumn from '@/components/states/AddStateColumn.vue'
 import { groupTasks, type TaskGroup } from './grouping'
 import { useKeyReorder } from './dragReorder'
 import { useBoardDrag } from './boardDrag'
-import { subtaskLabel } from './taskHelpers'
 import GroupIcon from './GroupIcon.vue'
-import TaskRowProps from './TaskRowProps.vue'
+import BoardCardBody from './BoardCardBody.vue'
 import TaskContextMenu from './TaskContextMenu.vue'
 
 const effectiveGroupBy = computed<GroupBy>(() => (viewGroupBy.value === 'none' ? 'status' : viewGroupBy.value))
@@ -159,7 +157,9 @@ function columnDropSide(groupId: string): 'before' | 'after' | null {
 
         <div data-board-list class="relative min-h-0 flex-1 overflow-y-auto rounded-b-lg px-2 pb-2 transition-colors" :class="cards.isDropColumn(group) ? 'bg-muted/40' : 'bg-muted/20'">
           <template v-for="task in limit.visible(group.id, group.tasks)" :key="tempIdOf(task.id) ?? task.id">
-            <div v-if="cards.placeholderBefore(group, task)" class="board-placeholder" :style="{ height: `${cards.placeholderHeight.value}px` }" />
+            <div v-if="cards.placeholderBefore(group, task)" class="board-drop-preview mb-2 rounded-md border border-dashed border-primary/60 bg-card p-2.5 text-[13px]" inert aria-hidden="true">
+              <BoardCardBody :task="cards.dragTask.value!" />
+            </div>
             <TaskContextMenu :task="task">
               <div
                 class="mb-2 cursor-pointer select-none rounded-md border bg-card p-2.5 text-[13px] shadow-xs transition-shadow hover:border-foreground/15"
@@ -171,23 +171,16 @@ function columnDropSide(groupId: string): 'before' | 'after' | null {
                 @dragstart.prevent
                 @click="peekTaskId = task.id"
               >
-                <div class="mb-1.5 flex items-center justify-between gap-2">
-                  <span class="task-key">{{ taskKey(task, activeProject ?? undefined) }}</span>
-                  <StatusIcon v-if="!hiddenPropertiesFor(task.project_id).has('status')" :status="task.status" :state-id="task.state_id" :task-id="task.id" />
-                </div>
-                <p class="mb-2 line-clamp-2 font-medium" :class="isClosed(task.status) && 'text-muted-foreground line-through decoration-faint'">{{ task.title }}</p>
-                <p v-if="subtaskLabel(task.id) || task.attachments" class="mb-1.5 flex items-center gap-2 text-[11px] tabular-nums text-faint">
-                  <span v-if="subtaskLabel(task.id)">{{ subtaskLabel(task.id) }}</span>
-                  <span v-if="task.attachments" class="inline-flex items-center gap-0.5"><Paperclip class="size-3" />{{ task.attachments }}</span>
-                </p>
-                <TaskRowProps :task="task" dense />
+                <BoardCardBody :task="task" />
               </div>
             </TaskContextMenu>
           </template>
+          <div v-if="cards.placeholderAtEnd(group)" class="board-drop-preview mb-2 rounded-md border border-dashed border-primary/60 bg-card p-2.5 text-[13px]" inert aria-hidden="true">
+            <BoardCardBody :task="cards.dragTask.value!" />
+          </div>
           <button v-if="limit.hidden(group.id, group.tasks.length)" type="button" class="mb-2 flex h-8 w-full items-center justify-center gap-1 rounded-md border border-dashed text-xs text-muted-foreground hover:bg-accent hover:text-foreground" @click="limit.more(group.id)">
             Show {{ Math.min(RENDER_PAGE, limit.hidden(group.id, group.tasks.length)) }} more <span class="text-faint">· {{ limit.hidden(group.id, group.tasks.length) }} hidden</span>
           </button>
-          <div v-if="cards.placeholderAtEnd(group)" class="board-placeholder" :style="{ height: `${cards.placeholderHeight.value}px` }" />
 
           <div v-if="canEdit" class="mt-1">
             <form v-if="addingGroupId === group.id" @submit.prevent="submitAdd(group)">
