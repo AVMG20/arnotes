@@ -183,7 +183,7 @@ function onLinkCancel() { backToText() }
       <LinkForm v-if="face === 'link'" :href="href" :removable="!!href" @apply="applyLink" @remove="removeLink" @cancel="onLinkCancel" />
 
       <!-- Comment composer -->
-      <div v-else-if="face === 'comment'" class="w-72 p-1" @focusout="onCommentBlur">
+      <div v-else-if="face === 'comment'" class="w-80 p-1.5" @focusout="onCommentBlur">
         <CommentForm :mentionables="mentionables" @submit="submitComment" @cancel="closeComment(true)" />
       </div>
 
