@@ -22,9 +22,13 @@ WORKDIR /app/server
 COPY server/Cargo.toml server/Cargo.lock ./
 RUN mkdir -p src && echo "fn main() {}" > src/main.rs \
     && cargo build --release --locked ${CARGO_BUILD_JOBS:+--jobs $CARGO_BUILD_JOBS} \
-    && rm -rf src target/release/arnotes-server target/release/deps/arnotes_server-* target/release/.fingerprint/arnotes-server-*
+    && cargo clean --release --locked -p arnotes-server \
+    && rm -rf src
 COPY server/src ./src
-RUN cargo build --release --locked ${CARGO_BUILD_JOBS:+--jobs $CARGO_BUILD_JOBS} \
+# Touch so cargo never mistakes the real sources for the placeholder it already built (COPY keeps
+# the checkout's mtimes, which can be older than the placeholder build).
+RUN touch src/main.rs \
+    && cargo build --release --locked ${CARGO_BUILD_JOBS:+--jobs $CARGO_BUILD_JOBS} \
     && strip target/release/arnotes-server \
     && cp target/release/arnotes-server /arnotes-server \
     && rm -rf target
