@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {
-  ArrowRight, AtSign, Bell, Check, Columns3, Command, Cpu, Database, GanttChart, KeyRound, Layers,
-  LayoutList, Lock, Radio, Rocket, Server, Sheet, Sparkles, Zap,
+  ArrowRight, AtSign, Bell, Bot, Braces, Check, Columns3, Command, Cpu, Database, FileText, GanttChart,
+  IterationCw, KeyRound, Keyboard, Layers, LayoutList, Lock, Radio, Rocket, Search, Server, Sheet, Sparkles, X, Zap,
 } from '@lucide/vue'
 import StatusIcon from '@/components/props/StatusIcon.vue'
 import PriorityIcon from '@/components/props/PriorityIcon.vue'
@@ -59,6 +59,26 @@ const features = [
   { icon: Command, title: 'Keyboard-first', text: 'Command palette, C to create, J/K to move, bulk edits, undo. Fast enough to never touch the mouse.' },
 ]
 
+// What developers actually want from a tracker, each one shipped in the app today.
+const devFeatures = [
+  { icon: Bot, title: 'Your AI agent is on the team', text: 'Built-in MCP server. Claude Code and Codex read the board, pick up tasks, move them and comment — scoped to the projects you choose.' },
+  { icon: Keyboard, title: 'Type it, don\'t fill a form', text: '"Fix login tomorrow p1 @olivia #bug +WEB" becomes a task with a due date, priority, assignee, label and project.' },
+  { icon: Search, title: 'Search that finds WEB-12', text: 'Task keys jump straight to the task. Quoted phrases, typo tolerance and custom fields, answered in milliseconds.' },
+  { icon: Braces, title: 'A real API', text: 'REST with an OpenAPI spec and scoped keys. No marketplace app, no rate-limit tiers, no JQL to learn.' },
+  { icon: IterationCw, title: 'Sprints without the ceremony', text: 'Cycles with a burndown, estimates and "blocks" arrows on the timeline. Switch them on per project, or don\'t.' },
+  { icon: FileText, title: 'Markdown in, Markdown out', text: 'Paste Markdown and it renders. Checklists, code blocks and notes export as plain .md files.' },
+]
+
+// Kept to things you can check: Jira workflow/permission schemes, Data Center-only self-hosting, per-seat pricing.
+const versus: { label: string; jira: string; us: string }[] = [
+  { label: 'Price', jira: 'Per seat, per month — and per app', us: '$0. MIT licensed, every feature' },
+  { label: 'Self-hosting', jira: 'Data Center, enterprise licence only', us: 'One container, one command' },
+  { label: 'Changing a workflow', jira: 'Workflow, screen and permission schemes', us: 'Rename a column on the board' },
+  { label: 'Server footprint', jira: 'JVM, database server, sizing guide', us: '~20 MB RAM, one SQLite file' },
+  { label: 'Creating a task', jira: 'A create screen full of fields', us: 'Press C, type one line' },
+  { label: 'Finding things', jira: 'JQL for anything past the basics', us: 'Type words, a phrase or WEB-12' },
+]
+
 const stack = [
   { icon: Cpu, title: 'Rust + axum', text: 'Async, memory-safe server with a pooled SQLite connection per reader.' },
   { icon: Database, title: 'SQLite, zero ops', text: 'One file on one volume. WAL mode, automatic daily backups, restore in one command.' },
@@ -75,6 +95,7 @@ const stack = [
         <a href="/" class="flex items-center gap-2"><Logo :size="24" /><span class="text-[15px] font-bold tracking-tight">arnotes</span></a>
         <nav class="hidden items-center gap-5 text-[13px] text-muted-foreground md:flex">
           <button class="hover:text-foreground" @click="scrollTo('features')">Features</button>
+          <button class="hover:text-foreground" @click="scrollTo('vs-jira')">vs Jira</button>
           <button class="hover:text-foreground" @click="scrollTo('performance')">Performance</button>
           <button class="hover:text-foreground" @click="scrollTo('self-host')">Self-host</button>
           <a :href="REPO" target="_blank" rel="noopener" class="hover:text-foreground">GitHub</a>
@@ -93,13 +114,13 @@ const stack = [
       <div class="relative mx-auto max-w-6xl px-5 pt-20 pb-10 text-center md:pt-28">
         <a :href="REPO" target="_blank" rel="noopener" class="mx-auto inline-flex items-center gap-2 rounded-full border bg-card/70 px-3 py-1 text-xs text-muted-foreground hover:text-foreground">
           <span class="rounded-full bg-primary/15 px-1.5 py-px text-[10px] font-semibold tracking-wide text-primary uppercase">Open source</span>
-          MIT licensed · self-host in minutes <ArrowRight class="size-3" />
+          The Jira alternative · MIT licensed <ArrowRight class="size-3" />
         </a>
         <h1 class="mx-auto mt-6 max-w-4xl text-[40px] leading-[1.05] font-bold tracking-[-0.035em] md:text-[68px]">
-          Project management<br class="hidden md:block" /> that <span class="bg-gradient-to-r from-primary to-[#ffb35c] bg-clip-text text-transparent">keeps up with you.</span>
+          Everything Jira can do.<br /><span class="bg-gradient-to-r from-primary to-[#ffb35c] bg-clip-text text-transparent">Faster and cheaper.</span>
         </h1>
         <p class="mx-auto mt-5 max-w-2xl text-base text-muted-foreground md:text-lg">
-          Arnotes is a fast, realtime workspace for planning and shipping work — boards, lists, timelines, custom workflows and an inbox that actually helps. Built in Rust. Yours to host.
+          Boards, sprints, timelines, custom workflows and an API — without the spinners, the schemes or the per-seat bill. Keyboard-first, AI-agent ready, built in Rust and yours to host.
         </p>
         <div class="mt-8 flex flex-wrap items-center justify-center gap-3">
           <button class="inline-flex h-11 items-center gap-2 rounded-lg bg-primary px-5 text-sm font-semibold text-primary-foreground shadow-[0_8px_30px_-8px_var(--primary)] hover:brightness-110" @click="login">
@@ -206,8 +227,53 @@ const stack = [
       </div>
     </section>
 
+    <!-- Developers / vs Jira -->
+    <section id="vs-jira" class="border-t bg-sidebar/60">
+      <div class="mx-auto max-w-6xl px-5 py-20">
+        <div class="mb-10 max-w-2xl">
+          <p class="text-xs font-semibold tracking-widest text-primary uppercase">Built for developers</p>
+          <h2 class="mt-2 text-3xl font-bold tracking-tight md:text-4xl">The tracker your engineers won't route around.</h2>
+          <p class="mt-3 text-muted-foreground">Jira is where tickets go to be updated on Friday afternoon. Arnotes is fast enough to keep open, and it works from the terminal your team already lives in.</p>
+        </div>
+        <div class="grid items-start gap-8 lg:grid-cols-[1fr_440px]">
+          <div class="grid gap-x-8 gap-y-7 sm:grid-cols-2">
+            <div v-for="f in devFeatures" :key="f.title">
+              <p class="flex items-center gap-2 text-sm font-semibold"><component :is="f.icon" class="size-4 shrink-0 text-primary" />{{ f.title }}</p>
+              <p class="mt-1.5 text-[13px] leading-relaxed text-muted-foreground">{{ f.text }}</p>
+            </div>
+          </div>
+          <div class="min-w-0 overflow-hidden rounded-2xl border bg-background shadow-pop">
+            <div class="flex h-9 items-center gap-1.5 border-b px-3"><span class="size-2.5 rounded-full bg-muted-foreground/30" /><span class="size-2.5 rounded-full bg-muted-foreground/30" /><span class="size-2.5 rounded-full bg-muted-foreground/30" /><span class="ml-2 font-mono text-[11px] text-faint">claude</span></div>
+            <pre class="overflow-x-auto p-5 font-mono text-[12px] leading-6 whitespace-pre-wrap"><span class="text-primary">›</span> fix WEB-15, then move it to review and
+  tell Phoenix what changed
+
+<span class="text-faint">● arnotes · get_task</span> WEB-15 Fix navbar overlap on mobile
+<span class="text-faint">● edit</span> src/components/Navbar.vue <span class="text-emerald-500">+4</span> <span class="text-destructive">-2</span>
+<span class="text-faint">● arnotes · move_task</span> WEB-15 → In Review
+<span class="text-faint">● arnotes · add_comment</span> @Phoenix the menu now
+  collapses below 640px, fix is in Navbar.vue
+<span class="text-emerald-500">✔</span> Done. WEB-15 is in review.</pre>
+          </div>
+        </div>
+
+        <div class="mt-16 overflow-hidden rounded-2xl border bg-background">
+          <div class="grid grid-cols-[1fr_1fr] border-b text-[13px] font-semibold sm:grid-cols-[180px_1fr_1fr]">
+            <span class="hidden px-5 py-3 text-faint sm:block" />
+            <span class="px-5 py-3 text-muted-foreground">Jira</span>
+            <span class="flex items-center gap-2 bg-primary/[.06] px-5 py-3"><Logo :size="16" />Arnotes</span>
+          </div>
+          <div v-for="(r, i) in versus" :key="r.label" class="grid grid-cols-[1fr_1fr] text-[13px] sm:grid-cols-[180px_1fr_1fr]" :class="{ 'border-t': i > 0 }">
+            <span class="col-span-2 px-5 pt-3 text-xs font-semibold text-faint sm:col-span-1 sm:py-3.5 sm:text-[13px] sm:text-foreground">{{ r.label }}</span>
+            <span class="flex items-start gap-2 px-5 py-3 text-muted-foreground sm:py-3.5"><X class="mt-0.5 size-3.5 shrink-0 text-faint" />{{ r.jira }}</span>
+            <span class="flex items-start gap-2 bg-primary/[.06] px-5 py-3 font-medium sm:py-3.5"><Check class="mt-0.5 size-3.5 shrink-0 text-primary" />{{ r.us }}</span>
+          </div>
+        </div>
+        <p class="mt-4 text-xs text-faint">Jira is a trademark of Atlassian. Arnotes is not affiliated with Atlassian.</p>
+      </div>
+    </section>
+
     <!-- Self-host -->
-    <section id="self-host" class="border-t bg-sidebar/60">
+    <section id="self-host" class="border-t">
       <div class="mx-auto grid max-w-6xl items-center gap-12 px-5 py-20 lg:grid-cols-2">
         <div>
           <p class="text-xs font-semibold tracking-widest text-primary uppercase">Self-host</p>
