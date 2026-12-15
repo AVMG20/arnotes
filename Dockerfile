@@ -54,6 +54,13 @@ ENV DATABASE_URL=/data/arnotes.db \
     ARNOTES_TRUST_PROXY=1 \
     ARNOTES_DEMO=0
 
+# Hand freed memory back to the OS. Every password check (argon2) allocates ~19 MB; with glibc's
+# defaults each one stays in the process for good (one arena per thread), so a handful of logins
+# pushed a 16 MB server past 200 MB. Large blocks are now mmap'd and unmapped on free.
+ENV MALLOC_ARENA_MAX=2 \
+    MALLOC_MMAP_THRESHOLD_=131072 \
+    MALLOC_TRIM_THRESHOLD_=131072
+
 VOLUME ["/data"]
 EXPOSE 3000
 
