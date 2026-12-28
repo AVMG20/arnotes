@@ -25,7 +25,7 @@ export const notesLoaded = ref(false)
 export const notesLoading = ref(false)
 /** Search box (kept across navigation): `#tag` tokens + free text. */
 export const notesQuery = ref('')
-// `-v2`: the old key held 'all' for everyone who never chose a view, which would hide the Mine default.
+// `-v2`: the old key can hold 'all' just because it was the default back then; start everyone on Mine once.
 const SCOPE_KEY = 'arnotes-notes-scope-v2'
 const storedScope = readPref(SCOPE_KEY, 'mine')
 export const notesScope = ref<NotesScope>(/^(all|shared|pinned|project:\d+)$/.test(storedScope) ? storedScope as NotesScope : 'mine')
