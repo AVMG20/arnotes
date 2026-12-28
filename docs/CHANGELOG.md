@@ -16,6 +16,9 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-12-28 — Notes: Mine view
+- [ux] The notes view picker has a **Mine** view (notes I wrote) right below All notes, and it is the default (U). Notes by an MCP agent belong to that agent, so they are not in Mine. The remembered view moved to `arnotes-notes-scope-v2` so everyone starts on Mine once; a remembered project that is gone now falls back to Mine. — `stores/notes.ts`, `NotesViewPicker.vue`, `NotesPage.vue`, `NotesList.vue`
+
 ### 2026-10-22 — Board drag: ghost card at the drop spot
 - [ux] While a Board card is dragged, a faded full-size copy of it (dashed accent border) shows exactly where it will land, instead of an empty slot the dragged card mostly covered so it read as a line (U). The card in hand shrinks to 60 % and rides just below-right of the cursor so that preview stays readable; on drop it grows back into place. Card content moved to `BoardCardBody.vue` (card + preview share it); the end-of-column preview now sits above "Show more", where the card actually lands. — `BoardView.vue`, `BoardCardBody.vue`, `views/boardDrag.ts`, `style.css` (`.board-drop-preview`)
 

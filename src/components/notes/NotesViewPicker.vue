@@ -1,16 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch, type Component } from 'vue'
-import { ChevronsUpDown, FolderKanban, Hash, NotebookText, Pin, Search, Trash2, Users } from '@lucide/vue'
+import { ChevronsUpDown, FolderKanban, Hash, NotebookText, Pin, Search, Trash2, User, Users } from '@lucide/vue'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import ProjectIcon from '@/components/ProjectIcon.vue'
 import { parseQuery, tagColor } from '@/lib/tags'
 import type { NoteSummary, Project } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import type { NotesScope } from '@/stores/notes'
-import { data } from '@/stores/workspace'
+import { data, me } from '@/stores/workspace'
 
 /**
- * One dropdown for everything that used to be a sidebar: views (All / Shared / Pinned / Trash),
+ * One dropdown for everything that used to be a sidebar: views (All / Mine / Shared / Pinned / Trash),
  * projects (notes shared with that project) and every tag with its count. Picking a tag makes it
  * the query's only `#tag` token, so the search box stays the single source of truth for tag filters.
  */
@@ -51,6 +51,7 @@ const view = (key: NotesScope | 'trash', label: string, icon: Component, count: 
   ({ key, label, name: label, icon, count, select })
 const views = computed<Entry[]>(() => [
   view('all', 'All notes', NotebookText, props.notes.length, () => pickView('all')),
+  view('mine', 'Mine', User, props.notes.filter(n => n.author_id === me.value?.id).length, () => pickView('mine')),
   view('shared', 'Shared', Users, props.notes.filter(n => n.visibility !== 'private').length, () => pickView('shared')),
   view('pinned', 'Pinned', Pin, props.notes.filter(n => n.pinned).length, () => pickView('pinned')),
   view('trash', 'Trash', Trash2, props.trashCount, () => emit('trash')),
@@ -68,7 +69,7 @@ const tagEntry = (tag: string, count: number): Entry => ({ key: `#${tag}`, label
 const tags = computed<Entry[]>(() => tagCounts.value.map(([tag, count]) => tagEntry(tag, count)))
 
 const current = computed(() => {
-  if (props.trash) return views.value[3]
+  if (props.trash) return views.value.find(v => v.key === 'trash')!
   if (activeTag.value) return tags.value.find(t => t.key === `#${activeTag.value}`) ?? tagEntry(activeTag.value, 0)
   return [...views.value, ...projects.value].find(v => v.key === scope.value) ?? views.value[0]
 })

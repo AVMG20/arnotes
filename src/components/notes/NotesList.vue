@@ -56,7 +56,7 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 
-const empty = computed(() => (query.value.trim() ? 'No notes match' : scope.value === 'pinned' ? 'No pinned notes' : scope.value === 'shared' ? 'No shared notes'
+const empty = computed(() => (query.value.trim() ? 'No notes match' : scope.value === 'mine' ? 'No notes of yours yet' : scope.value === 'pinned' ? 'No pinned notes' : scope.value === 'shared' ? 'No shared notes'
   : scope.value.startsWith('project:') ? 'No notes shared with this project' : 'No notes yet'))
 // Same rule as the server (notes.rs can_manage): the author, or an Admin for non-private notes.
 const canDelete = (n: NoteSummary) => n.author_id === me.value?.id || (isAdmin.value && n.visibility !== 'private')

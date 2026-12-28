@@ -6,14 +6,14 @@ import NoteEditor from '@/components/notes/NoteEditor.vue'
 import NotesTrash from '@/components/notes/NotesTrash.vue'
 import { appendTagToContent, expandTagToken, matchProjects, matchesTagRequirements, matchesText, parseQuery } from '@/lib/tags'
 import type { NoteSearchHit, NoteSummary, NoteVisibility } from '@/lib/types'
-import { canEditProject, data, isEmployee, navigate, peekTaskId, project, route } from '@/stores/workspace'
+import { canEditProject, data, isEmployee, me, navigate, peekTaskId, project, route } from '@/stores/workspace'
 import {
   compareNotes, ensureNotes, knownTags, newNote, notes, notesLoaded, notesLoading, notesQuery, notesScope,
   scopeProjectId, searchNotes, trash,
 } from '@/stores/notes'
 
 /*
- * Notes (knowledge base): list · editor. Views (All / Shared / Pinned / Trash), projects and tags live
+ * Notes (knowledge base): list · editor. Views (All / Mine / Shared / Pinned / Trash), projects and tags live
  * in one dropdown above the list (NotesViewPicker). Routes `#/notes`, `#/notes/{id}`, `#/notes/trash`.
  * The search box is the filter: `#tag` tokens (prefix-expanding, all must match), `@project` tokens (prefix-expanding,
  * any may match: notes shared with that project; one matching no project is searched as text, so `@name`
@@ -44,9 +44,10 @@ const projectFilter = computed(() => {
 })
 const searchText = computed(() => [parsed.value.text, ...projectTokens.value.filter(t => !t.ids.length).map(t => t.token)].join(' ').trim())
 const scopeProject = computed(() => scopeProjectId(notesScope.value))
-// A remembered project that is gone (deleted, archived, other workspace) falls back to All notes.
-watch(scopeProject, id => { if (id != null && !project(id)) notesScope.value = 'all' }, { immediate: true })
+// A remembered project that is gone (deleted, archived, other workspace) falls back to Mine.
+watch(scopeProject, id => { if (id != null && !project(id)) notesScope.value = 'mine' }, { immediate: true })
 function inScope(n: NoteSummary) {
+  if (notesScope.value === 'mine') return n.author_id === me.value?.id
   if (notesScope.value === 'shared') return n.visibility !== 'private'
   if (notesScope.value === 'pinned') return n.pinned
   if (scopeProject.value != null) return n.visibility === 'project' && n.project_id === scopeProject.value
@@ -137,7 +138,7 @@ async function create() {
   // The `@project` filter stays when the note lands in that project (so it stays in the list).
   const keep = [...tags.map(t => `#${t}`), ...(projectId != null && projectId === queryProject ? parsed.value.projects.map(p => `@${p}`) : [])]
   notesQuery.value = keep.length ? `${keep.join(' ')} ` : ''
-  if (notesScope.value === 'pinned' || (scopeProject.value != null && projectId == null)) notesScope.value = 'all'
+  if (notesScope.value === 'pinned' || (scopeProject.value != null && projectId == null)) notesScope.value = 'mine'
   await newNote({ content: tags.length ? content : undefined, visibility, project_id: projectId })
 }
 
