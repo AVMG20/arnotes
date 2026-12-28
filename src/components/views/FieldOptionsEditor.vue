@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { Plus, X } from '@lucide/vue'
 import type { FieldOption } from '@/lib/types'
+import { newId } from '@/lib/id'
 import { PALETTE } from '@/lib/meta'
 
 /** Add/remove/rename options for a select or multi-select property. Shared by AddFieldPopover and the table's field header menu. */
 const options = defineModel<FieldOption[]>({ required: true })
 
 function add() {
-  options.value = [...options.value, { id: crypto.randomUUID(), label: '', color: PALETTE[options.value.length % PALETTE.length] }]
+  options.value = [...options.value, { id: newId(), label: '', color: PALETTE[options.value.length % PALETTE.length] }]
 }
 function remove(i: number) { options.value = options.value.filter((_, idx) => idx !== i) }
 function rename(i: number, label: string) { options.value = options.value.map((o, idx) => (idx === i ? { ...o, label } : o)) }

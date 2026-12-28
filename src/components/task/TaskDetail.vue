@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue'
+import { CircleAlert } from '@lucide/vue'
 import MemberAvatar from '@/components/props/MemberAvatar.vue'
 import RichEditor from '@/components/editor/RichEditor.vue'
 import TaskSubtasks from '@/components/task/TaskSubtasks.vue'
@@ -7,7 +8,9 @@ import TaskRelations from '@/components/task/TaskRelations.vue'
 import TaskAttachments from '@/components/task/TaskAttachments.vue'
 import TaskActivity from '@/components/task/TaskActivity.vue'
 import TaskProperties from '@/components/task/TaskProperties.vue'
+import { taskKeyOf, taskSaves } from '@/components/task/taskSaves'
 import { taskUploader } from '@/lib/attachments'
+import { singleLine } from '@/lib/editor/content'
 import { isNarrow } from '@/lib/viewport'
 import { useResizableWidth } from '@/lib/resizable'
 import type { Member } from '@/lib/types'
@@ -46,26 +49,36 @@ onBeforeUnmount(() => observer?.disconnect())
 const stacked = computed(() => isNarrow.value || hostWidth.value < 720)
 // Properties column width: 240px minimum, at most leaving ~360px for the description.
 const propsCol = useResizableWidth({ key: 'arnotes-task-props-width', initial: 240, min: 240, max: () => Math.min(520, hostWidth.value - 360), edge: 'left' })
+const propsStyle = computed(() => ({ width: `${propsCol.width.value}px` }))
 
 // ---------- title: borderless auto-growing textarea, saves on blur/Enter, live draft to others ----------
+/** Server limit (tasks.rs MAX_TITLE). */
+const MAX_TITLE = 500
 const titleEl = ref<HTMLTextAreaElement>()
 const titleDraft = ref('')
 const titleFocused = ref(false)
 let titleDirty = false
 function resizeTitle() { const el = titleEl.value; if (el) { el.style.height = 'auto'; el.style.height = `${el.scrollHeight}px` } }
 function loadTitle() { titleDraft.value = task.value?.title ?? ''; titleDirty = false; nextTick(resizeTitle) }
+const cleanTitle = () => singleLine(titleDraft.value, MAX_TITLE).trim()
 function onTitleInput() {
-  resizeTitle()
-  titleDirty = true
+  if (/[\r\n]/.test(titleDraft.value)) { titleDraft.value = singleLine(titleDraft.value, MAX_TITLE); nextTick(resizeTitle) } // a pasted line break
+  else resizeTitle()
+  titleDirty = titleFocused.value = true
   if (task.value && canEdit.value) sendDraft(task.value.id, 'title', titleDraft.value)
+}
+/** Saves the typed title; false when there is nothing to save. */
+function saveTitle(id: number) {
+  const value = cleanTitle()
+  const current = taskById.value.get(realIdOf(id))
+  const save = titleDirty && !!value && !!current && value !== current.title
+  titleDirty = false
+  if (save) void updateTask(id, { title: value })
+  return save
 }
 function commitTitle() {
   titleFocused.value = false
-  if (!task.value) return
-  const value = titleDraft.value.trim()
-  if (titleDirty && value && value !== task.value.title) updateTask(task.value.id, { title: value })
-  else titleDraft.value = remoteTitle.value?.content ?? task.value.title
-  titleDirty = false
+  if (task.value && !saveTitle(task.value.id)) titleDraft.value = remoteTitle.value?.content ?? task.value.title
 }
 const remoteTitle = computed(() => (task.value ? draftFor(task.value.id, 'title') : null))
 // Others' edits (live draft first, then the saved value) flow in while I'm not editing the title.
@@ -77,18 +90,22 @@ watch(() => [remoteTitle.value?.content, task.value?.title], () => {
 watch(stacked, () => nextTick(resizeTitle))
 
 // ---------- description: TipTap, debounced save, live draft to others ----------
-// While I edit, the editor owns the content (descLocal); otherwise it mirrors the remote live draft
-// or the saved value. Concurrent edits: last save wins.
+// While I edit, and until the server has it, the editor owns the content (descLocal); otherwise it mirrors
+// the remote live draft or the saved value. Concurrent edits: last save wins. Saving: taskSaves.ts.
 const descLocal = ref('')
 const descFocused = ref(false)
+/** descLocal holds text the server hasn't confirmed. */
 const descDirty = ref(false)
+const descFailed = ref(false)
+/** descLocal hasn't been handed to `taskSaves` yet. */
+let descTyped = false
 let descTimer: ReturnType<typeof setTimeout> | undefined
 const remoteDesc = computed(() => (task.value ? draftFor(task.value.id, 'description') : null))
 const descShown = computed(() => (descFocused.value || descDirty.value ? descLocal.value : (remoteDesc.value?.content ?? task.value?.description ?? '')))
 function onDescInput(value: string) {
   if (!task.value || !canEdit.value || !descReady.value) return
   descLocal.value = value
-  descDirty.value = true
+  descDirty.value = descTyped = true
   const id = task.value.id
   sendDraft(id, 'description', value)
   clearTimeout(descTimer)
@@ -96,11 +113,27 @@ function onDescInput(value: string) {
 }
 function saveDescription(id: number) {
   clearTimeout(descTimer)
-  if (!descDirty.value) return
-  descDirty.value = false
+  if (!descTyped) return
+  descTyped = false
+  const key = taskKeyOf(id)
   const current = taskById.value.get(realIdOf(id)) // a placeholder's timer may fire after the swap
-  if (current && current.description !== descLocal.value) updateTask(current.id, { description: descLocal.value })
+  if (current && (taskSaves.unsaved(key) || current.description !== descLocal.value)) taskSaves.save(key, { description: descLocal.value })
+  else descDirty.value = false
 }
+/** Text of this task that never reached the server (saved while offline, …): shown again and sent again. */
+function restoreDescription(id: number) {
+  const kept = taskSaves.unsaved(taskKeyOf(id))?.description
+  descDirty.value = kept !== undefined
+  descLocal.value = kept ?? ''
+  descTyped = false
+  if (kept !== undefined) taskSaves.retry(taskKeyOf(id))
+  descFailed.value = false
+}
+onUnmounted(taskSaves.onSettled(o => {
+  if (!task.value || o.id !== taskKeyOf(task.value.id)) return
+  descFailed.value = taskSaves.failed(o.id)
+  if (!taskSaves.unsaved(o.id) && !descTyped) descDirty.value = false
+}))
 function onDescFocus() { descLocal.value = descShown.value; descFocused.value = true }
 function onDescBlur() { descFocused.value = false; if (task.value) saveDescription(task.value.id) }
 
@@ -120,16 +153,36 @@ const mentionables = computed(() => (task.value ? people.value.filter(m => membe
 /** Images/files pasted, dropped or attached in the description become task attachments shown inline. */
 const upload = computed(() => (task.value && !pending.value ? taskUploader(task.value.id) : undefined))
 
-// Reset all per-task local state whenever the shown task changes.
+// Reset all per-task local state whenever the shown task changes (with Back the fields go without a blur).
 watch(() => task.value?.id, (id, old) => {
   if (id != null && old != null && tempIdOf(id) === old) return // placeholder became the server task: same task
-  if (old != null && old !== id) saveDescription(old)
+  if (old != null) { saveDescription(old); saveTitle(old) }
   if (id === undefined) return
-  descFocused.value = false; descDirty.value = false; titleFocused.value = false
+  descFocused.value = false; titleFocused.value = false
+  restoreDescription(id)
   loadTitle()
 }, { immediate: true })
+onBeforeUnmount(() => { if (task.value) { saveDescription(task.value.id); saveTitle(task.value.id) } })
 
-onUnmounted(() => { if (task.value) saveDescription(task.value.id) })
+// The page is hidden or closed: hand over what was typed last, before `saveOnUnload` looks (hence capturing).
+const flushDescription = () => { if (task.value) saveDescription(task.value.id) }
+const onHidden = () => { if (document.hidden) flushDescription() }
+function onPageHide() {
+  flushDescription()
+  const title = cleanTitle()
+  if (task.value && titleDirty && title && title !== task.value.title) taskSaves.save(taskKeyOf(task.value.id), { title })
+  titleDirty = false
+}
+onMounted(() => {
+  window.addEventListener('beforeunload', flushDescription, true)
+  window.addEventListener('pagehide', onPageHide, true)
+  document.addEventListener('visibilitychange', onHidden)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('beforeunload', flushDescription, true)
+  window.removeEventListener('pagehide', onPageHide, true)
+  document.removeEventListener('visibilitychange', onHidden)
+})
 </script>
 
 <template>
@@ -137,13 +190,16 @@ onUnmounted(() => { if (task.value) saveDescription(task.value.id) })
     <template v-if="task">
     <div class="flex min-w-0 flex-1 flex-col overflow-y-auto p-4">
       <slot name="top" />
-      <textarea ref="titleEl" v-model="titleDraft" rows="1" placeholder="Task title" :disabled="!canEdit"
+      <textarea ref="titleEl" v-model="titleDraft" rows="1" placeholder="Task title" :maxlength="MAX_TITLE" :disabled="!canEdit"
         class="w-full shrink-0 resize-none overflow-hidden bg-transparent text-[20px] font-semibold leading-snug outline-none placeholder:text-faint disabled:opacity-100"
         @input="onTitleInput" @focus="titleFocused = true" @keydown.enter.prevent="($event.target as HTMLTextAreaElement).blur()" @blur="commitTitle" />
 
       <!-- Live collaboration line: who else is editing this task right now -->
       <div class="flex h-5 items-center" aria-live="polite">
-        <div v-if="editing.length" class="flex min-w-0 items-center gap-1.5 rounded-md text-[11px] font-medium"
+        <button v-if="descFailed" type="button" class="flex items-center gap-1 text-[11px] text-destructive hover:underline" @click="taskSaves.retry(taskKeyOf(task.id))">
+          <CircleAlert class="size-3" /> Couldn't save the description · Retry
+        </button>
+        <div v-else-if="editing.length" class="flex min-w-0 items-center gap-1.5 rounded-md text-[11px] font-medium"
           :class="conflict ? 'bg-accent px-2 py-0.5 text-foreground' : 'text-muted-foreground'">
           <span class="relative flex size-2 shrink-0">
             <span class="absolute inline-flex size-full animate-ping rounded-full opacity-60 motion-reduce:hidden" :style="{ background: editing[0].color }" />
@@ -185,7 +241,7 @@ onUnmounted(() => { if (task.value) saveDescription(task.value.id) })
         @pointerdown.prevent="propsCol.start" @dblclick="propsCol.reset" @keydown="propsCol.onKey">
         <div :class="['mx-auto h-full w-px transition-colors group-hover:bg-primary/60 group-focus-visible:bg-primary', propsCol.resizing.value && 'bg-primary']" />
       </div>
-      <TaskProperties :task="task" :class="propsCol.resizing.value && 'select-none'" :style="{ width: `${propsCol.width.value}px` }" />
+      <TaskProperties :task="task" :class="propsCol.resizing.value && 'select-none'" :style="propsStyle" />
     </div>
     </template>
   </div>

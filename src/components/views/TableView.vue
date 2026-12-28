@@ -15,7 +15,7 @@ import CyclePicker from '@/components/props/CyclePicker.vue'
 import { estimateScale } from '@/stores/cycles'
 import { isClosed, isOverdue, taskKey } from '@/lib/meta'
 import type { Field, FieldValue } from '@/lib/types'
-import { activeProject, canAdminProject, canEdit, createTask, cyclesEnabled, data, fieldsFor, filters, hiddenPropertiesFor, isFreshTask, newTask, peekTaskId, propertiesFor, tempIdOf, updateTask, viewTasks } from '@/stores/workspace'
+import { activeProject, allMembers, canAdminProject, canEdit, createTask, cyclesEnabled, fieldsFor, filters, hiddenPropertiesFor, isFreshTask, newTask, peekTaskId, propertiesFor, tempIdOf, updateTask, viewTasks } from '@/stores/workspace'
 import { RENDER_PAGE, useRenderLimit } from './renderLimit'
 import AddFieldPopover from './AddFieldPopover.vue'
 import FieldHeaderMenu from './FieldHeaderMenu.vue'
@@ -94,7 +94,7 @@ function toggleSort(key: string) {
 }
 // A column hidden while sorted by it (here or in Project settings) has no header left to clear the sort.
 watch(visibleColumns, cols => { if (sort.key && sort.key !== 'title' && !cols.some(c => c.key === sort.key)) sort.key = null })
-const sortedTasks = computed(() => sortTasks(viewTasks.value, sort, data.value.members, fields.value))
+const sortedTasks = computed(() => sortTasks(viewTasks.value, sort, allMembers.value, fields.value))
 // Render at most 20 rows (+ "Show more"); filters/search/sort still run over every task.
 const limit = useRenderLimit(() => [activeProject.value?.id, JSON.stringify(filters), JSON.stringify(sort)])
 

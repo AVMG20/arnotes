@@ -7,11 +7,9 @@ import { Mark, mergeAttributes } from '@tiptap/core'
 import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import { Fragment, Slice, type Node as PMNode } from '@tiptap/pm/model'
-import type { JSONNode } from './content'
+import { COMMENT_ANCHOR, isAnchorId, type JSONNode } from './content'
 
-export const COMMENT_ANCHOR = 'commentAnchor'
-export const ANCHOR_ID = /^[A-Za-z0-9_-]{6,40}$/
-export const isAnchorId = (value: unknown): value is string => typeof value === 'string' && ANCHOR_ID.test(value)
+export { COMMENT_ANCHOR, isAnchorId }
 export const MAX_QUOTE = 500
 
 /** A fresh, URL-safe anchor id (`c` + 15 random base-36 chars). */

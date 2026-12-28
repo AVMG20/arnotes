@@ -55,7 +55,6 @@ function onKeydown(e: KeyboardEvent) {
   else if (e.key === 'Escape') { if (query.value) { e.stopPropagation(); query.value = '' } else input.value?.blur() }
 }
 
-
 const empty = computed(() => (query.value.trim() ? 'No notes match' : scope.value === 'mine' ? 'No notes of yours yet' : scope.value === 'pinned' ? 'No pinned notes' : scope.value === 'shared' ? 'No shared notes'
   : scope.value.startsWith('project:') ? 'No notes shared with this project' : 'No notes yet'))
 // Same rule as the server (notes.rs can_manage): the author, or an Admin for non-private notes.
@@ -124,7 +123,8 @@ watch(() => props.selectedId, id => nextTick(() => list.value?.querySelector(`[d
           <Plus class="size-3.5" /> New note
         </button>
       </div>
-      <div v-for="row in rows" v-else :key="row.note.id" class="group/row relative">
+      <!-- v-memo: every autosave replaces the list; only rows that look different render again. -->
+      <div v-for="row in rows" v-else :key="row.note.id" v-memo="[row.note, row.snippet, row.note.id === selectedId, matchedTags, timeAgo(row.note.updated_at), project(row.note.project_id), isAdmin, me?.id]" class="group/row relative">
       <button :data-note-id="row.note.id" :aria-current="row.note.id === selectedId ? 'true' : undefined"
         :class="cn('flex w-full flex-col gap-0.5 rounded-md px-2.5 py-2 text-left transition-colors',
           row.note.id === selectedId ? 'bg-selected' : 'hover:bg-hover')"

@@ -1,9 +1,9 @@
 import { ref, shallowRef, watch } from 'vue'
+import { toast } from 'vue-sonner'
 import { del, get, patch, post } from '@/lib/api'
 import type { NoteComment } from '@/lib/types'
 import { connected, data, me, navigate } from '@/stores/workspace'
 import { onServerEvent } from '@/stores/realtime'
-import { fail } from '@/stores/notes'
 
 /*
  * Inline note comments (server/src/note_comments.rs). Comments are loaded per open note and kept
@@ -14,6 +14,7 @@ import { fail } from '@/stores/notes'
  */
 export const commentsByNote = shallowRef<Record<number, NoteComment[]>>({})
 
+function fail(e: unknown) { toast.error(e instanceof Error ? e.message : String(e)) }
 function setList(noteId: number, list: NoteComment[]) {
   commentsByNote.value = { ...commentsByNote.value, [noteId]: list }
 }

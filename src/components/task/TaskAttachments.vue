@@ -165,14 +165,13 @@ async function confirmDelete() {
   const target = pendingDelete.value
   pendingDelete.value = null
   if (!target) return
-  const before = items.value
   items.value = items.value.filter(a => a.id !== target.id)
   if (lightboxId.value === target.id) lightboxId.value = null
   try {
     await del(`/attachments/${target.id}`)
     activityBus.value++
   } catch (e) {
-    items.value = before
+    void load() // of the task shown by now
     toast.error(e instanceof Error ? e.message : String(e))
   }
 }

@@ -29,31 +29,35 @@ const priorityRank = new Map(PRIORITIES.map((p, i) => [p.id, i]))
 export type SortDir = 'asc' | 'desc'
 export interface SortState { key: string | null; dir: SortDir }
 
-function sortValue(task: Task, key: string, members: Member[], fields: Field[]): string | number | null {
+type SortValue = string | number | null
+/** Reads a column's sort value off a task (lookups built once per sort). */
+function sortValueOf(key: string, members: Member[], fields: Field[]): (task: Task) => SortValue {
+  const names = new Map(members.map(m => [m.id, m.name]))
   switch (key) {
-    case 'title': return task.title
-    case 'status': { const s = task.state_id != null ? stateById.value.get(task.state_id) : undefined; return s ? s.position : (statusRank.get(task.status) ?? 0) * 1024 }
-    case 'priority': return priorityRank.get(task.priority) ?? 0
-    case 'assignee': return task.assignee_id == null ? null : (members.find(m => m.id === task.assignee_id)?.name ?? null)
-    case 'labels': return task.label_ids.length || null
-    case 'start_date': return task.start_date
-    case 'due_date': return task.due_date
-    case 'estimate': return task.estimate ?? null
-    case 'cycle': { const c = task.cycle_id != null ? cycleById.value.get(task.cycle_id) : undefined; return c ? c.start_date : null }
-    default: {
-      if (!key.startsWith('field:')) return null
-      const id = key.slice('field:'.length)
-      const field = fields.find(f => String(f.id) === id)
-      const v = task.fields[id]
-      if (!field || v == null || v === '') return null
-      switch (field.kind) {
-        case 'number': case 'duration': return typeof v === 'number' ? v : Number(v)
-        case 'checkbox': return v ? 1 : 0
-        case 'select': return field.options.find(o => o.id === v)?.label ?? String(v)
-        case 'multi_select': return Array.isArray(v) ? v.length : 0
-        case 'person': return members.find(m => m.id === v)?.name ?? null
-        default: return String(v)
-      }
+    case 'title': return t => t.title
+    case 'status': return t => (t.state_id != null ? stateById.value.get(t.state_id)?.position : undefined) ?? (statusRank.get(t.status) ?? 0) * 1024
+    case 'priority': return t => priorityRank.get(t.priority) ?? 0
+    case 'assignee': return t => (t.assignee_id == null ? null : names.get(t.assignee_id) ?? null)
+    case 'labels': return t => t.label_ids.length || null
+    case 'start_date': return t => t.start_date
+    case 'due_date': return t => t.due_date
+    case 'estimate': return t => t.estimate ?? null
+    case 'cycle': return t => (t.cycle_id != null ? cycleById.value.get(t.cycle_id)?.start_date : undefined) ?? null
+  }
+  const field = fields.find(f => fieldKey(f) === key)
+  if (!field) return () => null
+  const id = String(field.id)
+  const options = new Map(field.options.map(o => [o.id, o.label]))
+  return t => {
+    const v = t.fields[id]
+    if (v == null || v === '') return null
+    switch (field.kind) {
+      case 'number': case 'duration': { const n = Number(v); return Number.isNaN(n) ? null : n }
+      case 'checkbox': return v ? 1 : 0
+      case 'select': return options.get(String(v)) ?? String(v)
+      case 'multi_select': return Array.isArray(v) ? v.length : 0
+      case 'person': return names.get(Number(v)) ?? null
+      default: return String(v)
     }
   }
 }
@@ -62,16 +66,11 @@ function sortValue(task: Task, key: string, members: Member[], fields: Field[]):
 export function sortTasks(tasks: Task[], sort: SortState, members: Member[], fields: Field[]): Task[] {
   if (!sort.key) return tasks
   const dir = sort.dir === 'asc' ? 1 : -1
-  const key = sort.key
-  return [...tasks].sort((a, b) => {
-    const av = sortValue(a, key, members, fields)
-    const bv = sortValue(b, key, members, fields)
-    if (av == null && bv == null) return 0
-    if (av == null) return 1
-    if (bv == null) return -1
-    if (typeof av === 'number' && typeof bv === 'number') return dir * (av - bv)
-    return dir * String(av).localeCompare(String(bv))
-  })
+  const valueOf = sortValueOf(sort.key, members, fields)
+  return tasks.map(task => ({ task, v: valueOf(task) })).sort(({ v: a }, { v: b }) => {
+    if (a == null || b == null) return a === b ? 0 : a == null ? 1 : -1
+    return dir * (typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b)))
+  }).map(x => x.task)
 }
 
 // ---------- per-project persistence: column widths + hidden columns ----------

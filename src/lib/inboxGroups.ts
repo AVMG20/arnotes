@@ -78,6 +78,16 @@ export function mergeSticky<T extends Pick<Note, 'id' | 'created_at'>>(prev: T[]
   return kept.length ? [...next, ...kept].sort(newestFirst) : next
 }
 
+/**
+ * Undoes a failed optimistic change of the `hit` rows only: they are as `before` again, while rows that
+ * changed, arrived or left since (other actions, a reload) stay as they are `now`.
+ */
+export function rollbackRows<T extends { id: number }>(before: T[], now: T[], hit: (n: T) => boolean): T[] {
+  const current = new Map(now.map(n => [n.id, n]))
+  const known = new Set(before.map(n => n.id))
+  return [...now.filter(n => !known.has(n.id)), ...before.flatMap(n => (hit(n) ? [n] : current.get(n.id) ?? []))]
+}
+
 /** The reminder stage of a `due_soon` notification (older reminders carry only the date in `snippet`). */
 export function dueLabel(n: Pick<InboxNotification, 'source' | 'snippet'>, today: string) {
   if (n.source === 'overdue') return 'Overdue'

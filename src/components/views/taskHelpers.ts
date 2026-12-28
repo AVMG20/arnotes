@@ -7,4 +7,3 @@ export function subtaskLabel(taskId: number) {
   if (!subs.length) return ''
   return `${subs.filter(s => isClosed(s.status)).length}/${subs.length}`
 }
-

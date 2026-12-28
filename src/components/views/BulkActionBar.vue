@@ -12,39 +12,35 @@ import { statesFor } from '@/stores/states'
 import { estimateScale, openCyclesFor } from '@/stores/cycles'
 import { estimateLabel, estimateValues } from '@/lib/cycles'
 import type { TaskPatch } from '@/lib/types'
-import { activeProjectId, canEdit, cyclesEnabledFor, data, deleteTasks, editableProjects, memberHasAccess, people, taskById, updateTask } from '@/stores/workspace'
+import { activeProjectId, allLabels, canEdit, cyclesEnabledFor, deleteTasks, editableProjects, memberHasAccess, people, taskById, updateTask } from '@/stores/workspace'
 import { requestMove } from '@/stores/transfer'
 import { clearSelection, selectedIds } from './selection'
 
-const count = computed(() => selectedIds.value.size)
+// Selected tasks that still exist (someone else may have deleted some).
+const ids = computed(() => [...selectedIds.value].filter(id => taskById.value.has(id)))
+const count = computed(() => ids.value.length)
 // Status: the shared project's states when every selected task is in one project, else categories.
-const sharedProject = computed(() => { const ps = new Set([...selectedIds.value].map(id => taskById.value.get(id)?.project_id)); return ps.size === 1 ? [...ps][0] ?? null : null })
+const sharedProject = computed(() => { const ps = new Set(ids.value.map(id => taskById.value.get(id)?.project_id)); return ps.size === 1 ? [...ps][0] ?? null : null })
 const bulkStates = computed(() => statesFor(sharedProject.value))
-const ids = computed(() => [...selectedIds.value])
 // Cycle / estimate need one shared project (cycles and scales are per project).
 const bulkCycles = computed(() => openCyclesFor(sharedProject.value))
 const bulkScale = computed(() => estimateScale(sharedProject.value))
 const assignees = computed(() => people.value.filter(m => m.role !== 'Client' && memberHasAccess(m.id, activeProjectId.value)))
 const canMove = computed(() => editableProjects.value.some(p => p.id !== activeProjectId.value))
 
-function summary(verb: string) {
-  return `${verb} ${ids.value.length} task${ids.value.length === 1 ? '' : 's'}`
+/** Sums up what went through (failed edits already showed their error); the selection may be another one by now. */
+function report(verb: string, results: unknown[]) {
+  const n = results.filter(Boolean).length
+  if (n) toast.success(`${verb} ${n} task${n === 1 ? '' : 's'}`)
 }
 async function applyBulk(patch: TaskPatch, verb: string) {
-  const targets = ids.value
-  if (!targets.length) return
-  await Promise.all(targets.map(id => updateTask(id, patch)))
-  toast.success(summary(verb))
+  report(verb, await Promise.all(ids.value.map(id => updateTask(id, patch))))
 }
 async function addLabel(labelId: number) {
-  const targets = ids.value
-  if (!targets.length) return
-  await Promise.all(targets.map(id => {
+  report('Labelled', await Promise.all(ids.value.map(id => {
     const t = taskById.value.get(id)
-    if (!t || t.label_ids.includes(labelId)) return undefined
-    return updateTask(id, { label_ids: [...t.label_ids, labelId] })
-  }))
-  toast.success(summary('Labelled'))
+    return !t || t.label_ids.includes(labelId) ? t : updateTask(id, { label_ids: [...t.label_ids, labelId] })
+  })))
 }
 
 const confirmDelete = ref(false)
@@ -112,8 +108,8 @@ async function handleDelete() {
             <button type="button" class="chip chip-ghost shrink-0"><Tag class="size-3.5" /> Labels</button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="center" class="w-48">
-            <template v-if="data.labels.length">
-              <DropdownMenuItem v-for="l in data.labels" :key="l.id" @select="addLabel(l.id)">
+            <template v-if="allLabels.length">
+              <DropdownMenuItem v-for="l in allLabels" :key="l.id" @select="addLabel(l.id)">
                 <span class="size-2.5 shrink-0 rounded-full" :style="{ background: l.color }" /> {{ l.name }}
               </DropdownMenuItem>
             </template>

@@ -27,7 +27,7 @@ describe('safeMediaSrc', () => {
   it('only allows same-origin /api paths', () => {
     expect(safeMediaSrc('/api/attachments/12')).toBe('/api/attachments/12')
     expect(safeMediaSrc('/api/note-attachments/3?download=1')).toBe('/api/note-attachments/3?download=1')
-    for (const bad of ['https://evil.com/x.png', '//evil.com/api/x', '/api/../auth/logout', '/api/x/../../y', '/other/x', 'javascript:x', '/api/x\\y', '/api/"onerror=x', 'data:image/png;base64,AAAA', 'blob:https://x/1']) {
+    for (const bad of ['https://evil.com/x.png', '//evil.com/api/x', '/api/../auth/logout', '/api/x/../../y', '/api/%2e%2e/x', '/api/.%2E/x', '/other/x', 'javascript:x', '/api/x\\y', '/api/"onerror=x', 'data:image/png;base64,AAAA', 'blob:https://x/1']) {
       expect(safeMediaSrc(bad)).toBeNull()
     }
   })

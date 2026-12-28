@@ -22,9 +22,10 @@ function saveName() {
   else nameDraft.value = data.value.group.name
 }
 
-function renameLabel(l: Label, value: string) {
-  const name = value.trim()
+function renameLabel(l: Label, input: HTMLInputElement) {
+  const name = input.value.trim()
   if (name && name !== l.name) updateLabel(l.id, name, l.color)
+  else input.value = l.name
 }
 function recolorLabel(l: Label, color: string) { updateLabel(l.id, l.name, color) }
 function removeLabel(l: Label) {
@@ -66,10 +67,13 @@ async function submitDelete() {
 
 const newLabelName = ref('')
 const newLabelColor = ref(PALETTE[0])
+const addingLabel = ref(false)
 async function addLabel() {
   const name = newLabelName.value.trim()
-  if (!name) return
+  if (!name || addingLabel.value) return
+  addingLabel.value = true
   const created = await createLabel(name, newLabelColor.value)
+  addingLabel.value = false
   if (created) { newLabelName.value = ''; newLabelColor.value = PALETTE[(data.value.labels.length + 1) % PALETTE.length] }
 }
 </script>
@@ -120,7 +124,7 @@ async function addLabel() {
               </PopoverContent>
             </Popover>
             <input :value="l.name" :disabled="!isAdmin" class="h-7 flex-1 rounded bg-transparent px-1 text-[13px] outline-none focus:bg-accent disabled:opacity-80"
-              @keydown.enter.prevent="($event.target as HTMLInputElement).blur()" @blur="renameLabel(l, ($event.target as HTMLInputElement).value)" />
+              @keydown.enter.prevent="($event.target as HTMLInputElement).blur()" @blur="renameLabel(l, $event.target as HTMLInputElement)" />
             <button v-if="isAdmin" type="button" class="grid size-6 shrink-0 place-items-center rounded text-faint hover:bg-accent hover:text-destructive" title="Delete label" @click="removeLabel(l)">
               <Trash2 class="size-3.5" />
             </button>

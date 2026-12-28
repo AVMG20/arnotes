@@ -43,7 +43,9 @@ function startRename(v: SavedView) {
   renameValue.value = v.name
   nextTick(() => (document.getElementById(`view-rename-${v.id}`) as HTMLInputElement | null)?.select())
 }
+/** Enter and blur both land here; removing the input (Enter, Esc) blurs it too, so only the first one counts. */
 async function commitRename(v: SavedView) {
+  if (renamingId.value !== v.id) return
   const name = renameValue.value.trim()
   renamingId.value = null
   if (name && name !== v.name) await updateView(v.id, { name })

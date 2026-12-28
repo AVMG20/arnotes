@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { addDays, between, categoryOfStatus, checklistProgress, daysBetween, initials, isOverdue, plainText, statusOfCategory, taskKey, todayISO } from './meta'
 import type { Project, Task } from './types'
 
@@ -49,5 +49,20 @@ describe('meta helpers', () => {
     for (const s of ['backlog', 'todo', 'in_progress', 'in_review', 'done', 'cancelled'] as const) {
       expect(statusOfCategory(categoryOfStatus(s))).toBe(s)
     }
+  })
+})
+
+describe('todayISO', () => {
+  afterEach(() => { vi.useRealTimers() })
+  it('is the local day and moves on at local midnight', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 9, 24, 23, 59, 59))
+    expect(todayISO()).toBe('2026-10-24')
+    vi.setSystemTime(new Date(2026, 9, 25, 0, 0, 0)) // (a 25-hour day in much of Europe)
+    expect(todayISO()).toBe('2026-10-25')
+    vi.setSystemTime(new Date(2026, 9, 25, 23, 59, 59))
+    expect(todayISO()).toBe('2026-10-25')
+    vi.setSystemTime(new Date(2026, 9, 26, 0, 0, 1))
+    expect(todayISO()).toBe('2026-10-26')
   })
 })

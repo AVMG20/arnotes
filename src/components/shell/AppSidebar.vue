@@ -25,9 +25,13 @@ const groupName = ref('')
 const inboxBadge = computed(() => unreadCount.value || 0)
 const isActive = (name: string) => route.value.name === name
 
+const creatingGroup = ref(false)
 async function submitGroup() {
-  if (!groupName.value.trim()) return
-  await createGroup(groupName.value.trim())
+  if (!groupName.value.trim() || creatingGroup.value) return
+  creatingGroup.value = true
+  const ok = await createGroup(groupName.value.trim())
+  creatingGroup.value = false
+  if (!ok) return
   groupDialog.value = false; groupName.value = ''
   navigate({ name: 'home' })
 }
@@ -118,7 +122,7 @@ const navActive = 'bg-sidebar-accent text-foreground font-medium'
         <DialogDescription class="sr-only">Create a separate workspace with its own projects and members.</DialogDescription>
         <form class="space-y-3" @submit.prevent="submitGroup">
           <Input v-model="groupName" placeholder="Workspace name" autofocus maxlength="100" />
-          <Button type="submit" class="w-full" :disabled="!groupName.trim()">Create</Button>
+          <Button type="submit" class="w-full" :disabled="!groupName.trim() || creatingGroup">Create</Button>
         </form>
       </DialogContent>
     </Dialog>

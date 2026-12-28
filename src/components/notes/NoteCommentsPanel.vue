@@ -16,7 +16,8 @@ import { editComment, setResolved } from '@/stores/noteComments'
  * `orderComments`); open ones first, resolved ones grayed out under a collapsible "Resolved (n)".
  * Replies (one level, like task comments) list under their card with a "Reply" composer; bodies are
  * rich text with `@` mentions (`mentionables` = who can see the note). Resolve / edit go straight to
- * the store; selecting, replying and deleting are the editor's business, so they are emitted.
+ * the store; selecting, replying and deleting are the editor's business. A reply or edit stays in its form until
+ * it is saved.
  * `flashId` briefly highlights a comment (opened from the Inbox).
  */
 const props = withDefaults(defineProps<{
@@ -33,8 +34,10 @@ const props = withDefaults(defineProps<{
   noteAuthorId: number | null
   privateNote: boolean
   closable?: boolean
+  /** Saves a reply; resolves false when that failed. */
+  reply: (parent: NoteComment, body: string) => Promise<boolean>
 }>(), { replies: () => ({}), mentionables: () => [], flashId: null })
-const emit = defineEmits<{ select: [comment: NoteComment]; remove: [comment: NoteComment]; reply: [parent: NoteComment, body: string]; close: [] }>()
+const emit = defineEmits<{ select: [comment: NoteComment]; remove: [comment: NoteComment]; close: [] }>()
 
 const open = computed(() => props.comments.filter(c => !c.resolved_at))
 const resolved = computed(() => props.comments.filter(c => c.resolved_at))
@@ -57,17 +60,22 @@ watch(() => [props.activeId, props.flashId] as const, ([id, flash]) => {
   nextTick(() => list.value?.querySelector<HTMLElement>(`[data-comment="${flash ?? id}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
 }, { immediate: true })
 
+const busy = ref(false)
 async function saveEdit(c: NoteComment, body: string) {
-  editingId.value = null
-  if (body !== c.body) await editComment(c, body)
+  busy.value = true
+  const saved = body === c.body || await editComment(c, body)
+  busy.value = false
+  if (saved && editingId.value === c.id) editingId.value = null
 }
 function startReply(c: NoteComment) {
   editingId.value = null
   replyingTo.value = c.id
 }
-function sendReply(c: NoteComment, body: string) {
-  replyingTo.value = null
-  emit('reply', c, body)
+async function sendReply(c: NoteComment, body: string) {
+  busy.value = true
+  const saved = await props.reply(c, body)
+  busy.value = false
+  if (saved && replyingTo.value === c.id) replyingTo.value = null
 }
 function onCardKey(e: KeyboardEvent, c: NoteComment) {
   if (e.target !== e.currentTarget) return
@@ -119,7 +127,7 @@ function onCardKey(e: KeyboardEvent, c: NoteComment) {
           </div>
           <p v-if="c.quote" :class="cn('mt-1.5 line-clamp-2 border-l-2 pl-2 text-xs text-muted-foreground', anchored(c) ? 'border-[var(--comment-line)]' : 'border-dashed border-border italic')" :title="quoteTitle(c)">{{ c.quote }}</p>
           <div v-if="editingId === c.id" class="mt-1.5" @click.stop>
-            <CommentForm :initial="c.body" :mentionables="mentionables" submit-label="Save" @submit="saveEdit(c, $event)" @cancel="editingId = null" />
+            <CommentForm :busy="busy" :initial="c.body" :mentionables="mentionables" submit-label="Save" @submit="saveEdit(c, $event)" @cancel="editingId = null" />
           </div>
           <RichView v-else :content="c.body" small empty="" class="mt-1 break-words" />
           <p v-if="c.resolved_at" class="mt-1 flex items-center gap-1 text-[11px] text-faint">
@@ -140,12 +148,12 @@ function onCardKey(e: KeyboardEvent, c: NoteComment) {
                 </div>
               </div>
               <div v-if="editingId === r.id" class="mt-1" @click.stop>
-                <CommentForm :initial="r.body" :mentionables="mentionables" submit-label="Save" @submit="saveEdit(r, $event)" @cancel="editingId = null" />
+                <CommentForm :busy="busy" :initial="r.body" :mentionables="mentionables" submit-label="Save" @submit="saveEdit(r, $event)" @cancel="editingId = null" />
               </div>
               <RichView v-else :content="r.body" small empty="" class="break-words" />
             </div>
             <div v-if="replyingTo === c.id" @click.stop>
-              <CommentForm :mentionables="mentionables" submit-label="Reply" placeholder="Reply…" @submit="sendReply(c, $event)" @cancel="replyingTo = null" />
+              <CommentForm :busy="busy" :mentionables="mentionables" submit-label="Reply" placeholder="Reply…" @submit="sendReply(c, $event)" @cancel="replyingTo = null" />
             </div>
             <button v-else-if="!c.resolved_at" type="button" class="flex items-center gap-1 text-[11px] text-faint hover:text-foreground" @click.stop="startReply(c)">
               <MessageSquareReply class="size-3" /> Reply

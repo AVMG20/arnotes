@@ -2,7 +2,7 @@ import { ref, shallowRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { get, post } from '@/lib/api'
 import type { InboxNotification } from '@/lib/types'
-import { mergeSticky } from '@/lib/inboxGroups'
+import { mergeSticky, rollbackRows } from '@/lib/inboxGroups'
 import { snoozeLabel } from '@/lib/snooze'
 import { connected, data, me, member, navigate, peekTaskId, project, taskById } from '@/stores/workspace'
 import type { Task } from '@/lib/types'
@@ -61,10 +61,15 @@ export async function loadInbox() {
 /** Patches local items, then calls the endpoint; rolls back on failure. */
 async function mutate(path: string, body: object, patch: (n: InboxNotification) => InboxNotification | null, ids: number[] | 'all') {
   const before = notifications.value
+  const groupId = data.value.group.id
   const hit = (n: InboxNotification) => ids === 'all' || ids.includes(n.id)
   notifications.value = before.flatMap(n => (hit(n) ? (patch(n) ?? []) : [n]))
   try { unreadCount.value = (await post<{ unread: number }>(path, body)).unread; return true }
-  catch (e) { notifications.value = before; fail(e); return false }
+  catch (e) {
+    if (groupId === data.value.group.id && me.value) notifications.value = rollbackRows(before, notifications.value, hit)
+    fail(e)
+    return false
+  }
 }
 const now = () => new Date().toISOString().slice(0, 19).replace('T', ' ')
 
@@ -125,11 +130,14 @@ export function openInbox(filter?: InboxFilter) {
 // ---------- lifecycle & realtime ----------
 watch(() => [data.value.group.id, me.value?.id] as const, ([groupId, memberId], old) => {
   if (old && (old[0] !== groupId || old[1] !== memberId)) {
+    seq++ // a list still loading is the old account's / workspace's
+    inboxLoading.value = false
     notifications.value = []; listLoaded = false; unreadCount.value = 0
   }
   if (groupId && memberId) loadCount()
 }, { immediate: true })
-watch(connected, v => { if (v) loadCount() })
+// Reconnect: notifications of the outage sent us no event.
+watch(connected, v => { if (v) void (listLoaded ? loadInbox() : loadCount()) })
 
 let reloadTimer: ReturnType<typeof setTimeout> | undefined
 onServerEvent(m => {

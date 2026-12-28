@@ -2,12 +2,12 @@
 // block moves, upload placeholders and smart Markdown paste. No Vue in here.
 import { Extension, type Editor } from '@tiptap/core'
 import { Fragment, Slice, type Node as PMNode, type ResolvedPos, type Schema } from '@tiptap/pm/model'
-import { NodeSelection, Plugin, PluginKey, type EditorState } from '@tiptap/pm/state'
+import { NodeSelection, Plugin, PluginKey, type EditorState, type Transaction } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import type { SuggestionMatch, Trigger } from '@tiptap/suggestion'
 import { fitToSchema, type JSONNode } from './content'
 import { docToMarkdown, looksLikeMarkdown, markdownToDoc } from './markdown'
-import { findTags, tagQueryAt } from './tags'
+import { findTags, tagQueryAt, type TagMatch } from './tags'
 import { safeLinkHref } from './urls'
 
 // ---------- #tags ----------
@@ -23,14 +23,23 @@ export function textblockText(block: PMNode): string {
   return text
 }
 
+/** Tags per textblock; nodes are immutable, so a keystroke only scans the block it changed. */
+const tagsOf = new WeakMap<PMNode, TagMatch[]>()
+const NO_TAGS: TagMatch[] = []
+function blockTags(block: PMNode): TagMatch[] {
+  let tags = tagsOf.get(block)
+  if (!tags) {
+    const text = block.type.spec.code ? '' : textblockText(block)
+    tags = text.includes('#') ? findTags(text) : NO_TAGS
+    tagsOf.set(block, tags)
+  }
+  return tags
+}
 function tagDecorations(doc: PMNode) {
   const decorations: Decoration[] = []
   doc.descendants((node, pos) => {
     if (!node.isTextblock) return true
-    if (node.type.spec.code) return false
-    const text = textblockText(node)
-    if (!text.includes('#')) return false
-    for (const m of findTags(text)) decorations.push(Decoration.inline(pos + 1 + m.from, pos + 1 + m.to, { class: 'tag', 'data-tag': m.tag }))
+    for (const m of blockTags(node)) decorations.push(Decoration.inline(pos + 1 + m.from, pos + 1 + m.to, { class: 'tag', 'data-tag': m.tag }))
     return false
   })
   return DecorationSet.create(doc, decorations)
@@ -79,6 +88,13 @@ export const BlurredSelection = Extension.create({
     })]
   },
 })
+
+/**
+ * StarterKit's trailing paragraph (after a last block that isn't one) is added on the first transaction,
+ * whatever that is: without this, just focusing a document ending in a list counts as an edit and saves
+ * it. Dispatched once after loading: adds the paragraph without an `update` event or an undo step.
+ */
+export const settleDocument = (state: EditorState): Transaction => state.tr.setMeta('preventUpdate', true).setMeta('addToHistory', false)
 
 // ---------- blocks ----------
 export const LIST_ITEMS = new Set(['listItem', 'taskItem'])

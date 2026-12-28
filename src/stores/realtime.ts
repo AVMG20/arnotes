@@ -2,7 +2,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import type { ActivityItem, CommentItem, NoteSummary, SavedView, Task } from '@/lib/types'
 import {
-  activeProjectId, activityBus, applyRemoteTask, connected, me, navigate, noWorkspace, onWorkspaceDeleted, peekTaskId, projectById, queueRefresh, refresh, refreshArchivedIfLoaded, removeRemoteTask, taskById,
+  activeProjectId, activityBus, applyRemoteTask, connected, data, me, navigate, noWorkspace, onWorkspaceDeleted, peekTaskId, projectById, queueRefresh, refresh, refreshArchivedIfLoaded, removeRemoteTask, taskById,
 } from '@/stores/workspace'
 
 /*
@@ -119,6 +119,10 @@ let heartbeat: ReturnType<typeof setInterval> | undefined
 let attempt = 0
 let intentional = false
 let everConnected = false
+/** Workspace this socket gets events of (`hello`): the session's active one when it connected. */
+let socketGroup: number | null = null
+/** A ping went out and nothing came back yet. */
+let awaitingReply = false
 
 export function send(message: ClientMessage) {
   if (socket?.readyState !== WebSocket.OPEN) return false
@@ -130,32 +134,36 @@ export function connectRealtime() {
   if (!me.value || socket) return
   installWatchers()
   intentional = false
+  socketGroup = null
+  awaitingReply = false
   clearTimeout(retry)
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/ws`)
   socket = ws
   ws.onopen = () => {
     connected.value = true
     attempt = 0
-    if (everConnected) queueRefresh() // we may have missed events while offline
+    // Changes made before this moment sent us no event: after an outage, and on the first connect
+    // those between the server reading the snapshot and this socket opening.
+    queueRefresh(everConnected ? undefined : 1000)
     everConnected = true
     lastPresence = ''
     syncPresence()
     if (myNoteEditing) { myNoteEditing.sentAt = 0; noteEditingActivity(myNoteEditing.noteId) }
     clearInterval(heartbeat)
-    heartbeat = setInterval(() => send({ type: 'ping' }), HEARTBEAT)
+    heartbeat = setInterval(checkAlive, HEARTBEAT)
   }
   ws.onmessage = event => {
+    if (socket !== ws) return
+    awaitingReply = false
     let message: ServerEvent
     try { message = JSON.parse(event.data) } catch { return }
     if (message && typeof message.type === 'string') handle(message)
   }
   ws.onclose = event => {
     if (socket !== ws) return
-    socket = null
-    connected.value = false
-    clearInterval(heartbeat)
-    resetEphemeral()
-    if (intentional || !me.value) return
+    detach()
+    // Without a workspace there is nothing to connect to; the group watcher connects once there is one.
+    if (intentional || !me.value || noWorkspace.value) return
     if (event.code === 4401 || event.code === 4403) {
       // Session ended or removed from the workspace: let the snapshot decide (sign-in / onboarding).
       refresh().then(() => { if (me.value && !noWorkspace.value) retry = setTimeout(connectRealtime, 2000) })
@@ -165,15 +173,37 @@ export function connectRealtime() {
   }
   ws.onerror = () => ws.close()
 }
+function detach() {
+  socket = null
+  connected.value = false
+  clearInterval(heartbeat)
+  resetEphemeral()
+}
+/**
+ * Heartbeat. After sleep or a network switch a dead connection can look open for many minutes (no
+ * close event), silently missing every change: no answer to the previous ping means it is gone.
+ */
+function checkAlive() {
+  const ws = socket
+  if (ws?.readyState !== WebSocket.OPEN) return
+  if (awaitingReply) { detach(); ws.close(); connectRealtime(); return }
+  awaitingReply = send({ type: 'ping' })
+}
+/** Back online, or the tab is looked at again: don't wait for the next heartbeat or retry. */
+let wakeCheck: ReturnType<typeof setTimeout> | undefined
+function wake() {
+  if (document.hidden || intentional || !me.value || noWorkspace.value) return
+  if (!socket) { attempt = 0; connectRealtime(); return }
+  if (!awaitingReply) checkAlive()
+  clearTimeout(wakeCheck)
+  wakeCheck = setTimeout(() => { if (awaitingReply) checkAlive() }, 5000)
+}
 export function disconnectRealtime() {
   intentional = true
   clearTimeout(retry)
-  clearInterval(heartbeat)
   const ws = socket
-  socket = null
-  connected.value = false
+  detach()
   everConnected = false
-  resetEphemeral()
   ws?.close()
 }
 
@@ -182,10 +212,18 @@ const listeners = new Set<(m: ServerEvent) => void>()
 export function onServerEvent(fn: (m: ServerEvent) => void) { listeners.add(fn); return () => { listeners.delete(fn) } }
 
 function handle(m: ServerEvent) {
+  if (m.type === 'hello') {
+    socketGroup = m.group_id ?? null
+    // The active workspace was switched in another tab: this one follows (it shares the session).
+    if (socketGroup != null && data.value.group.id && socketGroup !== data.value.group.id) queueRefresh(0)
+    return
+  }
+  // An event of another workspace than the one shown (a switch is on its way) must not end up in this one's data.
+  if (m.group_id != null && data.value.group.id && m.group_id !== data.value.group.id && m.type !== 'group_deleted') return
   const mine = m.actor_id != null && m.actor_id === me.value?.id
   for (const fn of listeners) { try { fn(m) } catch (e) { console.error(e) } }
   switch (m.type) {
-    case 'hello': case 'pong': return
+    case 'pong': return
     case 'notification': return // personal inbox event, handled by stores/inbox.ts
     case 'today_changed': return // my Home "Pinned" tasks (another tab of mine), handled by stores/pinned.ts
     case 'presence_state': {
@@ -221,7 +259,7 @@ function handle(m: ServerEvent) {
       return
     case 'task_deleted':
       if (m.task_id == null) { queueRefresh(); return }
-      if (m.task_id === peekTaskId.value && !mine) { peekTaskId.value = null; toast('This task was deleted') }
+      if (m.task_id === peekTaskId.value) { peekTaskId.value = null; if (!mine) toast('This task was deleted') }
       removeRemoteTask(m.task_id)
       return
     case 'comment':
@@ -281,15 +319,17 @@ function syncPresence() {
   if (key === lastPresence) return
   if (send({ type: 'presence', ...p })) lastPresence = key
 }
-/** Explicit presence override (normally derived from the route + open task automatically). */
-export function setPresence(taskId: number | null, projectId: number | null) {
-  const key = JSON.stringify({ task_id: taskId, project_id: projectId })
-  if (send({ type: 'presence', task_id: taskId, project_id: projectId })) lastPresence = key
-}
 function installWatchers() {
   if (watchersInstalled) return
   watchersInstalled = true
   watch([peekTaskId, activeProjectId], syncPresence)
+  // The session's workspace changed under us (joined by invite, switched in another tab): events come from the old one.
+  watch(() => data.value.group.id, id => {
+    if (!id || (socket && (socketGroup == null || socketGroup === id))) return
+    disconnectRealtime(); connectRealtime()
+  })
+  window.addEventListener('online', wake)
+  document.addEventListener('visibilitychange', wake)
 }
 
 // ---------- outgoing throttles ----------

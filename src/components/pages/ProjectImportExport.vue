@@ -81,10 +81,10 @@ let seq = 0
 function schedule(delay = 350) {
   clearTimeout(timer)
   const mapping = currentMapping()
-  if (!parsed.value || !mapping) { check.value = null; return }
+  const s = ++seq // a check of the previous mapping still on its way no longer counts
+  if (!parsed.value || !mapping) { check.value = null; checking.value = false; return }
+  checking.value = true // also while waiting: the shown result is of another mapping
   timer = setTimeout(async () => {
-    const s = ++seq
-    checking.value = true
     try { const r = await importCsv(props.projectId, csv.value, { mapping, dryRun: true, createLabels: createLabels.value }); if (s === seq) check.value = r }
     catch (err) { if (s === seq) { check.value = null; toast.error(err instanceof Error ? err.message : String(err)) } }
     finally { if (s === seq) checking.value = false }

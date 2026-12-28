@@ -18,14 +18,22 @@ export const completingCycle = ref<Cycle | null>(null)
 
 function fail(e: unknown) { toast.error(e instanceof Error ? e.message : String(e)) }
 
-export const cycleById = computed(() => new Map((data.value.cycles ?? []).map(c => [c.id, c])))
-/** A project's cycles by start date. */
-export const cyclesFor = (projectId: number | null | undefined): Cycle[] =>
-  (data.value.cycles ?? []).filter(c => c.project_id === projectId).sort((a, b) => a.start_date.localeCompare(b.start_date) || a.id - b.id)
+const cycles = computed(() => data.value.cycles) // stable while unchanged (see stores/workspace.ts "derived")
+export const cycleById = computed(() => new Map((cycles.value ?? []).map(c => [c.id, c])))
+const cyclesByProject = computed(() => {
+  const map = new Map<number, Cycle[]>()
+  for (const c of cycles.value ?? []) { const list = map.get(c.project_id); if (list) list.push(c); else map.set(c.project_id, [c]) }
+  for (const list of map.values()) list.sort((a, b) => a.start_date.localeCompare(b.start_date) || a.id - b.id)
+  return map
+})
+const NO_CYCLES: Cycle[] = []
+/** A project's cycles by start date (shared array: don't mutate). */
+export const cyclesFor = (projectId: number | null | undefined): Cycle[] => cyclesByProject.value.get(projectId ?? -1) ?? NO_CYCLES
 /** Cycles tasks can still be added to (not completed). */
 export const openCyclesFor = (projectId: number | null | undefined) => cyclesFor(projectId).filter(c => !c.completed_at)
+const scales = computed(() => data.value.estimate_scales)
 export const estimateScale = (projectId: number | null | undefined): EstimateScale =>
-  (projectId == null ? 'off' : (data.value.estimate_scales?.[String(projectId)] ?? 'off'))
+  (projectId == null ? 'off' : (scales.value?.[String(projectId)] ?? 'off'))
 
 function setCycles(next: Cycle[]) { data.value = { ...data.value, cycles: next } }
 
@@ -56,7 +64,8 @@ export async function completeCycle(id: number, moveTo: number | null) {
   } catch (e) { fail(e) }
 }
 export async function setEstimateScale(projectId: number, scale: EstimateScale) {
-  const before = data.value.estimate_scales ?? {}
-  data.value = { ...data.value, estimate_scales: { ...before, [String(projectId)]: scale } }
-  try { await put(`/projects/${projectId}/estimates`, { scale }) } catch (e) { data.value = { ...data.value, estimate_scales: before }; fail(e) }
+  const before = estimateScale(projectId)
+  const apply = (value: EstimateScale) => { data.value = { ...data.value, estimate_scales: { ...data.value.estimate_scales, [String(projectId)]: value } } }
+  apply(scale)
+  try { await put(`/projects/${projectId}/estimates`, { scale }) } catch (e) { apply(before); fail(e) }
 }

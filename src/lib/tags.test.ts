@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  appendTagToContent, buildTagTree, completeTrailingTag, expandTagToken, extractTags, flattenTagTree, matchesTagRequirements, matchesText,
-  parseQuery, projectTag, snippetParts, tagColor, toggleTagInQuery, completeTrailingProject, matchProjects, projectToken,
+  appendTagToContent, completeTrailingTag, expandTagToken, extractTags, matchesTagRequirements, matchesText,
+  parseQuery, projectTag, snippetParts, tagColor, completeTrailingProject, matchProjects, projectToken,
 } from './tags'
 
 describe('@project tokens', () => {
@@ -85,12 +85,6 @@ describe('query parsing', () => {
     expect(completeTrailingProject('@', 'web')).toBe('@web ')
     expect(completeTrailingProject('#sa', 'web')).toBe('#sa')
   })
-  it('toggles tag tokens', () => {
-    expect(toggleTagInQuery('', 'work')).toBe('#work ')
-    expect(toggleTagInQuery('#work ', 'work')).toBe('')
-    expect(toggleTagInQuery('boiler', 'todo')).toBe('#todo boiler')
-    expect(toggleTagInQuery('#todo boiler #work', 'TODO')).toBe('#work boiler')
-  })
   it('completes the trailing token', () => {
     expect(completeTrailingTag('boiler #sa', 'sanitair')).toBe('boiler #sanitair ')
     expect(completeTrailingTag('#', 'todo')).toBe('#todo ')
@@ -99,26 +93,6 @@ describe('query parsing', () => {
     expect(matchesText('Boiler service Q3', 'q3 boil')).toBe(true)
     expect(matchesText('Boiler service', 'boiler roof')).toBe(false)
     expect(matchesText('anything', '  ')).toBe(true)
-  })
-})
-
-describe('tag tree', () => {
-  it('nests by slash with implicit parents and branch totals', () => {
-    const tree = buildTagTree([['work/client/acme', 'todo'], ['work'], ['work/client', 'work/client/acme'], ['a/b']])
-    const work = tree.find(n => n.tag === 'work')!
-    expect(work.own).toBe(1)
-    expect(work.total).toBe(3)
-    expect(work.children[0].tag).toBe('work/client')
-    expect(work.children[0].total).toBe(2)
-    expect(work.children[0].children[0]).toMatchObject({ tag: 'work/client/acme', name: 'acme', own: 2, depth: 2 })
-    const a = tree.find(n => n.tag === 'a')!
-    expect(a).toMatchObject({ own: 0, total: 1 })
-    expect(tree[0].tag).toBe('work') // biggest branch first
-  })
-  it('flattens depth-first and hides collapsed branches', () => {
-    const tree = buildTagTree([['x/y/z'], ['w']])
-    expect(flattenTagTree(tree).map(n => n.tag)).toEqual(['w', 'x', 'x/y', 'x/y/z'])
-    expect(flattenTagTree(tree, new Set(['x'])).map(n => n.tag)).toEqual(['w', 'x'])
   })
 })
 

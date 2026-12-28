@@ -4,7 +4,7 @@ import { FoldHorizontal, KanbanSquare, MoreHorizontal, Plus, Triangle } from '@l
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { isClosedCategory } from '@/lib/meta'
 import type { GroupBy } from '@/lib/types'
-import { activeProject, assigneePeople, canAdminProject, canEdit, createTask, data, filters, viewGroupBy, isFreshTask, newTask, peekTaskId, tempIdOf, viewTasks } from '@/stores/workspace'
+import { activeProject, allLabels, assigneePeople, canAdminProject, canEdit, createTask, filters, viewGroupBy, newTask, peekTaskId, projectHasTasks, tempIdOf, viewTasks } from '@/stores/workspace'
 import { RENDER_PAGE, useRenderLimit } from './renderLimit'
 import { placeState, statesFor } from '@/stores/states'
 import { cyclesFor, estimateScale } from '@/stores/cycles'
@@ -16,19 +16,19 @@ import { groupTasks, type TaskGroup } from './grouping'
 import { useKeyReorder } from './dragReorder'
 import { useBoardDrag } from './boardDrag'
 import GroupIcon from './GroupIcon.vue'
+import BoardCard from './BoardCard.vue'
 import BoardCardBody from './BoardCardBody.vue'
-import TaskContextMenu from './TaskContextMenu.vue'
 
 const effectiveGroupBy = computed<GroupBy>(() => (viewGroupBy.value === 'none' ? 'status' : viewGroupBy.value))
 const states = computed(() => statesFor(activeProject.value?.id))
-const groups = computed(() => groupTasks(viewTasks.value, effectiveGroupBy.value, { members: assigneePeople.value, labels: data.value.labels, states: states.value, cycles: cyclesFor(activeProject.value?.id) }))
+const groups = computed(() => groupTasks(viewTasks.value, effectiveGroupBy.value, { members: assigneePeople.value, labels: allLabels.value, states: states.value, cycles: cyclesFor(activeProject.value?.id) }))
 // Render at most 20 cards per column (+ "Show more"); filters/search still see every task.
 const limit = useRenderLimit(() => [activeProject.value?.id, effectiveGroupBy.value, JSON.stringify(filters)])
 const showPoints = computed(() => estimateScale(activeProject.value?.id) !== 'off')
 // Workflow states are editable right on the board (project admins): header menu + "Add column".
 const manageStates = computed(() => effectiveGroupBy.value === 'status' && canAdminProject(activeProject.value?.id))
 const renamingId = ref<string | null>(null)
-const projectEmpty = computed(() => activeProject.value != null && !data.value.tasks.some(t => t.project_id === activeProject.value!.id))
+const projectEmpty = computed(() => activeProject.value != null && !projectHasTasks.value)
 
 // Done/Cancelled start collapsed and remember whatever the user does with them (status columns only —
 // other group-by modes reset each visit since their column set varies per project).
@@ -160,20 +160,8 @@ function columnDropSide(groupId: string): 'before' | 'after' | null {
             <div v-if="cards.placeholderBefore(group, task)" class="board-drop-preview mb-2 rounded-md border border-dashed border-primary/60 bg-card p-2.5 text-[13px]" inert aria-hidden="true">
               <BoardCardBody :task="cards.dragTask.value!" />
             </div>
-            <TaskContextMenu :task="task">
-              <div
-                class="mb-2 cursor-pointer select-none rounded-md border bg-card p-2.5 text-[13px] shadow-xs transition-shadow hover:border-foreground/15"
-                :class="[peekTaskId === task.id && '!border-primary/70 bg-selected', cards.dragId.value === task.id && 'hidden', cards.settlingId.value === task.id && 'opacity-0',
-                  cards.armedId.value === task.id && 'shadow-md ring-2 ring-primary/40', isFreshTask(task.id) && 'row-fresh']"
-                :data-board-card="task.id"
-                @pointerdown="cards.onPointerDown($event, task)"
-                @touchmove="cards.onTouchMove"
-                @dragstart.prevent
-                @click="peekTaskId = task.id"
-              >
-                <BoardCardBody :task="task" />
-              </div>
-            </TaskContextMenu>
+            <BoardCard :task="task" :open="peekTaskId === task.id" :dragging="cards.dragId.value === task.id" :settling="cards.settlingId.value === task.id" :armed="cards.armedId.value === task.id"
+              @open="peekTaskId = task.id" @press="cards.onPointerDown($event, task)" @touch="cards.onTouchMove" />
           </template>
           <div v-if="cards.placeholderAtEnd(group)" class="board-drop-preview mb-2 rounded-md border border-dashed border-primary/60 bg-card p-2.5 text-[13px]" inert aria-hidden="true">
             <BoardCardBody :task="cards.dragTask.value!" />

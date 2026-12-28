@@ -1,11 +1,11 @@
-import { nextTick, ref, type Ref } from 'vue'
+import { nextTick, onScopeDispose, ref, type Ref } from 'vue'
 import { between } from '@/lib/meta'
 import { reducedMotion } from '@/lib/motion'
 import type { Task, TaskPatch } from '@/lib/types'
-import { canEdit, updateTask } from '@/stores/workspace'
+import { canEdit, taskById, updateTask } from '@/stores/workspace'
 import { groupPatch, type TaskGroup } from './grouping'
 
-/** Where a dragged card lands: in front of `beforeId`, else right after `afterId`, else at the end of the group. */
+/** Where a dragged card (or List row) lands: in front of `beforeId`, else right after `afterId`, else at the end of the group. */
 export interface DropSpot { groupId: string; beforeId: number | null; afterId: number | null }
 
 /**
@@ -15,7 +15,9 @@ export interface DropSpot { groupId: string; beforeId: number | null; afterId: n
 export function dropPatch(group: TaskGroup, task: Task, spot: DropSpot): TaskPatch | null {
   const siblings = group.tasks.filter(t => t.id !== task.id)
   let at = siblings.length
-  if (spot.beforeId != null) at = siblings.findIndex(t => t.id === spot.beforeId)
+  // In front of itself (the List's hint over its own row) = in front of whatever follows it now.
+  const beforeId = spot.beforeId === task.id ? group.tasks[group.tasks.findIndex(t => t.id === task.id) + 1]?.id ?? null : spot.beforeId
+  if (beforeId != null) at = siblings.findIndex(t => t.id === beforeId)
   else if (spot.afterId != null) at = siblings.findIndex(t => t.id === spot.afterId) + 1
   if (at < 0 || (spot.afterId != null && at === 0)) return null // neighbour vanished mid-drag (live update)
   const patch = groupPatch(group, task)
@@ -242,7 +244,7 @@ export function useBoardDrag(root: Ref<HTMLElement | null>, groups: () => TaskGr
   function swallowClick(e: Event) { e.preventDefault(); e.stopPropagation() }
 
   function drop(commit: boolean) {
-    const task = press!.task
+    const task = taskById.value.get(press!.task.id) ?? press!.task // as it is now: it may have changed mid-drag
     const target = spot.value
     release()
     if (commit && target) {
@@ -292,6 +294,9 @@ export function useBoardDrag(root: Ref<HTMLElement | null>, groups: () => TaskGr
     root.value?.removeEventListener('scroll', updateSpot, true)
     document.documentElement.classList.remove('board-dragging')
   }
+
+  // The view can go away mid-drag (keys 1–5, a live project deletion): no card may keep hanging over the page.
+  onScopeDispose(() => { release(); ghost?.wrap.remove(); ghost = null; dragId.value = null })
 
   const placeholderBefore = (group: TaskGroup, task: Task) =>
     dragId.value != null && spot.value?.groupId === group.id && spot.value.beforeId === task.id

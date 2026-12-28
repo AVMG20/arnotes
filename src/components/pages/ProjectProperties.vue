@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { confirmDialog } from '@/lib/confirm'
-import { computed, nextTick, reactive } from 'vue'
+import { computed, nextTick, reactive, ref } from 'vue'
 import {
   CalendarClock, CalendarDays, CircleDot, ChevronDown, ChevronUp, Flag, GripVertical, Hash, IterationCw, Link2 as LinkIcon, ListChecks, Lock, Plus, SquareCheck, Tag, Timer, Trash2, Triangle, Type, UserRound,
 } from '@lucide/vue'
@@ -12,7 +12,8 @@ import { Switch } from '@/components/ui/switch'
 import WorkspaceSelect from '@/components/WorkspaceSelect.vue'
 import { useKeyReorder } from '@/components/views/dragReorder'
 import { mergeVisibleOrder, moveKey } from '@/lib/propertyOrder'
-import type { Field, FieldKind } from '@/lib/types'
+import type { Field, FieldKind, FieldOption } from '@/lib/types'
+import { newId } from '@/lib/id'
 import { FIELD_KINDS, PALETTE } from '@/lib/meta'
 import { createField, cyclesEnabledFor, data, deleteField, hiddenPropertiesFor, propertiesFor, setCyclesEnabled, setPropertyHidden, setPropertyOrder, updateField } from '@/stores/workspace'
 import { estimateScale, setEstimateScale } from '@/stores/cycles'
@@ -74,38 +75,47 @@ function onGripKey(e: KeyboardEvent, key: string) {
 
 // ---------- add / edit custom properties ----------
 const draft = reactive({ name: '', kind: 'text' as FieldKind })
+const adding = ref(false)
 async function addProperty() {
-  if (!draft.name.trim()) return
+  if (!draft.name.trim() || adding.value) return
+  adding.value = true
   const options = draft.kind === 'select' || draft.kind === 'multi_select'
-    ? [{ id: crypto.randomUUID(), label: 'Option 1', color: PALETTE[0] }, { id: crypto.randomUUID(), label: 'Option 2', color: PALETTE[1] }]
+    ? [{ id: newId(), label: 'Option 1', color: PALETTE[0] }, { id: newId(), label: 'Option 2', color: PALETTE[1] }]
     : undefined
   const created = await createField(props.projectId, { name: draft.name.trim(), kind: draft.kind, options })
+  adding.value = false
   if (created) { draft.name = ''; draft.kind = 'text' }
 }
 
-function renameField(field: Field, value: string) {
-  const name = value.trim()
+function renameField(field: Field, input: HTMLInputElement) {
+  const name = input.value.trim()
   if (name && name !== field.name) updateField(field.id, { name })
+  else input.value = field.name
 }
 function removeField(field: Field) {
   void confirmDialog({ title: `Delete property "${field.name}"?`, description: 'This removes its value from every task. This cannot be undone.', confirmLabel: 'Delete property' }).then(ok => { if (ok) void deleteField(field.id) })
 }
 
-function addOption(field: Field) {
-  const options = [...field.options, { id: crypto.randomUUID(), label: `Option ${field.options.length + 1}`, color: PALETTE[field.options.length % PALETTE.length] }]
-  updateField(field.id, { name: field.name, options })
+// The whole list is saved each time, so a change made while the previous one is under way (a label left by
+// clicking "Add option") must build on that one, and go out after it.
+const optionSaves = new Map<number, { options: FieldOption[]; done: Promise<unknown> }>()
+function changeOptions(field: Field, change: (options: FieldOption[]) => FieldOption[]) {
+  const before = optionSaves.get(field.id)
+  const options = change(before?.options ?? field.options)
+  const done = Promise.resolve(before?.done).then(() => updateField(field.id, { name: fieldName(field), options }))
+  const save = { options, done }
+  optionSaves.set(field.id, save)
+  void done.finally(() => { if (optionSaves.get(field.id) === save) optionSaves.delete(field.id) })
 }
-function renameOption(field: Field, id: string, value: string) {
-  const label = value.trim()
-  if (!label) return
-  updateField(field.id, { name: field.name, options: field.options.map(o => (o.id === id ? { ...o, label } : o)) })
+const fieldName = (field: Field) => data.value.fields.find(f => f.id === field.id)?.name ?? field.name
+const addOption = (field: Field) => changeOptions(field, list => [...list, { id: newId(), label: `Option ${list.length + 1}`, color: PALETTE[list.length % PALETTE.length] }])
+function renameOption(field: Field, option: FieldOption, input: HTMLInputElement) {
+  const label = input.value.trim()
+  if (label && label !== option.label) changeOptions(field, list => list.map(o => (o.id === option.id ? { ...o, label } : o)))
+  else input.value = option.label
 }
-function recolorOption(field: Field, id: string, color: string) {
-  updateField(field.id, { name: field.name, options: field.options.map(o => (o.id === id ? { ...o, color } : o)) })
-}
-function removeOption(field: Field, id: string) {
-  updateField(field.id, { name: field.name, options: field.options.filter(o => o.id !== id) })
-}
+const recolorOption = (field: Field, id: string, color: string) => changeOptions(field, list => list.map(o => (o.id === id ? { ...o, color } : o)))
+const removeOption = (field: Field, id: string) => changeOptions(field, list => list.filter(o => o.id !== id))
 </script>
 
 <template>
@@ -125,7 +135,7 @@ function removeOption(field: Field, id: string) {
         <template v-if="entry.kind === 'field'">
           <component :is="KIND_ICON[entry.field.kind]" class="size-3.5 shrink-0 text-faint" />
           <input :value="entry.field.name" class="h-7 min-w-0 flex-1 rounded bg-transparent px-1 text-[13px] outline-none focus:bg-accent"
-            @keydown.enter.prevent="($event.target as HTMLInputElement).blur()" @blur="renameField(entry.field, ($event.target as HTMLInputElement).value)" />
+            @keydown.enter.prevent="($event.target as HTMLInputElement).blur()" @blur="renameField(entry.field, $event.target as HTMLInputElement)" />
           <span class="shrink-0 text-[11px] text-faint">{{ FIELD_KINDS.find(k => k.id === entry.field.kind)?.label }}</span>
 
           <Popover v-if="entry.field.kind === 'select' || entry.field.kind === 'multi_select'">
@@ -143,7 +153,7 @@ function removeOption(field: Field, id: string) {
                   </PopoverContent>
                 </Popover>
                 <input :value="opt.label" class="h-6 min-w-0 flex-1 rounded bg-transparent px-1 text-xs outline-none focus:bg-accent"
-                  @keydown.enter.prevent="($event.target as HTMLInputElement).blur()" @blur="renameOption(entry.field, opt.id, ($event.target as HTMLInputElement).value)" />
+                  @keydown.enter.prevent="($event.target as HTMLInputElement).blur()" @blur="renameOption(entry.field, opt, $event.target as HTMLInputElement)" />
                 <button type="button" class="grid size-5 shrink-0 place-items-center rounded text-faint hover:text-destructive" @click="removeOption(entry.field, opt.id)">
                   <Trash2 class="size-3" />
                 </button>
@@ -191,7 +201,7 @@ function removeOption(field: Field, id: string) {
         <Label class="text-xs text-muted-foreground">Type</Label>
         <WorkspaceSelect v-model="draft.kind" size="md" label="Type" :options="FIELD_KINDS.map(k => ({ value: k.id, label: k.label }))" />
       </div>
-      <Button class="h-9" :disabled="!draft.name.trim()" @click="addProperty">Add property</Button>
+      <Button class="h-9" :disabled="!draft.name.trim() || adding" @click="addProperty">Add property</Button>
     </div>
   </fieldset>
 </template>

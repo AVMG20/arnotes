@@ -3,6 +3,7 @@ import { toast } from 'vue-sonner'
 import { api, get, put } from '@/lib/api'
 import type { Task, TodayPin } from '@/lib/types'
 import { isClosed, todayISO } from '@/lib/meta'
+import { isTyping, overlayOpen } from '@/lib/keyboard'
 import { listMotion } from '@/lib/motion'
 import { hoveredPinTask, pinnedList } from '@/lib/pinned'
 import { connected, data, me, taskById } from '@/stores/workspace'
@@ -55,14 +56,9 @@ export function togglePin(taskId: number) {
 }
 
 // ---------- `T` on a hovered task row ----------
-function typing(target: EventTarget | null) {
-  const el = target as HTMLElement | null
-  return !!el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))
-}
 /** Handled here when a task row is under the pointer; otherwise views may use `t` for their focused row. */
 export function pinHoveredOnKey(e: KeyboardEvent) {
-  if (e.key.toLowerCase() !== 't' || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented || typing(e.target)) return false
-  if (document.querySelector('[role=menu], [role=dialog]')) return false
+  if (e.key.toLowerCase() !== 't' || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented || isTyping(e.target) || overlayOpen()) return false
   const id = hoveredPinTask()
   if (id == null) return false
   e.preventDefault()

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ProjectState, Task } from '@/lib/types'
 
-vi.mock('@/stores/workspace', () => ({ canEdit: { value: true }, updateTask: vi.fn() }))
+vi.mock('@/stores/workspace', () => ({ canEdit: { value: true }, taskById: { value: new Map() }, updateTask: vi.fn() }))
 const { dropPatch } = await import('./boardDrag')
 const { groupTasks } = await import('./grouping')
 
@@ -27,6 +27,10 @@ describe('dropPatch', () => {
   it('skips a drop where the card already is', () => {
     expect(dropPatch(todo, tasks[1], { groupId: todo.id, beforeId: 3, afterId: 1 })).toBeNull()
     expect(dropPatch(todo, tasks[2], { groupId: todo.id, beforeId: null, afterId: 2 })).toBeNull()
+  })
+
+  it('takes "in front of itself" (a List row hovering its own slot) as staying put', () => {
+    for (const t of tasks.slice(0, 3)) expect(dropPatch(todo, t, { groupId: todo.id, beforeId: t.id, afterId: null })).toBeNull()
   })
 
   it('moves into another column with its state', () => {

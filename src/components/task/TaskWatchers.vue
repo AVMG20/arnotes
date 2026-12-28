@@ -40,12 +40,13 @@ const off = onServerEvent(m => { if (m.type === 'watchers_changed' && m.task_id 
 onUnmounted(off)
 
 async function set(memberId: number, on: boolean) {
+  const taskId = props.task.id
   const before = ids.value
   ids.value = on ? [...before, memberId] : before.filter(id => id !== memberId)
   try {
-    const r = on ? await put<{ member_ids: number[] }>(`/tasks/${props.task.id}/watchers/${memberId}`) : await del(`/tasks/${props.task.id}/watchers/${memberId}`)
-    if (r) ids.value = r.member_ids
-  } catch (e) { ids.value = before; toast.error(e instanceof Error ? e.message : String(e)) }
+    const r = on ? await put<{ member_ids: number[] }>(`/tasks/${taskId}/watchers/${memberId}`) : await del(`/tasks/${taskId}/watchers/${memberId}`)
+    if (r && taskId === props.task.id) ids.value = r.member_ids // the panel may show another task by now
+  } catch (e) { if (taskId === props.task.id) ids.value = before; toast.error(e instanceof Error ? e.message : String(e)) }
 }
 function toggleMe() {
   if (me.value) set(me.value.id, !watching.value)

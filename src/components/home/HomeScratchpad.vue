@@ -1,16 +1,18 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Check } from '@lucide/vue'
-import RichEditor from '@/components/editor/RichEditor.vue'
-import { get, put } from '@/lib/api'
+import { scratchpadSaves } from '@/components/home/scratchpadSaves'
+import { get } from '@/lib/api'
+import { lazy } from '@/lib/lazy'
 import { data } from '@/stores/workspace'
 
 /*
  * Home "Notes" card: a personal scratchpad (lists, checklists, bold; Markdown shortcuts like "- ", "1. ",
  * "[ ] "). No toolbar row: formatting comes from the selection bubble only (`:toolbar="false"`).
  * Server-side per member + workspace (GET/PUT /me/scratchpad, scratchpad.rs), autosaved ~600 ms
- * after the last keystroke, flushed when leaving Home.
+ * after the last keystroke, flushed when leaving Home or the page; a failed save is kept and retried (scratchpadSaves.ts).
  */
+const RichEditor = lazy(() => import('@/components/editor/RichEditor.vue'), { loading: () => h('p', { class: 'py-1 text-xs text-faint' }, 'Loading…'), delay: 0, reload: false })
 const content = ref('')
 const loaded = ref(false)
 const state = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
@@ -21,14 +23,18 @@ let savedTimer: ReturnType<typeof setTimeout> | undefined
 async function load(groupId: number) {
   loaded.value = false
   try {
+    await scratchpadSaves.idle(groupId) // don't read back the text from before a save still on its way
     const r = await get<{ content: string }>('/me/scratchpad')
     if (groupId !== data.value.group.id) return
-    content.value = r.content
+    const unsaved = scratchpadSaves.unsaved(groupId)
+    content.value = unsaved?.content ?? r.content
+    state.value = 'idle'
     loaded.value = true
+    if (unsaved) scratchpadSaves.retry(groupId)
   } catch { state.value = 'error' }
 }
 watch(() => data.value.group.id, (id, old) => {
-  if (old && pending) void flush()
+  if (old && pending) flush()
   if (id) void load(id)
 }, { immediate: true })
 
@@ -39,21 +45,36 @@ function onInput(value: string) {
   clearTimeout(timer)
   timer = setTimeout(flush, 600)
 }
-async function flush() {
+function flush() {
   clearTimeout(timer)
   const job = pending
   if (!job) return
   pending = null
-  // A save meant for a workspace I already left would land in the new one (the session's active group).
-  if (job.groupId !== data.value.group.id) return
-  state.value = 'saving'
+  if (job.groupId === data.value.group.id) state.value = 'saving'
   clearTimeout(savedTimer)
-  try {
-    await put('/me/scratchpad', { content: job.value })
-    if (!pending) { state.value = 'saved'; savedTimer = setTimeout(() => { if (state.value === 'saved') state.value = 'idle' }, 2000) }
-  } catch { state.value = 'error' }
+  scratchpadSaves.save(job.groupId, { content: job.value })
 }
-onBeforeUnmount(() => { void flush(); clearTimeout(savedTimer) })
+const offSettled = scratchpadSaves.onSettled(({ id, ok }) => {
+  if (id !== data.value.group.id) return
+  if (!ok) { state.value = 'error'; return }
+  if (pending || scratchpadSaves.unsaved(id)) return
+  state.value = 'saved'
+  clearTimeout(savedTimer)
+  savedTimer = setTimeout(() => { if (state.value === 'saved') state.value = 'idle' }, 2000)
+})
+const onHidden = () => { if (document.hidden) flush() }
+// Capturing: the text reaches the queue before its own unload handlers run (saveOnUnload).
+onMounted(() => {
+  window.addEventListener('beforeunload', flush, true)
+  window.addEventListener('pagehide', flush, true)
+  document.addEventListener('visibilitychange', onHidden)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('beforeunload', flush, true)
+  window.removeEventListener('pagehide', flush, true)
+  document.removeEventListener('visibilitychange', onHidden)
+  flush(); offSettled(); clearTimeout(savedTimer)
+})
 </script>
 
 <template>

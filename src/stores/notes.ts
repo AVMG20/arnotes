@@ -1,19 +1,19 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { ApiError, del, get, patch, post } from '@/lib/api'
-import { buildExportFiles, downloadFile, mapLimit, noteFileName, noteMarkdown } from '@/lib/noteExport'
+import { createSaveQueue, saveOnUnload } from '@/lib/editor/saveQueue'
 import { runSearch, segmentsToMarked } from '@/lib/search'
 import { makeZip } from '@/lib/zip'
 import { projectTag } from '@/lib/tags'
 import type { Note, NotePatch, NoteSearchHit, NoteSummary, NoteUpload, NoteVisibility } from '@/lib/types'
-import { connected, data, me, navigate, offerUndo, project, route } from '@/stores/workspace'
+import { connected, data, isEmployee, me, navigate, offerUndo, project, route } from '@/stores/workspace'
 import { onServerEvent } from '@/stores/realtime'
 
 /*
  * Notes (knowledge base) — backend: server/src/notes.rs, contract: docs/NOTES_SPEC.md §2.
  * The list holds `NoteSummary`s only; the open note's full content is loaded by NoteEditor.
  * Realtime `note` events patch the list and are re-published on `remoteNote` so the open editor
- * can decide whether to reload (it doesn't while I'm editing).
+ * can decide whether to reload (it doesn't while I'm editing). Autosaves go through `noteSaves`.
  */
 /** List view: all notes · mine (written by me, the default) · shared (visible to others) · pinned · shared with one project. Trash is its own route. */
 export type NotesScope = 'all' | 'mine' | 'shared' | 'pinned' | `project:${number}`
@@ -34,9 +34,15 @@ watch(notesScope, v => writePref(SCOPE_KEY, v))
 export const trash = shallowRef<NoteSummary[]>([])
 export const trashLoading = ref(false)
 let trashLoaded = false
+let trashSeq = 0
 
-/** Latest realtime change: `{id, note}` or `{id, deleted}` (+ whether I caused it). */
-export const remoteNote = shallowRef<{ id: number; note?: NoteSummary; deleted?: boolean; mine: boolean; at: number } | null>(null)
+/**
+ * Latest realtime change: `{id, note}` or `{id, deleted}` (+ whether I caused it, here or elsewhere). `deleted` also
+ * precedes `note` when the audience changed, so it means "check"; notes deleted in this tab are left out.
+ */
+export const remoteNote = shallowRef<{ id: number; note?: NoteSummary; deleted?: boolean; mine: boolean } | null>(null)
+/** Notes deleted in this tab: their own echo isn't news. */
+const deletedHere = new Set<number>()
 
 function readPref(key: string, fallback: string) { try { return localStorage.getItem(key) ?? fallback } catch { return fallback } }
 function writePref(key: string, value: string) { try { localStorage.setItem(key, value) } catch { /* private mode */ } }
@@ -48,7 +54,11 @@ const summaryOf = (n: NoteSummary | Note): NoteSummary => {
 }
 export const noteById = computed(() => new Map(notes.value.map(n => [n.id, n])))
 /** Every tag on a visible note (for `#` autocomplete and prefix expansion). */
-export const knownTags = computed(() => [...new Set(notes.value.flatMap(n => n.tags))].sort())
+export const knownTags = computed<string[]>(old => {
+  const tags = [...new Set(notes.value.flatMap(n => n.tags))].sort()
+  // The same array while only texts change (every autosave does): what filters by tag needn't run again.
+  return old && old.length === tags.length && tags.every((t, i) => t === old[i]) ? old : tags
+})
 /** Project names as tags (`#website-refresh`), so a note can be filed under a project by typing `#`. */
 export const projectTagHints = computed(() => {
   const hints: Record<string, string> = {}
@@ -80,7 +90,9 @@ export async function loadNotes() {
   try {
     const list = await get<NoteSummary[]>('/notes')
     if (seq !== loadSeq) return
-    notes.value = list
+    // A save that finished while the list was on its way is newer than the list.
+    const known = noteById.value
+    notes.value = list.map(n => { const cur = known.get(n.id); return cur && cur.updated_at > n.updated_at ? cur : n })
     notesLoaded.value = true
     loadedGroup = data.value.group.id
   } catch (e) {
@@ -91,15 +103,24 @@ export async function loadNotes() {
 export function ensureNotes() {
   if (!notesLoaded.value || loadedGroup !== data.value.group.id) return loadNotes()
 }
-// Workspace switch → other notes; reconnect → we may have missed events.
+/** Drops everything loaded, including lists still on their way. */
+function reset() {
+  loadSeq++; trashSeq++
+  notes.value = []; trash.value = []; notesLoaded.value = false; notesLoading.value = false; trashLoaded = false
+}
+// Workspace switch → other notes, loaded when they are looked at (a Client may not even ask for them).
 watch(() => data.value.group.id, (id, old) => {
   if (!old || id === old) return
-  notes.value = []; trash.value = []; trashLoaded = false; notesLoaded.value = false
+  reset()
   notesQuery.value = ''
-  if (id) void loadNotes()
+  if (id && isEmployee.value && route.value.name === 'notes') void loadNotes()
 })
-watch(connected, (v, old) => { if (v && old === false && notesLoaded.value) void loadNotes() })
-watch(me, v => { if (!v) { notes.value = []; trash.value = []; notesLoaded.value = false; trashLoaded = false } })
+// Reconnect → we may have missed events, and saves that failed can go out now.
+watch(connected, (v, old) => {
+  if (!v || old !== false) return
+  if (notesLoaded.value) void loadNotes()
+  noteSaves.retry()
+})
 
 // ---------- CRUD ----------
 export async function createNote(input: { title?: string; content?: string; visibility?: NoteVisibility; project_id?: number | null } = {}) {
@@ -120,9 +141,10 @@ export const focusTitleOf = ref<number | null>(null)
 
 export const fetchNote = (id: number) => get<Note>(`/notes/${id}`)
 
-// ---------- export as Markdown ----------
+// ---------- export as Markdown (lib/noteExport.ts, loaded on use: it brings the Markdown parser) ----------
 /** Downloads one note as `<title>.md` (what the editor holds now, unsaved edits included). */
-export function exportNote(n: { title: string; content: string }) {
+export async function exportNote(n: { title: string; content: string }) {
+  const { downloadFile, noteFileName, noteMarkdown } = await import('@/lib/noteExport')
   downloadFile(noteFileName(n.title), noteMarkdown(n, { origin: location.origin }), 'text/markdown;charset=utf-8')
 }
 export const exportingNotes = ref(false)
@@ -137,6 +159,7 @@ export async function exportAllNotes() {
   exportingNotes.value = true
   const toastId = toast.loading(`Exporting ${list.length} note${list.length === 1 ? '' : 's'}…`)
   try {
+    const { buildExportFiles, downloadFile, mapLimit } = await import('@/lib/noteExport')
     let done = 0
     const fetched = await mapLimit(list, 6, async n => {
       try { return await fetchNote(n.id) } catch { return null } finally { toast.loading(`Exporting notes… ${++done}/${list.length}`, { id: toastId }) }
@@ -153,33 +176,51 @@ export async function exportAllNotes() {
   } finally { exportingNotes.value = false }
 }
 
-/** PATCH; updates the list summary; throws on failure (the editor shows the save state). */
+/** PATCHes under way per note, to tell this tab's own echo from a change I made elsewhere (`updated_at` has 1 s resolution). */
+const saving = new Map<number, number>()
+/** PATCH; updates the list summary; throws on failure. Text edits go through `noteSaves`. */
 export async function saveNote(id: number, changes: NotePatch) {
-  const note = await patch<Note>(`/notes/${id}`, changes)
-  const current = noteById.value.get(id)
-  if (!current || note.updated_at >= current.updated_at) upsert(summaryOf(note))
-  return note
-}
-/** Same PATCH via `fetch(keepalive)` so it survives page unload. */
-export function saveNoteOnUnload(id: number, changes: NotePatch) {
+  saving.set(id, (saving.get(id) ?? 0) + 1)
   try {
-    void fetch(`/api/notes/${id}`, {
-      method: 'PATCH', credentials: 'include', keepalive: true,
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(changes),
-    })
-  } catch { /* best effort */ }
+    const note = await patch<Note>(`/notes/${id}`, changes)
+    const current = noteById.value.get(id)
+    if (!current || note.updated_at >= current.updated_at) upsert(summaryOf(note))
+    return note
+  } finally {
+    const left = saving.get(id)! - 1
+    if (left) saving.set(id, left); else saving.delete(id)
+  }
 }
+/**
+ * Title / content edits of the note editor: one request per note at a time, kept and sent again when a save
+ * fails, also after the note was closed (lib/editor/saveQueue.ts).
+ */
+export const noteSaves = createSaveQueue<NotePatch, Note>({
+  send: saveNote,
+  retryable: e => !(e instanceof ApiError) || e.status >= 500 || [401, 408, 429].includes(e.status),
+  retryDelays: [3_000, 10_000, 30_000],
+})
+noteSaves.onSettled(o => { if (!o.ok && o.first) fail(o.error) })
+saveOnUnload(noteSaves, id => `/api/notes/${id}`)
+// Unsaved text outlives an expired session, not a switch to someone else's account.
+let savesOf: number | null = null
+watch(() => me.value?.id ?? null, id => {
+  if (id === null) { reset(); return }
+  if (savesOf !== null && savesOf !== id) noteSaves.clear()
+  savesOf = id
+}, { immediate: true })
 
 export async function setPinned(id: number, pinned: boolean) {
-  const before = noteById.value.get(id)
-  if (before) upsert({ ...before, pinned })
-  try { return await saveNote(id, { pinned }) } catch (e) { if (before) upsert(before); fail(e) }
+  const show = (value: boolean) => { const n = noteById.value.get(id); if (n) upsert({ ...n, pinned: value }) }
+  show(pinned)
+  try { return await saveNote(id, { pinned }) } catch (e) { show(!pinned); fail(e) }
 }
 
 /** Soft delete with an undo toast (6 s, also Ctrl/Cmd+Z). */
 export async function deleteNote(id: number) {
   const before = noteById.value.get(id)
   drop(id)
+  deletedHere.add(id)
   try {
     await del(`/notes/${id}`)
     const title = before?.title || 'Untitled'
@@ -187,6 +228,7 @@ export async function deleteNote(id: number) {
     if (trashLoaded) void loadTrash()
     return true
   } catch (e) {
+    deletedHere.delete(id)
     if (before) upsert(before)
     fail(e)
     return false
@@ -195,6 +237,7 @@ export async function deleteNote(id: number) {
 export async function restoreNote(id: number) {
   try {
     const note = await post<Note>(`/notes/${id}/restore`)
+    deletedHere.delete(id)
     upsert(summaryOf(note))
     trash.value = trash.value.filter(n => n.id !== id)
     toast.success('Note restored')
@@ -202,8 +245,12 @@ export async function restoreNote(id: number) {
   } catch (e) { fail(e); return null }
 }
 export async function loadTrash() {
+  const seq = ++trashSeq
   trashLoading.value = !trashLoaded
-  try { trash.value = await get<NoteSummary[]>('/notes/trash'); trashLoaded = true } catch (e) { fail(e) } finally { trashLoading.value = false }
+  try {
+    const list = await get<NoteSummary[]>('/notes/trash')
+    if (seq === trashSeq) { trash.value = list; trashLoaded = true }
+  } catch (e) { if (seq === trashSeq) fail(e) } finally { if (seq === trashSeq) trashLoading.value = false }
 }
 export async function purgeNote(id: number) {
   const before = trash.value
@@ -249,7 +296,7 @@ onServerEvent(m => {
       if (gone.size) {
         notes.value = notes.value.filter(n => !gone.has(n.id))
         const r = route.value
-        if (r.name === 'notes' && r.noteId != null && gone.has(r.noteId)) remoteNote.value = { id: r.noteId, deleted: true, mine: false, at: Date.now() }
+        if (r.name === 'notes' && r.noteId != null && gone.has(r.noteId)) remoteNote.value = { id: r.noteId, deleted: true, mine: false }
       }
     }
     if (notesLoaded.value) void loadNotes()
@@ -258,18 +305,19 @@ onServerEvent(m => {
   }
   if (m.type !== 'note') return
   const mine = m.actor_id != null && m.actor_id === me.value?.id
-  const at = Date.now()
   if (m.deleted) {
     const id = m.id ?? m.note?.id
     if (id == null) return
     drop(id)
-    remoteNote.value = { id, deleted: true, mine, at }
+    if (!deletedHere.has(id)) remoteNote.value = { id, deleted: true, mine }
   } else if (m.note) {
     const current = noteById.value.get(m.note.id)
-    // Own echoes only when strictly newer (another tab); nothing older than what we have.
-    if (!current || (mine ? m.note.updated_at > current.updated_at : m.note.updated_at >= current.updated_at)) upsert(m.note)
+    // Nothing older than what we have. The echo of a save this tab is making must be strictly newer; my other
+    // tabs' changes count, also a pin, which leaves `updated_at` alone.
+    const echo = mine && saving.has(m.note.id)
+    if (!current || (echo ? m.note.updated_at > current.updated_at : m.note.updated_at >= current.updated_at)) upsert(m.note)
     if (trash.value.some(n => n.id === m.note!.id)) trash.value = trash.value.filter(n => n.id !== m.note!.id)
-    remoteNote.value = { id: m.note.id, note: m.note, mine, at }
+    remoteNote.value = { id: m.note.id, note: m.note, mine }
   }
   if (trashLoaded) { clearTimeout(trashTimer); trashTimer = setTimeout(loadTrash, 300) }
 })

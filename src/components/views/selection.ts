@@ -1,12 +1,13 @@
-import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { isTyping, overlayOpen } from '@/lib/keyboard'
 import { activeProjectId, onTaskIdSwap } from '@/stores/workspace'
 
 /**
  * Multi-select state shared by ListView and TableView (hover checkboxes, shift/ctrl-click,
  * the floating bulk action bar). One module-level Set so both views stay in sync and the
- * bar can be mounted from either.
+ * bar can be mounted from either. The set is replaced, never mutated.
  */
-export const selectedIds = ref(new Set<number>())
+export const selectedIds = shallowRef(new Set<number>())
 const anchorId = ref<number | null>(null)
 
 export function isSelected(id: number) {
@@ -58,9 +59,7 @@ onTaskIdSwap((tempId, realId) => {
 /** Ctrl/Cmd+A selects all visible rows, Esc clears — wired by both List and Table views. */
 export function useSelectAllShortcut(visibleIds: () => number[]) {
   function onKeydown(e: KeyboardEvent) {
-    const active = document.activeElement as HTMLElement | null
-    if (active && (['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) || active.isContentEditable)) return
-    if (document.querySelector('[role=dialog]')) return
+    if (isTyping(document.activeElement) || overlayOpen()) return
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
       e.preventDefault()
       selectAllVisible(visibleIds())

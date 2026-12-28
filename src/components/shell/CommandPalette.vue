@@ -12,13 +12,14 @@ import ProjectDialog from '@/components/ProjectDialog.vue'
 import StatusIcon from '@/components/props/StatusIcon.vue'
 import { get } from '@/lib/api'
 import { taskKey } from '@/lib/meta'
+import { latestTasks } from '@/lib/recentTasks'
 import {
   dropTrailingTag, extractTagChips, groupHits, hasMatch, hasSearchInput, runSearch, suggestTags, trailingTag,
   type SearchHit, type SearchResponse, type SearchScope, type Segment,
 } from '@/lib/search'
 import { tagChipStyle } from '@/lib/tags'
-import { newNote } from '@/stores/notes'
-import { canEdit, commandOpen, dark, data, isEmployee, navigate, newTask, openProject, peekTaskId, project } from '@/stores/workspace'
+import { canEdit, commandOpen, dark, data, isEmployee, navigate, newTask, openProject, peekTaskId, project, taskById } from '@/stores/workspace'
+import { toast } from 'vue-sonner'
 
 /*
  * Global search + command menu (Ctrl/Cmd K, `/`). Server-side search (`/api/search`, debounced,
@@ -81,6 +82,7 @@ watch([text, tags, scope, projectId, exact, limit], ([q, t], old) => {
   if (old && (q !== old[0] || t !== old[1] || scope.value !== old[2])) limit.value = 30
   if (!hasSearchInput(q, t)) { result.value = null; loading.value = false; return }
   loading.value = true
+  failed.value = false
   timer = setTimeout(async () => {
     const mine = (controller = new AbortController())
     try {
@@ -96,10 +98,14 @@ watch([text, tags, scope, projectId, exact, limit], ([q, t], old) => {
 interface Item { id: string; group: string; run: () => void; hit?: SearchHit; icon?: Component; label?: string; hint?: string; tag?: string; projectId?: number }
 const run = (action: () => void) => () => { commandOpen.value = false; action() }
 
+/** The notes store comes with the Notes page's chunk (Markdown export needs the editor's serializer). */
+async function createNote(title: string) {
+  try { await (await import('@/stores/notes')).newNote({ title: title || undefined }) } catch { toast.error('Could not create the note') }
+}
 const commands = computed<Item[]>(() => {
   const list: Item[] = []
   if (canEdit.value) list.push({ id: 'new-task', group: 'Actions', icon: SquarePen, label: 'Create task', hint: 'C', run: run(() => newTask()) })
-  if (isEmployee.value) list.push({ id: 'new-note', group: 'Actions', icon: Plus, label: text.value ? `Create note “${text.value}”` : 'New note', run: run(() => { void newNote({ title: text.value || undefined }) }) })
+  if (isEmployee.value) list.push({ id: 'new-note', group: 'Actions', icon: Plus, label: text.value ? `Create note “${text.value}”` : 'New note', run: run(() => { void createNote(text.value) }) })
   if (canEdit.value) list.push({ id: 'new-project', group: 'Actions', icon: FolderPlus, label: 'Create project', run: run(() => { projectDialog.value = true }) })
   list.push({ id: 'theme', group: 'Actions', icon: dark.value ? Sun : Moon, label: `Switch to ${dark.value ? 'light' : 'dark'} theme`, run: run(() => { dark.value = !dark.value }) })
   list.push(
@@ -112,8 +118,7 @@ const commands = computed<Item[]>(() => {
   return list
 })
 
-const recentTasks = computed<Item[]>(() => [...data.value.tasks]
-  .sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 5)
+const recentTasks = computed<Item[]>(() => latestTasks(data.value.tasks, 5)
   .map(t => ({ id: `recent-${t.id}`, group: 'Recent', run: run(() => { peekTaskId.value = t.id }),
     hit: { type: 'task', id: t.id, task_id: t.id, project_id: t.project_id, key: taskKey(t, project(t.project_id)), title: t.title,
       title_segments: [{ text: t.title, match: false }], snippet_segments: [], updated_at: t.updated_at, typos: 0 } })))
@@ -127,6 +132,7 @@ function openHit(h: SearchHit) {
 
 const searching = computed(() => hasSearchInput(text.value, tags.value))
 const items = computed<Item[]>(() => {
+  if (!commandOpen.value) return []
   if (tagSuggestions.value.length) {
     return tagSuggestions.value.map(t => ({ id: `tag-${t}`, group: 'Tags', tag: t, run: () => addTag(t) }))
   }
@@ -148,7 +154,8 @@ const groups = computed(() => {
   })
   return list
 })
-watch(items, () => { active.value = 0 })
+// Back to the top when the list changed, not when a live update merely refreshed the same rows.
+watch(() => items.value.map(i => i.id).join(), () => { active.value = 0 })
 watch(active, i => nextTick(() => listEl.value?.querySelector(`[data-index="${i}"]`)?.scrollIntoView({ block: 'nearest' })))
 
 function onKeydown(e: KeyboardEvent) {
@@ -173,7 +180,7 @@ const selectedProject = computed(() => project(projectId.value))
 function setScope(s: SearchScope) { scope.value = s; inputEl.value?.focus() }
 
 // ---------- rendering helpers ----------
-const taskOf = (h: SearchHit) => (h.task_id != null ? data.value.tasks.find(t => t.id === h.task_id) : undefined)
+const taskOf = (h: SearchHit) => (h.task_id != null ? taskById.value.get(h.task_id) : undefined)
 const showSnippet = (h: SearchHit) => h.snippet_segments.length > 0 && (hasMatch(h.snippet_segments) || h.type === 'comment')
 const segs = (s: Segment[]) => s
 const multiLine = (h: SearchHit) => showSnippet(h) || (h.type === 'note' && !!h.tags?.length)

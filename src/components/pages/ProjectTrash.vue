@@ -33,6 +33,7 @@ onUnmounted(() => { off(); clearTimeout(timer) })
 async function restore(item: TrashItem) {
   items.value = items.value.filter(i => i !== item)
   await restoreTasks([item.task.id])
+  void load() // back in the list when that failed
 }
 async function purge(item: TrashItem) {
   const ok = await confirmDialog({

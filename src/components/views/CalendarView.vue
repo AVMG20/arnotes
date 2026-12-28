@@ -52,10 +52,17 @@ const sideOpen = ref(true)
 const limit = useRenderLimit(() => [activeProject.value?.id, JSON.stringify(filters), cursor.value])
 
 const dragTask = ref<Task | null>(null)
-function onDragStart(t: Task) { if (canEdit.value) dragTask.value = t }
-function onDrop(day: string) {
-  if (dragTask.value) updateTask(dragTask.value.id, { due_date: day })
+function onDragStart(e: DragEvent, t: Task) {
+  dragTask.value = t
+  if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', taskKey(t, activeProject.value ?? undefined)) }
+}
+function onDragOver(e: DragEvent) { if (dragTask.value) e.preventDefault() } // only our tasks can be dropped, not files or text
+function onDrop(e: DragEvent, day: string) {
+  const task = dragTask.value
   dragTask.value = null
+  if (!task) return
+  e.preventDefault()
+  if (task.due_date !== day) updateTask(task.id, { due_date: day })
 }
 function addOnDay(day: string) {
   if (!canEdit.value || !activeProject.value) return
@@ -118,8 +125,8 @@ function addOnDay(day: string) {
           v-for="day in days" :key="day"
           class="group flex min-h-0 flex-col overflow-hidden border-r border-b p-1 last:border-r-0"
           :class="day.slice(0, 7) !== monthStart.slice(0, 7) && 'bg-muted/20'"
-          @dragover.prevent
-          @drop="onDrop(day)"
+          @dragover="onDragOver"
+          @drop="onDrop($event, day)"
           @dblclick="addOnDay(day)"
         >
           <div class="mb-1 flex shrink-0 items-center justify-between">
@@ -135,8 +142,8 @@ function addOnDay(day: string) {
               <div
                 class="flex cursor-pointer items-center gap-1 truncate rounded border-l-2 bg-accent/60 px-1 py-0.5 text-[11px] hover:bg-accent"
                 :style="{ borderLeftColor: priorityMeta(t.priority).color }"
-                draggable="true"
-                @dragstart="onDragStart(t)"
+                :draggable="canEdit"
+                @dragstart="onDragStart($event, t)" @dragend="dragTask = null"
                 @click.stop="peekTaskId = t.id"
               >
                 <StatusIcon :status="t.status" :state-id="t.state_id" :size="10" />
@@ -169,7 +176,7 @@ function addOnDay(day: string) {
       <div class="min-h-0 flex-1 overflow-y-auto p-1.5">
         <p v-if="!noDueDate.length" class="py-6 text-center text-xs text-faint">Nothing here</p>
         <TaskContextMenu v-for="t in limit.visible('side', noDueDate)" :key="t.id" :task="t">
-          <button type="button" class="menu-item justify-start gap-2" draggable="true" @dragstart="onDragStart(t)" @click="peekTaskId = t.id">
+          <button type="button" class="menu-item justify-start gap-2" :draggable="canEdit" @dragstart="onDragStart($event, t)" @dragend="dragTask = null" @click="peekTaskId = t.id">
             <StatusIcon :status="t.status" :state-id="t.state_id" />
             <span class="truncate text-[12.5px]">{{ t.title }}</span>
           </button>

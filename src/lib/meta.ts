@@ -1,3 +1,4 @@
+import { ref } from 'vue'
 import type { FieldKind, Priority, Project, StateCategory, Status, Task } from './types'
 
 export const STATUSES: { id: Status; label: string; color: string }[] = [
@@ -79,11 +80,40 @@ export function taskKey(task: Task, project?: Project) {
   return `${project?.identifier ?? 'T'}-${task.id < 0 ? '…' : task.seq ?? task.id}`
 }
 
-export const todayISO = () => new Date().toLocaleDateString('en-CA')
+// Intl formatters are slow to build (~20 µs each) and rows format dates on every render: build each once.
+const isoDay = new Intl.DateTimeFormat('en-CA')
+const shortDay = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' })
+const shortDayYear = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric' })
+/** A Date's local calendar day as YYYY-MM-DD. */
+export const localISO = (d: Date) => isoDay.format(d)
+
+const dayChanges = ref(0)
+let today = { iso: '', from: 0, to: 0 }
+/** Today's local date. Reactive: what is computed or rendered from it updates when the day changes. */
+export function todayISO() {
+  void dayChanges.value
+  const now = Date.now()
+  if (now < today.from || now >= today.to) {
+    const d = new Date(now)
+    today = { iso: localISO(d), from: new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(), to: new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime() }
+  }
+  return today.iso
+}
+// A tab left open overnight (or a laptop waking up elsewhere) notices the new day within half a minute.
+if (typeof window !== 'undefined') {
+  let shown = localISO(new Date())
+  setInterval(() => {
+    const day = localISO(new Date())
+    if (day === shown) return
+    shown = day
+    today = { iso: '', from: 0, to: 0 }
+    dayChanges.value++
+  }, 30_000)
+}
 export function addDays(iso: string, days: number) {
   const d = new Date(`${iso}T12:00:00`)
   d.setDate(d.getDate() + days)
-  return d.toLocaleDateString('en-CA')
+  return localISO(d)
 }
 export function daysBetween(a: string, b: string) {
   return Math.round((new Date(`${b}T12:00:00`).getTime() - new Date(`${a}T12:00:00`).getTime()) / 86_400_000)
@@ -98,7 +128,7 @@ export function dateLabel(value: string | null | undefined, opts: { relative?: b
   }
   const date = new Date(`${value.slice(0, 10)}T12:00:00`)
   const sameYear = date.getFullYear() === new Date().getFullYear()
-  return new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) }).format(date)
+  return (sameYear ? shortDay : shortDayYear).format(date)
 }
 export function isOverdue(task: Pick<Task, 'due_date' | 'status'>) {
   return !!task.due_date && !isClosed(task.status) && task.due_date < todayISO()
@@ -111,7 +141,7 @@ export function timeAgo(value: string) {
   if (s < 3600) return `${Math.floor(s / 60)}m ago`
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`
   if (s < 604800) return `${Math.floor(s / 86400)}d ago`
-  return dateLabel(new Date(then).toLocaleDateString('en-CA'))
+  return dateLabel(localISO(new Date(then)))
 }
 
 /** "in 5d", "in 3h", "in 12m" for a future server timestamp; "expired" once it passed. */

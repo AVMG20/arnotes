@@ -1,3 +1,10 @@
+<script lang="ts">
+type Drafts = { public: string; private: string }
+/** Unsent comments per task. Forgotten when someone else signs in. */
+const keptDrafts = new Map<number, Drafts>()
+let draftsOf: number | undefined
+</script>
+
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { History, Lock, SendHorizontal } from '@lucide/vue'
@@ -10,7 +17,7 @@ import { del, get, post } from '@/lib/api'
 import { taskUploader } from '@/lib/attachments'
 import type { ActivityItem, CommentItem, Member, TaskActivity } from '@/lib/types'
 import { timeAgo } from '@/lib/meta'
-import { connected, isEmployee, member, taskById } from '@/stores/workspace'
+import { connected, isEmployee, me, member, taskById } from '@/stores/workspace'
 import { lastActivityEvent, notifyTyping, stopTyping, typingIn } from '@/stores/realtime'
 
 const props = withDefaults(defineProps<{ taskId: number; mentionables?: Member[] }>(), { mentionables: () => [] })
@@ -62,7 +69,7 @@ async function load(silent = false) {
     if (seq !== loadSeq) return
     updates.value = result.updates
     comments.value = result.comments
-  } catch (e) { if (!silent) toast.error(e instanceof Error ? e.message : String(e)) }
+  } catch (e) { if (!silent && seq === loadSeq) toast.error(e instanceof Error ? e.message : String(e)) }
   finally { if (seq === loadSeq) loading.value = false }
 }
 
@@ -132,7 +139,10 @@ const expandRun = (key: string) => { expandedRuns.value = new Set(expandedRuns.v
 
 // ---------- composer ----------
 // One draft per mode, so text typed in the Private tab can never go out as a public comment.
-const drafts = ref({ public: '', private: '' })
+// Text I didn't send stays with its task when the panel steps on or closes (`keptDrafts`, until a reload).
+if (draftsOf !== me.value?.id) { keptDrafts.clear(); draftsOf = me.value?.id }
+const drafts = ref<Drafts>({ public: '', private: '' })
+const keepDrafts = (taskId: number) => { if (drafts.value.public || drafts.value.private) keptDrafts.set(taskId, { ...drafts.value }); else keptDrafts.delete(taskId) }
 const draft = computed(() => drafts.value[privateMode.value ? 'private' : 'public'])
 /** Private comments can't reach Clients, so they aren't offered as @mentions there. */
 const composerMentionables = computed(() => (privateMode.value ? props.mentionables.filter(m => m.role !== 'Client') : props.mentionables))
@@ -153,10 +163,14 @@ watch(privateMode, on => { if (on) stopTyping(props.taskId) })
 async function send() {
   const content = draft.value
   if (!content || sending.value) return
+  const taskId = props.taskId
   const mode = privateMode.value ? 'private' : 'public'
   sending.value = true
   try {
-    const created = await post<CommentItem>(`/tasks/${props.taskId}/comments`, { content, private: mode === 'private' })
+    const created = await post<CommentItem>(`/tasks/${taskId}/comments`, { content, private: mode === 'private' })
+    const kept = keptDrafts.get(taskId) // the panel stepped on or closed meanwhile
+    if (kept?.[mode] === content) kept[mode] = ''
+    if (taskId !== props.taskId) return
     comments.value = upsert(comments.value, created)
     if (drafts.value[mode] === content) drafts.value[mode] = ''
     stopTyping(props.taskId)
@@ -167,12 +181,17 @@ async function send() {
 }
 
 async function removeComment(c: CommentItem) {
-  const before = comments.value
   comments.value = comments.value.filter(x => x.id !== c.id && x.parent_id !== c.id)
-  try { await del(`/comments/${c.id}`) } catch (e) { comments.value = before; toast.error(e instanceof Error ? e.message : String(e)) }
+  try { await del(`/comments/${c.id}`) } catch (e) { void load(true); toast.error(e instanceof Error ? e.message : String(e)) }
 }
 const changeComment = (c: CommentItem) => { comments.value = upsert(comments.value, c) }
-const repliesOf = (id: number) => comments.value.filter(c => c.parent_id === id).sort((a, b) => a.id - b.id)
+/** Built once per change: the same arrays while I type, so the comments aren't rendered again on every key. */
+const replies = computed(() => {
+  const map = new Map<number, CommentItem[]>()
+  for (const c of comments.value) if (c.parent_id != null) { const list = map.get(c.parent_id); if (list) list.push(c); else map.set(c.parent_id, [c]) }
+  for (const list of map.values()) list.sort((a, b) => a.id - b.id)
+  return map
+})
 const projectId = computed(() => taskById.value.get(props.taskId)?.project_id)
 
 // ---------- "X is typing…" ----------
@@ -186,11 +205,12 @@ const typingText = computed(() => {
 })
 
 watch(() => props.taskId, (id, old) => {
-  if (old !== undefined) { stopTyping(old); drafts.value = { public: '', private: '' } }
+  if (old !== undefined) { stopTyping(old); keepDrafts(old) }
+  drafts.value = { public: '', private: '', ...keptDrafts.get(id) }
   if (privateMode.value && !isEmployee.value) tab.value = 'all'
   load()
 }, { immediate: true })
-onUnmounted(() => { clearTimeout(reloadTimer); stopTyping(props.taskId) })
+onUnmounted(() => { loadSeq++; clearTimeout(reloadTimer); stopTyping(props.taskId); keepDrafts(props.taskId) })
 </script>
 
 <template>
@@ -216,7 +236,7 @@ onUnmounted(() => { clearTimeout(reloadTimer); stopTyping(props.taskId) })
           <span class="truncate">{{ member(row.member_id)?.name ?? 'Someone' }} {{ row.content }}</span>
           <span class="shrink-0">· {{ timeAgo(row.created_at) }}</span>
         </div>
-        <TaskComment v-else :comment="row as CommentItem" :replies="repliesOf(row.id)" :project-id="projectId" :mentionables="mentionables" :fresh="fresh"
+        <TaskComment v-else :comment="row as CommentItem" :replies="replies.get(row.id)" :project-id="projectId" :mentionables="mentionables" :fresh="fresh"
           @change="changeComment" @remove="removeComment" />
       </div>
       </template>

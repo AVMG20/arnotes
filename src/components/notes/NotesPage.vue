@@ -4,6 +4,7 @@ import { NotebookPen, Plus } from '@lucide/vue'
 import NotesList, { type NoteRow } from '@/components/notes/NotesList.vue'
 import NoteEditor from '@/components/notes/NoteEditor.vue'
 import NotesTrash from '@/components/notes/NotesTrash.vue'
+import { isTyping, overlayOpen } from '@/lib/keyboard'
 import { appendTagToContent, expandTagToken, matchProjects, matchesTagRequirements, matchesText, parseQuery } from '@/lib/tags'
 import type { NoteSearchHit, NoteSummary, NoteVisibility } from '@/lib/types'
 import { canEditProject, data, isEmployee, me, navigate, peekTaskId, project, route } from '@/stores/workspace'
@@ -30,7 +31,7 @@ onMounted(() => {
   void ensureNotes()
   window.addEventListener('keydown', onKey)
 })
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); clearTimeout(searchTimer) })
 
 // ---------- filtering ----------
 const parsed = computed(() => parseQuery(notesQuery.value))
@@ -126,7 +127,9 @@ function afterDelete() {
 }
 function backToList() { navigate({ name: 'notes', noteId: null }) }
 
+let creating = false
 async function create() {
+  if (creating) return // a double click, or `c` held down
   // New notes are private, except in the Shared view (workspace) and a project view or an `@project`
   // filter naming one project (that project, when I can edit it); exact #tags of the query are carried over.
   const tags = parsed.value.tags.filter(t => knownTags.value.includes(t))
@@ -139,20 +142,17 @@ async function create() {
   const keep = [...tags.map(t => `#${t}`), ...(projectId != null && projectId === queryProject ? parsed.value.projects.map(p => `@${p}`) : [])]
   notesQuery.value = keep.length ? `${keep.join(' ')} ` : ''
   if (notesScope.value === 'pinned' || (scopeProject.value != null && projectId == null)) notesScope.value = 'mine'
+  creating = true
   await newNote({ content: tags.length ? content : undefined, visibility, project_id: projectId })
+  creating = false
 }
 
 function showTrash() { navigate({ name: 'notes', trash: true }) }
 function leaveTrash() { if (inTrash.value) navigate({ name: 'notes', noteId: null }) }
 
 // ---------- keyboard ----------
-function typing(target: EventTarget | null) {
-  const el = target as HTMLElement | null
-  return !!el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))
-}
 function onKey(e: KeyboardEvent) {
-  if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target)) return
-  if (document.querySelector('[role=dialog], [role=menu], [role=listbox]')) return
+  if (e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target) || overlayOpen()) return
   const key = e.key
   if (key === 'c' || key === 'C') { e.preventDefault(); void create() }
   else if (key === '/') { e.preventDefault(); if (noteId.value != null && !isDesktop.value) backToList(); setTimeout(() => listRef.value?.focusSearch()) }

@@ -3,7 +3,7 @@
 // backups (list, back up now, download, restore an earlier one or an uploaded file), and the recent
 // log lines with level filters (in memory since the last restart). Server:
 // server/src/system.rs; who may open it: ARNOTES_ADMIN_EMAILS, else the first account.
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { CloudUpload, Download, HardDrive, Loader2, RefreshCw, RotateCcw, Search, ShieldCheck, TriangleAlert, Upload } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
@@ -54,7 +54,9 @@ const logCounts = ref({ errors: 0, warnings: 0 })
 const logsLoading = ref(false)
 const moreLogs = ref(false)
 const LOG_PAGE = 200
+let logSeq = 0
 async function loadLogs(older = false) {
+  const seq = ++logSeq // a slow answer for the previous filter must not replace this one
   logsLoading.value = true
   const params = new URLSearchParams({ limit: String(LOG_PAGE) })
   if (logFilter.value !== 'all') params.set('level', logFilter.value)
@@ -62,15 +64,17 @@ async function loadLogs(older = false) {
   if (older && logs.value.length) params.set('before', String(logs.value[logs.value.length - 1].id))
   try {
     const r = await get<{ lines: LogLine[]; errors: number; warnings: number }>(`/system/logs?${params}`)
+    if (seq !== logSeq) return
     logs.value = older ? [...logs.value, ...r.lines] : r.lines
     logCounts.value = { errors: r.errors, warnings: r.warnings }
     moreLogs.value = r.lines.length === LOG_PAGE
-  } catch (e) { if (!loadError.value) toast.error(message(e)) }
-  finally { logsLoading.value = false }
+  } catch (e) { if (seq === logSeq && !loadError.value) toast.error(message(e)) }
+  finally { if (seq === logSeq) logsLoading.value = false }
 }
 let logTimer: ReturnType<typeof setTimeout> | undefined
 watch(logFilter, () => loadLogs())
 watch(logQuery, () => { clearTimeout(logTimer); logTimer = setTimeout(() => loadLogs(), 250) })
+onBeforeUnmount(() => clearTimeout(logTimer))
 const clock = (ms: number) => {
   const d = new Date(ms)
   const sameDay = d.toDateString() === new Date().toDateString()

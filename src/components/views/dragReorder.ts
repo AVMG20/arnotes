@@ -1,8 +1,8 @@
 import { ref } from 'vue'
-import { between } from '@/lib/meta'
-import type { Task, TaskPatch } from '@/lib/types'
-import { canEdit, updateTask } from '@/stores/workspace'
-import { groupPatch, type TaskGroup } from './grouping'
+import type { Task } from '@/lib/types'
+import { canEdit, taskById, updateTask } from '@/stores/workspace'
+import { dropPatch } from './boardDrag'
+import type { TaskGroup } from './grouping'
 
 /**
  * HTML5 drag-reorder logic for ListView rows (BoardView cards use the pointer-driven `boardDrag.ts`).
@@ -45,12 +45,8 @@ export function useDragReorder() {
     dragTask.value = null
     dropHint.value = null
     if (!task || !hint || hint.groupId !== group.id || !canEdit.value) return
-    const siblings = group.tasks.filter(t => t.id !== task.id)
-    const idx = hint.beforeId == null ? siblings.length : siblings.findIndex(t => t.id === hint.beforeId)
-    const before = siblings[idx - 1]
-    const after = idx === -1 ? undefined : siblings[idx]
-    const patch: TaskPatch = { position: between(before?.position, after?.position), ...groupPatch(group, task) }
-    updateTask(task.id, patch)
+    const patch = dropPatch(group, taskById.value.get(task.id) ?? task, { ...hint, afterId: null })
+    if (patch) updateTask(task.id, patch)
   }
   function resetDrag() { dragTask.value = null; dropHint.value = null }
   function isDropBefore(group: TaskGroup, task: Task) { return dropHint.value?.groupId === group.id && dropHint.value.beforeId === task.id }

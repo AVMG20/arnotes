@@ -25,12 +25,12 @@ const assignees = computed(() => [
   ...people.value.filter(m => m.role !== 'Client' && memberHasAccess(m.id, props.task.project_id)).map(m => ({ id: m.id as number | null, name: m.name })),
 ])
 
-function copyLink() {
-  navigator.clipboard.writeText(taskUrl(props.task)).then(() => toast('Link copied'))
+// (No clipboard at all outside https / localhost: that must not fail silently either.)
+async function copy(text: string, done: string) {
+  try { await navigator.clipboard.writeText(text); toast(done) } catch { toast.error('Could not copy') }
 }
-function copyId() {
-  navigator.clipboard.writeText(taskKey(props.task, project(props.task.project_id))).then(() => toast('ID copied'))
-}
+const copyLink = () => copy(taskUrl(props.task), 'Link copied')
+const copyId = () => copy(taskKey(props.task, project(props.task.project_id)), 'ID copied')
 </script>
 
 <template>

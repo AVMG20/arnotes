@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, h, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Loader2 } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Toaster } from '@/components/ui/sonner'
@@ -9,38 +9,72 @@ import AppSidebar from '@/components/shell/AppSidebar.vue'
 import TopBar from '@/components/shell/TopBar.vue'
 import WorkspaceSkeleton from '@/components/shell/WorkspaceSkeleton.vue'
 import AuthScreen from '@/components/shell/AuthScreen.vue'
-import LandingPage from '@/components/shell/LandingPage.vue'
 import Onboarding from '@/components/shell/Onboarding.vue'
 import QuickCreate from '@/components/shell/QuickCreate.vue'
 import CommandPalette from '@/components/shell/CommandPalette.vue'
 import ShortcutsDialog from '@/components/shell/ShortcutsDialog.vue'
 import ConfirmDialog from '@/components/shell/ConfirmDialog.vue'
 import TaskTransferDialogs from '@/components/task/TaskTransferDialogs.vue'
-import TaskPeek from '@/components/task/TaskPeek.vue'
-import ListView from '@/components/views/ListView.vue'
-import BoardView from '@/components/views/BoardView.vue'
-import TableView from '@/components/views/TableView.vue'
-import CalendarView from '@/components/views/CalendarView.vue'
-import TimelineView from '@/components/views/TimelineView.vue'
-import HomePage from '@/components/pages/HomePage.vue'
-import InboxPage from '@/components/pages/InboxPage.vue'
 import '@/stores/recentTasks' // keeps the "Jump back in" list (Home) as tasks open
-import NotesPage from '@/components/notes/NotesPage.vue'
-import SystemAdminPage from '@/components/pages/SystemAdminPage.vue'
-import ProfilePage from '@/components/pages/ProfilePage.vue'
-import MembersPage from '@/components/pages/MembersPage.vue'
-import WorkspaceSettings from '@/components/pages/WorkspaceSettings.vue'
-import ProjectSettings from '@/components/pages/ProjectSettings.vue'
-import CyclesPage from '@/components/cycles/CyclesPage.vue'
+import { isTyping, overlayOpen } from '@/lib/keyboard'
+import { lazy, prefetchIdle } from '@/lib/lazy'
 import { get, post } from '@/lib/api'
 import '@/stores/inboxAlerts'
 import { cn } from '@/lib/utils'
 import {
   activeProject, authReady, boot, commandOpen, cyclesEnabled, dark, data, isEmployee, loadError, loading, loadGroups, me, navigate, newTask,
-  noWorkspace, openProject, refresh, route,
+  noWorkspace, openProject, peekTaskId, refresh, route,
 } from '@/stores/workspace'
 
-const views = { list: ListView, board: BoardView, table: TableView, calendar: CalendarView, timeline: TimelineView }
+// ---------- chunks (lib/lazy.ts): what the open page doesn't need loads later ----------
+const chunks = {
+  list: () => import('@/components/views/ListView.vue'),
+  board: () => import('@/components/views/BoardView.vue'),
+  table: () => import('@/components/views/TableView.vue'),
+  calendar: () => import('@/components/views/CalendarView.vue'),
+  timeline: () => import('@/components/views/TimelineView.vue'),
+  home: () => import('@/components/pages/HomePage.vue'),
+  inbox: () => import('@/components/pages/InboxPage.vue'),
+  notes: () => import('@/components/notes/NotesPage.vue'),
+  cycles: () => import('@/components/cycles/CyclesPage.vue'),
+  'project-settings': () => import('@/components/pages/ProjectSettings.vue'),
+  members: () => import('@/components/pages/MembersPage.vue'),
+  settings: () => import('@/components/pages/WorkspaceSettings.vue'),
+  profile: () => import('@/components/pages/ProfilePage.vue'),
+  admin: () => import('@/components/pages/SystemAdminPage.vue'),
+}
+const taskPeekChunk = () => import('@/components/task/TaskPeek.vue')
+const page = { loading: WorkspaceSkeleton }
+const views = { list: lazy(chunks.list, page), board: lazy(chunks.board, page), table: lazy(chunks.table, page), calendar: lazy(chunks.calendar, page), timeline: lazy(chunks.timeline, page) }
+const HomePage = lazy(chunks.home, page)
+const InboxPage = lazy(chunks.inbox, page)
+const NotesPage = lazy(chunks.notes, page)
+const CyclesPage = lazy(chunks.cycles, page)
+const ProjectSettings = lazy(chunks['project-settings'], page)
+const MembersPage = lazy(chunks.members, page)
+const WorkspaceSettings = lazy(chunks.settings, page)
+const ProfilePage = lazy(chunks.profile, page)
+const SystemAdminPage = lazy(chunks.admin, page)
+// (Continues the start-up spinner, so the page doesn't blink.)
+const Spinner = () => h('div', { class: 'grid h-full place-items-center bg-sidebar text-muted-foreground' }, h(Loader2, { class: 'size-5 animate-spin' }))
+const LandingPage = lazy(() => import('@/components/shell/LandingPage.vue'), { loading: Spinner, delay: 0 })
+const TaskPeek = lazy(taskPeekChunk)
+/** The task panel mounts with the first task opened, then stays (it animates out when closing). */
+const peekUsed = ref(false)
+watch(peekTaskId, id => { if (id != null) peekUsed.value = true }, { immediate: true })
+// Signed in: get the open page's code next to the workspace data, not after it.
+watch(me, value => {
+  if (!value) return
+  void chunks[route.value.name === 'project' ? route.value.view : route.value.name]().catch(() => {})
+  if (peekTaskId.value != null) void taskPeekChunk().catch(() => {})
+})
+// First screen up: fetch the rest, likeliest first.
+const stopPrefetch = watch(() => !!me.value && !loading.value && !!data.value.group.id, ready => {
+  if (!ready) return
+  stopPrefetch()
+  const { admin: _admin, ...rest } = chunks // (one person's page)
+  prefetchIdle([taskPeekChunk, ...Object.values(rest)])
+})
 const collapsed = ref(readCollapsed())
 function readCollapsed() { try { return localStorage.getItem('arnotes-sidebar') === 'collapsed' } catch { return false } }
 watch(collapsed, v => { try { localStorage.setItem('arnotes-sidebar', v ? 'collapsed' : 'open') } catch { /* ignore */ } })
@@ -49,7 +83,7 @@ const mobileNav = ref(false)
 // (or a pending invite) opens the sign-in form; a real instance goes straight to sign-in. null = not known yet.
 const demo = ref<boolean | null>(null)
 const wantsLogin = ref(location.hash.startsWith('#/login'))
-window.addEventListener('hashchange', () => { wantsLogin.value = location.hash.startsWith('#/login') })
+const onHashChange = () => { wantsLogin.value = location.hash.startsWith('#/login') }
 const shortcutsOpen = ref(false)
 
 // A project route pointing at a deleted / foreign project falls back to Home.
@@ -92,7 +126,7 @@ async function acceptInvite() {
   try {
     await post(`/invites/${inviteToken.value}/accept`)
     toast.success(`Joined ${inviteGroup.value}`)
-    await Promise.all([refresh(), loadGroups()])
+    await Promise.all([refresh(true), loadGroups()])
     navigate({ name: 'home' })
   } catch (e) { toast.error((e as Error).message) }
   finally { sessionStorage.removeItem('arnotes-invite'); inviteToken.value = null; accepting = false }
@@ -104,14 +138,10 @@ watch(me, value => { if (value && location.hash.startsWith('#/login')) navigate(
 // ---------- keyboard ----------
 let pendingG = false
 let gTimer: ReturnType<typeof setTimeout> | undefined
-function typing(target: EventTarget | null) {
-  const el = target as HTMLElement | null
-  return !!el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))
-}
 function onKey(e: KeyboardEvent) {
   if (!me.value || noWorkspace.value) return
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); commandOpen.value = !commandOpen.value; return }
-  if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target) || document.querySelector('[role=dialog], [role=menu], [role=listbox]')) return
+  if (e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target) || overlayOpen()) return
   const key = e.key.toLowerCase()
   if (pendingG) {
     pendingG = false
@@ -132,10 +162,10 @@ function onKey(e: KeyboardEvent) {
   }
 }
 onMounted(() => {
-  window.addEventListener('keydown', onKey); void readInvite(); void boot()
+  window.addEventListener('keydown', onKey); window.addEventListener('hashchange', onHashChange); void readInvite(); void boot()
   get<{ demo: boolean }>('/auth/config').then(c => { demo.value = c.demo }, () => { demo.value = false })
 })
-onUnmounted(() => window.removeEventListener('keydown', onKey))
+onUnmounted(() => { window.removeEventListener('keydown', onKey); window.removeEventListener('hashchange', onHashChange) })
 
 const currentView = computed(() => (route.value.name === 'project' ? views[route.value.view] : null))
 </script>
@@ -144,7 +174,7 @@ const currentView = computed(() => (route.value.name === 'project' ? views[route
   <TooltipProvider :delay-duration="300">
     <Toaster :theme="dark ? 'dark' : 'light'" position="bottom-right" rich-colors close-button />
 
-    <div v-if="!authReady || (!me && demo === null)" class="grid h-full place-items-center bg-sidebar text-muted-foreground"><Loader2 class="size-5 animate-spin" /></div>
+    <Spinner v-if="!authReady || (!me && demo === null)" />
     <template v-else-if="!me">
       <div v-if="wantsLogin || inviteGroup || !demo" class="relative h-full">
         <a v-if="demo" href="#/" class="absolute top-4 left-4 z-10 text-xs text-muted-foreground hover:text-foreground">← Back to home</a>
@@ -178,7 +208,7 @@ const currentView = computed(() => (route.value.name === 'project' ? views[route
           <div class="text-center">
             <p class="font-medium">Couldn't load the workspace</p>
             <p class="mt-1 text-xs text-muted-foreground">{{ loadError }}</p>
-            <Button size="sm" variant="outline" class="mt-3" @click="refresh">Retry</Button>
+            <Button size="sm" variant="outline" class="mt-3" @click="refresh(true)">Retry</Button>
           </div>
         </div>
         <div v-else class="flex min-h-0 flex-1 flex-col">
@@ -195,7 +225,7 @@ const currentView = computed(() => (route.value.name === 'project' ? views[route
         </div>
       </main>
 
-      <TaskPeek />
+      <TaskPeek v-if="peekUsed" />
       <QuickCreate />
       <CommandPalette />
       <ShortcutsDialog v-model:open="shortcutsOpen" />

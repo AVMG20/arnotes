@@ -132,15 +132,23 @@ export const blankPayload = (): TemplatePayload => ({
 })
 
 const cache = reactive(new Map<number, TaskTemplate[]>())
-const loading = new Set<number>()
+const loading = new Map<number, Promise<void>>()
+const stale = new Set<number>()
 /** Templates of a project (editors only; call `loadTemplates` to fill/refresh). */
 export const templatesFor = (projectId: number | null | undefined): TaskTemplate[] => (projectId == null ? [] : cache.get(projectId) ?? [])
-export async function loadTemplates(projectId: number) {
-  if (!canEditProject(projectId) || loading.has(projectId)) return
-  loading.add(projectId)
-  try { cache.set(projectId, await get<TaskTemplate[]>(`/projects/${projectId}/templates`)) }
-  catch { /* no access / offline: keep what we have */ }
-  finally { loading.delete(projectId) }
+export function loadTemplates(projectId: number): Promise<void> {
+  if (!canEditProject(projectId)) return Promise.resolve()
+  const running = loading.get(projectId)
+  if (running) { stale.add(projectId); return running } // it may have read the list before the change: goes again
+  const load = (async () => {
+    do {
+      stale.delete(projectId)
+      try { cache.set(projectId, await get<TaskTemplate[]>(`/projects/${projectId}/templates`)) }
+      catch { /* no access / offline: keep what we have */ }
+    } while (stale.has(projectId))
+  })().finally(() => { loading.delete(projectId) })
+  loading.set(projectId, load)
+  return load
 }
 let reloadTimer: ReturnType<typeof setTimeout> | undefined
 onServerEvent(m => {

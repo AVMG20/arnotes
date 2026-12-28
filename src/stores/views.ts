@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, ref, toRaw } from 'vue'
 import { toast } from 'vue-sonner'
 import { del, post, put } from '@/lib/api'
 import type { Filters, GroupBy, SavedView, SavedViewConfig, ViewKind } from '@/lib/types'
@@ -12,7 +12,8 @@ import { onServerEvent } from '@/stores/realtime'
  * config against it.
  */
 
-const DEFAULT_FILTERS: Filters = { search: '', statuses: [], states: [], priorities: [], assignees: [], labels: [], showCompleted: true, showSubtasks: false }
+/** A fresh copy each time: `filters` is reactive and must not share arrays with the defaults (or a saved view). */
+const defaultFilters = (): Filters => ({ search: '', statuses: [], states: [], cycles: [], priorities: [], assignees: [], labels: [], showCompleted: true, showSubtasks: false })
 
 export const savedViews = computed(() => data.value.saved_views ?? [])
 export const projectViews = computed(() =>
@@ -31,7 +32,7 @@ export function currentConfig(): SavedViewConfig {
 }
 /** Stable comparison key: sorted keys, sorted arrays, defaults filled in. */
 function normalize(c: SavedViewConfig) {
-  const f: Record<string, unknown> = { ...DEFAULT_FILTERS, ...(c.filters ?? {}) }
+  const f: Record<string, unknown> = { ...defaultFilters(), ...(c.filters ?? {}) }
   const sorted = Object.fromEntries(Object.keys(f).sort().map(k => {
     const v = f[k]
     return [k, Array.isArray(v) ? [...v].map(x => JSON.stringify(x)).sort() : v]
@@ -41,8 +42,6 @@ function normalize(c: SavedViewConfig) {
 export const modified = computed(() => {
   const v = activeView.value
   if (!v) return false
-  // Track the reactive sources explicitly.
-  void [route.value, groupBy.value, JSON.stringify(filters)]
   return normalize(v.config) !== normalize(currentConfig())
 })
 
@@ -51,7 +50,7 @@ export const canShare = computed(() => canEditProject(activeProjectId.value))
 
 export function applyView(v: SavedView) {
   const c = v.config ?? {}
-  Object.assign(filters, DEFAULT_FILTERS, c.filters ?? {})
+  Object.assign(filters, defaultFilters(), structuredClone(toRaw(c.filters) ?? {}))
   if (c.groupBy) groupBy.value = c.groupBy as GroupBy
   openProject(v.project_id, (c.layout ?? (route.value.name === 'project' ? route.value.view : 'list')) as ViewKind)
   loaded.value = { projectId: v.project_id, id: v.id }
@@ -91,9 +90,9 @@ export async function saveChanges() {
   if (await updateView(v.id, { config: currentConfig() })) toast.success(`Updated "${v.name}"`)
 }
 export async function deleteView(id: number) {
-  const before = data.value.saved_views
+  const view = savedViews.value.find(v => v.id === id)
   drop(id)
-  try { await del(`/views/${id}`) } catch (e) { data.value = { ...data.value, saved_views: before }; fail(e) }
+  try { await del(`/views/${id}`) } catch (e) { if (view) upsert(view); fail(e) }
 }
 
 // Realtime: `view_changed` carries the view (or `deleted`); private views only reach their owner.

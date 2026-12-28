@@ -16,6 +16,22 @@ Format: `- [area] what changed — why (file refs)`.
 
 ## Changelog
 
+### 2026-12-28 — Full audit: data loss, races, performance
+- [backend] `write_tx` queues events (`OUTBOX`) and publishes them **after the commit**, never for a rolled-back write; handlers with several writes are one transaction. Always write through `write_tx`. — `main.rs`
+- [backend] Markdown nesting is capped at 40 levels: deep `>` nesting overflowed the stack and killed the process. — `mcp/markdown.rs`
+- [backend] Starting the server no longer adds demo labels / properties to workspaces that have none (`augment_existing_groups` removed). — `db.rs`
+- [backend] Task numbers are never reused: `projects.last_seq` (`tasks::next_seq`). `PUT /projects/{id}` without `identifier` keeps the key. — `tasks.rs`, `main.rs`
+- [backend] Moving a task sends a targeted `task_deleted` to people who can't open the destination, and live drafts follow the new project's access. — `transfer.rs`, `realtime.rs`
+- [backend] MCP `append_markdown` appends inside the write (concurrent appends were lost); the orphan cleanup also looks in note comments, templates and scratchpads. — `notes.rs`
+- [backend] Deleted options / labels no longer block later edits; dates must exist; a column holding only trashed tasks can be deleted. — `tasks.rs`, `templates.rs`, `states.rs`
+- [perf] Indexes for task numbers, column positions, due reminders and unread notifications (query plans pinned by a test); inbox reads stay off the writer; the snapshot loads only visible projects; CSV import of 3,000 rows into a 10k project 38 s → 0.2 s. `PRAGMA synchronous=NORMAL`: a power cut can lose the last commits, an app crash can't. — `db.rs`, `inbox.rs`, `transfer.rs`, `security.rs`
+- [backend] A missing `/assets/*` file is a 404. It was `index.html` with 200, cached for a year as that script. — `main.rs`
+- [frontend] Autosave of notes, task descriptions and the Home scratchpad goes through `createSaveQueue`: one request at a time, failed text is kept, retried and shown again, and sent when the page closes. — `lib/editor/saveQueue.ts`, `stores/notes.ts`, `task/taskSaves.ts`, `home/scratchpadSaves.ts`
+- [frontend] Task edits are the server's copy plus open edits, sent in order per task; a snapshot can't undo changes made while it loaded. A dead socket is noticed (unanswered ping, tab wake, back online). The snapshot is fetched once more ~1 s after the first connect, to close the gap before the socket opened. — `stores/workspace.ts`, `lib/taskSync.ts`, `stores/realtime.ts`
+- [frontend] Markdown round trip fixed for text that looks like a list or heading, multi-paragraph list items, fences and nested marks; opening a note or task no longer rewrites it. — `lib/editor/*`
+- [frontend] The project search text no longer filters the Inbox; adding select options works on plain http (`lib/id.ts`).
+- [perf] Pages, project views, the task panel and the editor are separate chunks (`lib/lazy.ts`): start JS 530 → 176 kB gzip. A chunk that is gone after a deploy reloads the page once. List rows and Board cards are components, so a live update re-renders what changed. Derive from the per-part computeds in `workspace.ts`, not from `data.value.x`. — `App.vue`, `ListTaskRow.vue`, `BoardCard.vue`
+
 ### 2026-12-28 — Notes: Mine view
 - [ux] The notes view picker has a **Mine** view (notes I wrote) right below All notes, and it is the default (U). Notes by an MCP agent belong to that agent, so they are not in Mine. The remembered view moved to `arnotes-notes-scope-v2` so everyone starts on Mine once; a remembered project that is gone now falls back to Mine. — `stores/notes.ts`, `NotesViewPicker.vue`, `NotesPage.vue`, `NotesList.vue`
 

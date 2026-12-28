@@ -7,6 +7,7 @@ import { Lock, Plus, Settings2, Star } from '@lucide/vue'
 import ProjectIcon from '@/components/ProjectIcon.vue'
 import { moveProject, type SidebarList } from '@/lib/sidebarOrder'
 import { isClosed } from '@/lib/meta'
+import { sameJson } from '@/lib/taskSync'
 import { cn } from '@/lib/utils'
 import {
   canEdit, data, isEmployee, navigate, openProject, projectById, projectRestricted, route, setSidebarLayout, sidebarProjects, toggleFavoriteProject,
@@ -18,10 +19,10 @@ const lists = computed(() => ({
   favorites: sidebarProjects.value.favorites.flatMap(id => projectById.value.get(id) ?? []),
   others: sidebarProjects.value.others.flatMap(id => projectById.value.get(id) ?? []),
 }))
-const openCounts = computed(() => {
+const openCounts = computed<Map<number, number>>(old => {
   const counts = new Map<number, number>()
   for (const t of data.value.tasks) if (t.parent_id === null && !isClosed(t.status)) counts.set(t.project_id, (counts.get(t.project_id) ?? 0) + 1)
-  return counts
+  return old && sameJson([...old], [...counts]) ? old : counts
 })
 const isProject = (id: number) => 'projectId' in route.value && route.value.projectId === id
 

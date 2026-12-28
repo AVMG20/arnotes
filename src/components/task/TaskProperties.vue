@@ -15,6 +15,7 @@ import EstimatePicker from '@/components/props/EstimatePicker.vue'
 import CyclePicker from '@/components/props/CyclePicker.vue'
 import { estimateScale } from '@/stores/cycles'
 import type { FieldKind, FieldValue, Task, TaskPatch } from '@/lib/types'
+import { newId } from '@/lib/id'
 import { FIELD_KINDS, PALETTE, dateLabel, isOverdue, timeAgo } from '@/lib/meta'
 import { canAdminProject, canEditTask, createField, cyclesEnabledFor, member, navigate, propertiesFor, updateTask } from '@/stores/workspace'
 
@@ -30,12 +31,15 @@ const setField = (fieldId: number, value: FieldValue) => updateTask(props.task.i
 
 const adding = ref(false)
 const draft = reactive({ name: '', kind: 'text' as FieldKind })
+const saving = ref(false)
 async function addProperty() {
-  if (!draft.name.trim()) return
+  if (!draft.name.trim() || saving.value) return
+  saving.value = true
   const options = draft.kind === 'select' || draft.kind === 'multi_select'
-    ? [{ id: crypto.randomUUID(), label: 'Option 1', color: PALETTE[0] }, { id: crypto.randomUUID(), label: 'Option 2', color: PALETTE[1] }]
+    ? [{ id: newId(), label: 'Option 1', color: PALETTE[0] }, { id: newId(), label: 'Option 2', color: PALETTE[1] }]
     : undefined
   const created = await createField(props.task.project_id, { name: draft.name.trim(), kind: draft.kind, options })
+  saving.value = false
   if (created) { adding.value = false; draft.name = ''; draft.kind = 'text' }
 }
 
@@ -100,7 +104,7 @@ const creator = () => member(props.task.created_by)
                 <SelectItem v-for="k in FIELD_KINDS" :key="k.id" :value="k.id">{{ k.label }}</SelectItem>
               </SelectContent>
             </Select>
-            <Button size="sm" class="w-full" :disabled="!draft.name.trim()" @click="addProperty">Add property</Button>
+            <Button size="sm" class="w-full" :disabled="!draft.name.trim() || saving" @click="addProperty">Add property</Button>
           </PopoverContent>
         </Popover>
         <button type="button" class="mt-1 flex items-center gap-1 px-1 text-xs text-faint hover:text-foreground" @click="navigate({ name: 'project-settings', projectId: task.project_id })">

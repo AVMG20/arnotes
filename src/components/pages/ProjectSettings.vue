@@ -22,12 +22,11 @@ import ProjectTemplates from '@/components/pages/ProjectTemplates.vue'
 import ProjectImportExport from '@/components/pages/ProjectImportExport.vue'
 import ProjectStates from '@/components/states/ProjectStates.vue'
 import ProjectProperties from '@/components/pages/ProjectProperties.vue'
-import { canEditProject, route } from '@/stores/workspace'
 import type { Member, ProjectRole } from '@/lib/types'
 import { PALETTE, PROJECT_ICONS } from '@/lib/meta'
 import {
-  activeProject, addProjectMember, archiveProject, canAdminProject, data, deleteProject, me, member,
-  people, projectMembers, removeProjectMember, setProjectMemberRole, updateProject,
+  activeProject, addProjectMember, archiveProject, canAdminProject, canEditProject, data, deleteProject, me, member,
+  people, projectMembers, removeProjectMember, route, setProjectMemberRole, updateProject,
 } from '@/stores/workspace'
 
 const proj = computed(() => activeProject.value!)
@@ -59,9 +58,12 @@ const candidates = computed(() => {
 })
 const addDraft = reactive({ memberId: null as number | null, role: 'editor' as ProjectRole })
 const addMemberIsClient = computed(() => member(addDraft.memberId)?.role === 'Client')
+const granting = ref(false)
 async function grantAccess() {
-  if (addDraft.memberId == null) return
+  if (addDraft.memberId == null || granting.value) return
+  granting.value = true
   const ok = await addProjectMember(proj.value.id, addDraft.memberId, addMemberIsClient.value ? 'viewer' : addDraft.role)
+  granting.value = false
   if (ok) { addDraft.memberId = null; addDraft.role = 'editor' }
 }
 function revoke(m: Member) {
@@ -164,7 +166,6 @@ async function confirmArchive() {
           </fieldset>
         </TabsContent>
 
-        <!-- Properties -->
         <TabsContent value="states">
           <ProjectStates :project-id="proj.id" :disabled="!canAdmin" />
         </TabsContent>
@@ -216,7 +217,7 @@ async function confirmArchive() {
               <Label class="text-xs text-muted-foreground">Role</Label>
               <WorkspaceSelect v-model="addDraft.role" size="md" :options="addMemberIsClient ? PROJECT_ROLES.filter(o => o.value === 'viewer') : PROJECT_ROLES" label="Role" />
             </div>
-            <Button class="h-9" :disabled="addDraft.memberId == null" @click="grantAccess">Add</Button>
+            <Button class="h-9" :disabled="addDraft.memberId == null || granting" @click="grantAccess">Add</Button>
           </div>
         </TabsContent>
         <TabsContent v-if="canEditProject(proj.id)" value="templates">

@@ -8,7 +8,6 @@ import { applyUnreadBadge, baseIconHref } from '@/lib/unreadBadge'
 import { describe, unreadCount } from '@/stores/inbox'
 import { onServerEvent } from '@/stores/realtime'
 import { me, peekTaskId, project, taskById } from '@/stores/workspace'
-import { noteById } from '@/stores/notes'
 import { openNoteComment } from '@/stores/noteComments'
 
 /*
@@ -94,7 +93,7 @@ function notifyNote(e: AlertEvent, noteId: number, found: InboxNotification | un
   const n = found ?? {
     id: e.notification_id, kind: e.kind as InboxNotification['kind'], source: (e.source ?? '') as InboxNotification['source'], task_id: null, project_id: null,
     actor_id: e.actor_id ?? null, comment_id: e.comment_id ?? null, snippet: '', created_at: '', read_at: null, archived_at: null, task: null,
-    note_id: noteId, note: { id: noteId, title: noteById.value.get(noteId)?.title ?? '' },
+    note_id: noteId, note: { id: noteId, title: '' },
   } satisfies InboxNotification
   if (!shouldNotify(ctx(), n)) return
   showDesktopNotification(buildNotificationText(n, describe(n)), () => openNoteComment(noteId, n.comment_id), baseIconHref())

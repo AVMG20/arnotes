@@ -54,8 +54,9 @@ function inlineNodes(tokens: Token[] | undefined, marks: JSONMark[] = []): Inlin
       case 'del': out.push(...inlineNodes((token as Tokens.Del).tokens, withMark(marks, { type: 'strike' }))); break
       case 'highlight': out.push(...inlineNodes((token as Tokens.Generic).tokens, withMark(marks, { type: 'highlight' }))); break
       case 'codespan': {
-        const value = decodeEntities((token as Tokens.Codespan).text)
-        if (value) out.push({ type: 'text', text: value, marks: [...marks.filter(m => m.type === 'link'), { type: 'code' }] })
+        const value = (token as Tokens.Codespan).text // verbatim: entities mean nothing in code
+        // Marks that can't go with `code` are settled by `fitToSchema` (content.ts `cleanMarks`).
+        if (value) out.push({ type: 'text', text: value, marks: withMark(marks, { type: 'code' }) })
         break
       }
       case 'link': {
@@ -204,7 +205,21 @@ const MARKDOWN_SIGNALS: RegExp[] = [
 export const looksLikeMarkdown = (text: string) => MARKDOWN_SIGNALS.some(signal => signal.test(text))
 
 // ---------- JSON → Markdown (AI input, copy as Markdown) ----------
-const escapeText = (text: string) => text.replace(/([\\`*_[\]<>]|~~|==)/g, '\\$1')
+/** Characters that would read as inline Markdown. `_` inside a word is plain (`snake_case`, URLs), a single `~` too. */
+const escapeText = (text: string) => text
+  .replace(/[\\`*[\]<>]|==|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])|&(?=#?\w+;)|~(?=[^]*~)|(?<=~[^]*)~/gu, '\\$&')
+/** Line starts of a paragraph that would read as a heading, list, rule or underlined heading. */
+const escapeLineStarts = (text: string) => text
+  .replace(/^(\s*)(#{1,6}(?=\s|$)|[-+](?=\s|$)|-(?=[-\s]*$)|=(?==*\s*$))/gm, '$1\\$2')
+  .replace(/^(\s*\d{1,9})([.)])(?=\s|$)/gm, '$1\\$2')
+/** A link target: as is, or in `<…>` when a space or an unbalanced bracket would end it early. */
+function target(url: unknown): string {
+  const href = String(url ?? '')
+  const balanced = (href.match(/\(/g)?.length ?? 0) === (href.match(/\)/g)?.length ?? 0)
+  return balanced && !/\s/.test(href) ? href : `<${href.replace(/[<>\n]/g, encodeURIComponent)}>`
+}
+/** Backticks for a code span / fence around `text`: one more than its longest run, at least `min`. */
+const ticks = (text: string, min: number) => '`'.repeat(Math.max(min, ...(text.match(/`+/g) ?? []).map(run => run.length + 1)))
 
 /**
  * Comment anchors (`commentAnchor` marks) are not Markdown: drop them and re-join the text they
@@ -227,56 +242,63 @@ function withoutAnchors(nodes: JSONNode[] | undefined): JSONNode[] {
 
 function inlineMarkdown(nodes: JSONNode[] | undefined): string {
   let out = ''
+  // Text ending in `!` right before a link would turn the link into an image.
+  const link = (label: string, url: unknown) => { out = `${out.replace(/!$/, '\\!')}[${label}](${target(url)})` }
   for (const node of withoutAnchors(nodes)) {
     if (node.type === 'hardBreak') { out += '  \n'; continue }
-    if (node.type === 'mention') { out += `@${String(node.attrs?.label ?? node.attrs?.id ?? '')}`; continue }
-    if (node.type === 'fileAttachment') { out += `[${String(node.attrs?.name ?? 'file')}](${String(node.attrs?.src ?? '')})`; continue }
-    if (node.type === 'image') { out += `![${String(node.attrs?.alt ?? '')}](${String(node.attrs?.src ?? '')})`; continue }
+    if (node.type === 'mention') { out += `@${escapeText(String(node.attrs?.label ?? node.attrs?.id ?? ''))}`; continue }
+    if (node.type === 'fileAttachment') { link(escapeText(String(node.attrs?.name ?? 'file')), node.attrs?.src); continue }
+    if (node.type === 'image') { out += imageMarkdown(node); continue }
     if (node.type !== 'text') { out += inlineMarkdown(node.content); continue }
     const marks = node.marks ?? []
     const has = (type: string) => marks.some(m => m.type === type)
     const raw = node.text ?? ''
     if (has('code')) {
-      const fence = raw.includes('`') ? '``' : '`'
-      let s = `${fence}${raw}${fence}`
-      const link = marks.find(m => m.type === 'link')
-      if (link) s = `[${s}](${String(link.attrs?.href ?? '')})`
-      out += s
+      const fence = ticks(raw, 1)
+      const pad = /^`|`$/.test(raw) ? ' ' : ''
+      out += `${fence}${pad}${raw}${pad}${fence}`
       continue
     }
     // Keep leading/trailing whitespace outside the markers (`** bold**` is not bold).
     const [, lead, body, trail] = /^(\s*)([\s\S]*?)(\s*)$/.exec(raw) ?? ['', '', raw, '']
     if (!body) { out += raw; continue }
-    let s = escapeText(body)
+    let s = has('strike') ? escapeText(body).replace(/(?<!\\)~/g, '\\~') : escapeText(body)
     if (has('highlight')) s = `==${s}==`
     if (has('strike')) s = `~~${s}~~`
     if (has('italic')) s = `*${s}*`
     if (has('bold')) s = `**${s}**`
-    const link = marks.find(m => m.type === 'link')
-    if (link) s = `[${s}](${String(link.attrs?.href ?? '')})`
-    out += lead + s + trail
+    out += lead
+    const linked = marks.find(m => m.type === 'link')
+    if (linked) link(s, linked.attrs?.href)
+    else out += s
+    out += trail
   }
   return out
 }
 
+const imageMarkdown = (node: JSONNode) => `![${escapeText(String(node.attrs?.alt ?? ''))}](${target(node.attrs?.src)})`
+
 const indent = (text: string, pad: string) => text.split('\n').map((line, i) => (i === 0 || !line ? line : pad + line)).join('\n')
 
-function blockMarkdown(node: JSONNode, tight = false): string {
+/** `alt`: this list directly follows one it would merge with, so it gets the other marker. */
+function blockMarkdown(node: JSONNode, tight = false, alt = false): string {
   switch (node.type) {
-    case 'paragraph': return inlineMarkdown(node.content)
-    case 'heading': return `${'#'.repeat(Number(node.attrs?.level) || 1)} ${inlineMarkdown(node.content)}`
+    case 'paragraph': return escapeLineStarts(inlineMarkdown(node.content))
+    // A heading is one line.
+    case 'heading': return `${'#'.repeat(Number(node.attrs?.level) || 1)} ${inlineMarkdown(node.content).replace(/\s*\n/g, ' ')}`
     case 'codeBlock': {
       const text = (node.content ?? []).map(c => c.text ?? '').join('')
-      const fence = text.includes('```') ? '~~~' : '```'
+      const fence = ticks(text, 3)
       return `${fence}${String(node.attrs?.language ?? '')}\n${text}\n${fence}`
     }
     case 'blockquote': return blocksMarkdown(node.content).split('\n').map(l => (l ? `> ${l}` : '>')).join('\n')
     case 'horizontalRule': return '---'
-    case 'image': return `![${String(node.attrs?.alt ?? '')}](${String(node.attrs?.src ?? '')})`
+    case 'image': return imageMarkdown(node)
     case 'bulletList': case 'orderedList': case 'taskList': {
       const start = Number(node.attrs?.start) || 1
       return (node.content ?? []).map((item, i) => {
-        const marker = node.type === 'orderedList' ? `${start + i}. ` : node.type === 'taskList' ? `- [${item.attrs?.checked ? 'x' : ' '}] ` : '- '
+        const bullet = node.type === 'orderedList' ? `${start + i}${alt ? ')' : '.'} ` : alt ? '* ' : '- '
+        const marker = node.type === 'taskList' ? `${bullet}[${item.attrs?.checked ? 'x' : ' '}] ` : bullet
         const body = blocksMarkdown(item.content, true)
         return marker + indent(body, ' '.repeat(node.type === 'taskList' ? 2 : marker.length))
       }).join('\n')
@@ -293,7 +315,15 @@ function blockMarkdown(node: JSONNode, tight = false): string {
 }
 
 function blocksMarkdown(nodes: JSONNode[] | undefined, tight = false): string {
-  return (nodes ?? []).map(n => blockMarkdown(n, tight)).join(tight ? '\n' : '\n\n')
+  // Tight (list items, table cells): only a nested list or a code block may follow without a blank
+  // line; anything else would run into the text before it.
+  const listKind = (n: JSONNode | undefined) => (n?.type === 'orderedList' ? 'ordered' : n?.type === 'bulletList' || n?.type === 'taskList' ? 'bullet' : null)
+  let alt = false
+  return (nodes ?? []).map((n, i, all) => {
+    const gap = !i ? '' : tight && /List$|^codeBlock$/.test(n.type) ? '\n' : '\n\n'
+    alt = !alt && listKind(n) !== null && listKind(n) === listKind(all[i - 1])
+    return gap + blockMarkdown(n, tight, alt)
+  }).join('')
 }
 
 /** A JSON document (or fragment of blocks) as Markdown. */

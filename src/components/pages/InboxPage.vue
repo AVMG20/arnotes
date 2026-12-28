@@ -6,16 +6,16 @@ import { inboxListState } from '@/components/inbox/listState'
 import SnoozeDateDialog from '@/components/inbox/SnoozeDateDialog.vue'
 import type { InboxNotification } from '@/lib/types'
 import { groupByTask, sortTime, type TaskGroup } from '@/lib/inboxGroups'
+import { isTyping } from '@/lib/keyboard'
 import { snoozeUntil } from '@/lib/snooze'
 import { addDays, todayISO } from '@/lib/meta'
 import { listMotion } from '@/lib/motion'
 import { cn } from '@/lib/utils'
-import { filters, peekTaskId, stepTask } from '@/stores/workspace'
+import { peekTaskId, stepTask } from '@/stores/workspace'
 import {
-  archive, inboxFilter, inboxLoading, liveTask, loadInbox, markAllRead, markRead, markUnread, notifications, saveInboxFilter,
+  archive, inboxFilter, inboxLoading, liveTask, loadInbox, markAllRead, markRead, markUnread, notifications, openNotification, saveInboxFilter,
   savedInboxFilter, showArchived, showSnoozed, snooze, unarchive, unreadCount, unsnooze, type InboxFilter,
 } from '@/stores/inbox'
-import { openNotification } from '@/stores/inbox'
 
 /*
  * Inbox = notifications only: a full-width list, one row per task (lib/inboxGroups.ts), grouped by day.
@@ -43,10 +43,7 @@ onMounted(() => {
 onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 watch([inboxFilter, showArchived, showSnoozed], () => { selected.value = null; expanded.value = new Set(); loadInbox() })
 
-const q = computed(() => filters.search.trim().toLowerCase())
-const visible = computed(() => notifications.value.filter(n =>
-  !q.value || (liveTask(n)?.title ?? n.note?.title ?? '').toLowerCase().includes(q.value) || n.snippet.toLowerCase().includes(q.value)))
-const groups = computed(() => groupByTask(visible.value))
+const groups = computed(() => groupByTask(notifications.value))
 const groupOf = computed(() => new Map(groups.value.map(g => [g.key, g])))
 
 function localDay(value: string) {
@@ -115,10 +112,6 @@ function leave(g: TaskGroup<InboxNotification>, action: () => unknown) {
 }
 
 // ---------------------------------------------------------------- keyboard
-function typing(target: EventTarget | null) {
-  const el = target as HTMLElement | null
-  return !!el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))
-}
 function move(delta: number) {
   const ids = order.value
   if (!ids.length) return
@@ -131,7 +124,7 @@ function move(delta: number) {
   nextTick(() => document.querySelector(`[data-inbox-task="${id}"]`)?.scrollIntoView({ block: 'nearest' }))
 }
 function onKey(e: KeyboardEvent) {
-  if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target)) return
+  if (e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target)) return
   if (document.querySelector('[role=menu], [role=listbox]')) return
   // Other dialogs block us; the task panel doesn't (so j/k and ↑/↓ can step through the inbox).
   if (document.querySelector('[role=dialog]') && peekTaskId.value == null) return
@@ -146,7 +139,7 @@ function onKey(e: KeyboardEvent) {
   else if (key === 'h' && !showSnoozed.value) { e.preventDefault(); snoozeRow(g, snoozeUntil('tomorrow')) }
 }
 
-const emptyText = computed(() => (q.value ? 'Nothing matches your search' : showSnoozed.value ? 'Nothing snoozed' : showArchived.value ? 'No archived notifications'
+const emptyText = computed(() => (showSnoozed.value ? 'Nothing snoozed' : showArchived.value ? 'No archived notifications'
   : inboxFilter.value === 'unread' || inboxFilter.value === 'all' ? "You're all caught up" : 'Nothing here'))
 </script>
 

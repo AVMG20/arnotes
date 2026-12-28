@@ -6,7 +6,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { Editor } from '@tiptap/core'
 import { BubbleMenu } from '@tiptap/vue-3/menus'
-import { NodeSelection, type EditorState } from '@tiptap/pm/state'
+import { NodeSelection, TextSelection, type EditorState } from '@tiptap/pm/state'
 import { CellSelection } from '@tiptap/pm/tables'
 import type { EditorView } from '@tiptap/pm/view'
 import {
@@ -85,13 +85,26 @@ function onSelectionChange() {
 
 // ---------- comment ----------
 const commentRange = ref<{ from: number; to: number } | null>(null)
+/** What the composer starts with: a comment that couldn't be saved. */
+const commentDraft = ref('')
 /** Opens the composer for the current selection; false when nothing (textual) is selected. */
 function openComment(): boolean {
   const { selection, doc } = props.editor.state
   if (!props.comment || selection.empty || !doc.textBetween(selection.from, selection.to, ' ', ' ').trim()) return false
   commentRange.value = { from: selection.from, to: selection.to }
+  commentDraft.value = ''
   setFace('comment')
   return true
+}
+/** Saving failed: the composer comes back with the text. */
+function reopenComment(body: string, range: { from: number; to: number }) {
+  if (face.value !== 'format') return // busy with something else by now
+  const { doc, tr } = props.editor.state
+  const to = Math.min(range.to, doc.content.size)
+  props.editor.view.dispatch(tr.setSelection(TextSelection.between(doc.resolve(Math.min(range.from, to)), doc.resolve(to))))
+  commentRange.value = { from: Math.min(range.from, to), to }
+  commentDraft.value = body
+  setFace('comment')
 }
 function submitComment(body: string) {
   const range = commentRange.value
@@ -137,7 +150,7 @@ function removeLink() {
 async function copyLink() {
   try { await navigator.clipboard.writeText(href.value); toast.success('Link copied') } catch { toast.error('Could not copy link') }
 }
-defineExpose({ editLink, openComment })
+defineExpose({ editLink, openComment, reopenComment })
 
 // ---------- formatting ----------
 const marks = computed(() => {
@@ -184,7 +197,7 @@ function onLinkCancel() { backToText() }
 
       <!-- Comment composer -->
       <div v-else-if="face === 'comment'" class="w-80 p-1.5" @focusout="onCommentBlur">
-        <CommentForm :mentionables="mentionables" @submit="submitComment" @cancel="closeComment(true)" />
+        <CommentForm :initial="commentDraft" :mentionables="mentionables" @submit="submitComment" @cancel="closeComment(true)" />
       </div>
 
       <!-- Read-only document: commenting only -->

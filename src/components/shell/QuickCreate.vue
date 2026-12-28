@@ -14,15 +14,17 @@ import AssigneePicker from '@/components/props/AssigneePicker.vue'
 import LabelPicker from '@/components/props/LabelPicker.vue'
 import DatePicker from '@/components/props/DatePicker.vue'
 import FieldValueEditor from '@/components/props/FieldValueEditor.vue'
-import RichEditor from '@/components/editor/RichEditor.vue'
 import type { FieldValue, Priority, Status } from '@/lib/types'
 import { taskUploader } from '@/lib/attachments'
-import { replaceMediaSrcs } from '@/lib/editor/content'
+import { lazy } from '@/lib/lazy'
 import { categoryOfStatus, taskKey, todayISO } from '@/lib/meta'
 import { parseTaskSyntax, stripTokens, type Token } from '@/lib/taskSyntax'
 import { stateById, stateForCategory } from '@/stores/states'
-import { createDraft, createTask, data, editableProjects, fieldsFor, labelById, me, member, memberHasAccess, peekTaskId, people, project, updateTask } from '@/stores/workspace'
+import { createDraft, createTask, data, editableProjects, fieldsFor, labelById, me, member, memberHasAccess, peekTaskId, people, project, taskById, updateTask } from '@/stores/workspace'
 import { toast } from 'vue-sonner'
+
+// The editor is its own chunk (App.vue has it before the first `C` in practice); the title works without it.
+const RichEditor = lazy(() => import('@/components/editor/RichEditor.vue'), { reload: false })
 
 /** Linear-style "new task" modal driven by `createDraft` (set via newTask()). */
 const open = computed({ get: () => createDraft.value !== null, set: v => { if (!v) createDraft.value = null } })
@@ -31,7 +33,10 @@ const keepOpen = ref(false)
 const titleEl = ref<HTMLTextAreaElement>()
 // Tab from the title goes straight to the description, skipping its formatting toolbar.
 const descWrap = ref<HTMLElement>()
-function focusDescription() { descWrap.value?.querySelector<HTMLElement>('.ProseMirror')?.focus() }
+function focusDescription(e: KeyboardEvent) {
+  const el = descWrap.value?.querySelector<HTMLElement>('.ProseMirror')
+  if (el) { e.preventDefault(); el.focus() }
+}
 
 function blank() {
   const d = createDraft.value ?? {}
@@ -48,16 +53,22 @@ function blank() {
   }
 }
 watch(open, v => { if (v) { form.value = blank(); ignored.value = new Set(); nextTick(() => titleEl.value?.focus()) } else discardStaged() })
-// Switching project keeps the chosen state's category (states are per project).
-watch(() => form.value.project_id, (pid, old) => {
-  if (pid === old) return
-  const cur = form.value.state_id != null ? stateById.value.get(form.value.state_id) : undefined
-  if (cur?.project_id !== pid) form.value.state_id = stateForCategory(pid, cur?.category ?? categoryOfStatus(form.value.status))?.id ?? null
-})
+/**
+ * Switching project: the chosen state's category stays (states are per project), what the other project
+ * doesn't have goes (its properties, a parent task, an assignee without access) — the server refuses those.
+ */
+function moveForm<T extends typeof form.value>(f: T, projectId: number): T {
+  if (projectId === f.project_id) return f
+  const cur = f.state_id != null ? stateById.value.get(f.state_id) : undefined
+  return {
+    ...f, project_id: projectId, state_id: stateForCategory(projectId, cur?.category ?? categoryOfStatus(f.status))?.id ?? null, fields: {}, parent_id: null,
+    assignee_id: f.assignee_id != null && !memberHasAccess(f.assignee_id, projectId) ? null : f.assignee_id,
+  }
+}
 
 // Project ACL: only projects I may create tasks in (editor+).
 const projectOptions = computed(() => editableProjects.value.map(p => ({ value: p.id, label: p.name, hint: p.identifier })))
-const parent = computed(() => data.value.tasks.find(t => t.id === form.value.parent_id))
+const parent = computed(() => (form.value.parent_id != null ? taskById.value.get(form.value.parent_id) : undefined))
 const fields = computed(() => fieldsFor(form.value.project_id))
 
 // ---------------------------------------------------------------- title syntax (lib/taskSyntax.ts)
@@ -82,19 +93,13 @@ function dismiss(t: Token) { ignored.value = new Set(ignored.value).add(tokenKey
 
 /** The form with the title tokens applied (they win over the pickers; labels add up). */
 function resolved() {
-  const f = { ...form.value, title: cleanTitle.value }
+  const project = tokens.value.find(t => t.kind === 'project')?.value as number | undefined
+  const f = { ...(project != null ? moveForm(form.value, project) : form.value), title: cleanTitle.value }
   for (const t of tokens.value) {
     if (t.kind === 'due') f.due_date = t.value as string
     else if (t.kind === 'priority') f.priority = t.value as Priority
     else if (t.kind === 'assignee') f.assignee_id = t.value as number
     else if (t.kind === 'label' && !f.label_ids.includes(t.value as number)) f.label_ids = [...f.label_ids, t.value as number]
-    else if (t.kind === 'project' && t.value !== f.project_id) {
-      const cur = f.state_id != null ? stateById.value.get(f.state_id) : undefined
-      f.project_id = t.value as number
-      f.state_id = stateForCategory(f.project_id, cur?.category ?? categoryOfStatus(f.status))?.id ?? null
-      f.fields = {}
-      if (f.assignee_id != null && !memberHasAccess(f.assignee_id, f.project_id)) f.assignee_id = null
-    }
   }
   return f
 }
@@ -124,16 +129,18 @@ async function attachStaged(taskId: number, description: string, files: Map<stri
     }
   }))
   for (const blob of files.keys()) URL.revokeObjectURL(blob)
+  const { replaceMediaSrcs } = await import('@/lib/editor/content')
   if (urls.size) void updateTask(taskId, { description: replaceMediaSrcs(description, src => urls.get(src) ?? (src.startsWith('blob:') ? null : src)) })
 }
 
-function submit() {
-  if (!cleanTitle.value || !form.value.project_id) return
+async function submit() {
+  // (`open`: the closing dialog still takes keys while it fades out; a second Ctrl+Enter must not create a copy.)
+  if (!open.value || !cleanTitle.value || !form.value.project_id) return
   const { description, state_id, ...rest } = resolved()
   const files = staged
   staged = new Map()
   // Created without the staged files (their blob: URLs mean nothing elsewhere); they follow once uploaded.
-  const initial = files.size ? replaceMediaSrcs(description, src => (src.startsWith('blob:') ? null : src)) : description
+  const initial = files.size ? (await import('@/lib/editor/content')).replaceMediaSrcs(description, src => (src.startsWith('blob:') ? null : src)) : description
   // Optimistic (stores/workspace.ts): the task shows at once, so the modal doesn't wait for the server.
   void createTask({ ...rest, ...(state_id != null ? { state_id } : {}), title: rest.title, description: initial }).then(task => {
     if (task) toast.success(`${taskKey(task, project(task.project_id))} created`, { action: { label: 'Open', onClick: () => { peekTaskId.value = task.id } } })
@@ -153,7 +160,7 @@ const mentionables = computed(() => (form.value.project_id != null ? people.valu
       <DialogTitle class="sr-only">New task</DialogTitle>
       <DialogDescription class="sr-only">Create a task with title, description and properties.</DialogDescription>
       <div class="flex items-center gap-1.5 px-4 pt-3.5 text-xs text-muted-foreground">
-        <OptionPicker v-model="form.project_id" :options="projectOptions" placeholder="Move to project…">
+        <OptionPicker :model-value="form.project_id" :options="projectOptions" placeholder="Move to project…" @update:model-value="v => { form = moveForm(form, v as number) }">
           <button type="button" class="chip">
             <ProjectIcon v-if="project(form.project_id)" :project="project(form.project_id)!" :size="14" />
             <span class="font-medium text-foreground">{{ project(form.project_id)?.identifier ?? 'Project' }}</span>
@@ -165,7 +172,7 @@ const mentionables = computed(() => (form.value.project_id != null ? people.valu
       </div>
       <form class="px-4" @submit.prevent="submit">
         <textarea ref="titleEl" v-model="form.title" rows="1" placeholder="Task title — try “tomorrow p1 @me #label”" maxlength="200"
-          class="mt-3 w-full resize-none bg-transparent text-lg font-semibold tracking-tight outline-none placeholder:text-faint" @input="autoGrow" @keydown.enter.exact.prevent="submit" @keydown.tab.exact.prevent="focusDescription" />
+          class="mt-3 w-full resize-none bg-transparent text-lg font-semibold tracking-tight outline-none placeholder:text-faint" @input="autoGrow" @keydown.enter.exact.prevent="submit" @keydown.tab.exact="focusDescription" />
         <!-- Properties picked up from the title ("tomorrow p1 @olivia #bug +WEB"); × keeps the word as text. -->
         <div v-if="tokens.length" class="mt-1 flex flex-wrap items-center gap-1" aria-label="Detected from the title">
           <span v-for="t in tokens" :key="tokenKey(t)" class="inline-flex h-6 items-center gap-1 rounded-md bg-primary/10 pr-0.5 pl-1.5 text-xs text-foreground"

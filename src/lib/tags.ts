@@ -1,10 +1,10 @@
-// `#tag` helpers for Notes (search, tag panel, chips). Contract: docs/NOTES_SPEC.md §1.
+// `#tag` helpers for Notes (search, view picker, chips). Contract: docs/NOTES_SPEC.md §1.
 //
 // A `#tag` typed into search is rarely finished: `#sani` is meant to find everything under
 // `#sanitairkamer` without pressing Tab first, so a token stands for every tag it could still
 // become — a requirement met by any one of them. Several tokens still narrow: each must be met.
 // Nested tags (`#work/client`) are plain tags with a slash; an exact `#work` also covers its
-// children, so clicking a parent in the tag tree filters the whole branch.
+// children, so picking a parent filters the whole branch.
 
 // The tag grammar itself (regex, extraction) lives in `lib/editor/tags.ts`, shared with the editor.
 import { extractTags, TAG_CHAR, TAG_WORD } from './editor/tags'
@@ -69,20 +69,6 @@ export function parseQuery(query: string): ParsedQuery {
   }
 }
 
-/** Adds `#tag` to the query, or removes it when present (tag panel clicks). */
-export function toggleTagInQuery(query: string, tag: string): string {
-  const tokens = query.split(/\s+/).filter(Boolean)
-  const lower = tag.toLowerCase()
-  const has = tokens.some(t => t.toLowerCase() === `#${lower}`)
-  const next = has ? tokens.filter(t => t.toLowerCase() !== `#${lower}`) : [...tokens.filter(t => t !== '#'), `#${lower}`]
-  // Keep tag tokens first, free text after — reads like the tag panel selection.
-  const tagTokens = next.filter(t => t.startsWith('#'))
-  const words = next.filter(t => !t.startsWith('#'))
-  const result = [...tagTokens, ...words].join(' ')
-  // Trailing space after a tags-only query so typing continues as free text.
-  return result && !words.length ? `${result} ` : result
-}
-
 /** Replaces the trailing `#par` with a completed `#tag ` (autocomplete / Tab). */
 export function completeTrailingTag(query: string, tag: string): string {
   return query.replace(TRAILING_TOKEN, `$1#${tag} `)
@@ -121,71 +107,7 @@ export function tagChipStyle(tag: string, active = false) {
   }
 }
 
-// ---------- tree ----------
-export interface TagNode {
-  /** Full tag (`work/client`). */
-  tag: string
-  /** Last segment (`client`). */
-  name: string
-  /** Notes carrying exactly this tag. */
-  own: number
-  /** Notes carrying this tag or any descendant (a note counts once). */
-  total: number
-  depth: number
-  children: TagNode[]
-}
-
-/**
- * Builds the nested tag tree from per-note tag lists. Parents that only exist implicitly
- * (`#a/b` without `#a`) still appear. Siblings sort by total desc, then name.
- */
-export function buildTagTree(noteTags: string[][]): TagNode[] {
-  const nodes = new Map<string, TagNode>()
-  const ensure = (tag: string): TagNode => {
-    let node = nodes.get(tag)
-    if (!node) {
-      const parts = tag.split('/')
-      node = { tag, name: parts[parts.length - 1], own: 0, total: 0, depth: parts.length - 1, children: [] }
-      nodes.set(tag, node)
-    }
-    return node
-  }
-  for (const tags of noteTags) {
-    const counted = new Set<string>()
-    for (const raw of tags) {
-      const tag = raw.toLowerCase()
-      const parts = tag.split('/').filter(Boolean)
-      if (!parts.length) continue
-      ensure(parts.join('/')).own++
-      for (let i = 1; i <= parts.length; i++) {
-        const path = parts.slice(0, i).join('/')
-        const node = ensure(path)
-        if (!counted.has(path)) { counted.add(path); node.total++ }
-      }
-    }
-  }
-  const roots: TagNode[] = []
-  for (const node of nodes.values()) {
-    const i = node.tag.lastIndexOf('/')
-    if (i === -1) roots.push(node)
-    else ensure(node.tag.slice(0, i)).children.push(node)
-  }
-  const sort = (list: TagNode[]) => {
-    list.sort((a, b) => b.total - a.total || a.name.localeCompare(b.name))
-    for (const n of list) sort(n.children)
-    return list
-  }
-  return sort(roots)
-}
-
-/** Depth-first flattening; collapsed nodes hide their children. */
-export function flattenTagTree(nodes: TagNode[], collapsed: Set<string> = new Set()): TagNode[] {
-  const out: TagNode[] = []
-  const walk = (list: TagNode[]) => { for (const n of list) { out.push(n); if (!collapsed.has(n.tag)) walk(n.children) } }
-  walk(nodes)
-  return out
-}
-
+// ---------- snippets ----------
 /** Splits server FTS snippets (`\u0001match\u0002`) into highlighted parts. */
 export function snippetParts(snippet: string): { text: string; hit: boolean }[] {
   const parts: { text: string; hit: boolean }[] = []

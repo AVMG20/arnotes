@@ -72,6 +72,43 @@ describe('docToMarkdown', () => {
   })
 })
 
+describe('Markdown round trip', () => {
+  const t = (text: string, ...marks: string[]) => ({ type: 'text', text, ...(marks.length ? { marks: marks.map(type => ({ type })) } : {}) })
+  const link = (text: string, href: string) => ({ type: 'text', text, marks: [{ type: 'link', attrs: { href } }] })
+  const p = (...content: JSONNode[]): JSONNode => ({ type: 'paragraph', content })
+  const br = { type: 'hardBreak' }
+  const li = (...content: JSONNode[]): JSONNode => ({ type: 'listItem', content })
+  const task = (...content: JSONNode[]): JSONNode => ({ type: 'taskItem', attrs: { checked: true }, content })
+  const cases: [string, JSONNode[]][] = [
+    ['text that looks like a list', [p(t('- not a list')), p(t('1. not a list')), p(t('+ x'))]],
+    ['text that looks like a heading or rule', [p(t('# no heading')), p(t('---')), p(t('a'), br, t('---')), p(t('a'), br, t('='))]],
+    ['entities and tildes', [p(t('a &amp; b &lt;')), p(t('a ~b~ c')), p(t('&lt;div&gt;', 'code'))]],
+    ['underscores in words and URLs', [p(t('snake_case_name and _x_'))]],
+    ['backticks in code', [p(t('`a', 'code')), p(t('a``b', 'code'))]],
+    ['fences in code blocks', [{ type: 'codeBlock', attrs: { language: null }, content: [t('a\n```\nb\n~~~\nc')] }]],
+    ['link targets and file names', [p(link('l', 'https://x.io/a b')), p(link('l', 'https://x.io/a)b')), p(t('wow!'), link('l', 'https://x.io'))]],
+    ['several paragraphs in a list item', [{ type: 'bulletList', content: [li(p(t('one')), p(t('two'))), li(p(t('three')), { type: 'bulletList', content: [li(p(t('four')))] }, p(t('five')))] }]],
+    ['a checklist right after a bulleted list', [{ type: 'bulletList', content: [li(p(t('a')))] }, { type: 'taskList', content: [task(p(t('b')))] }]],
+  ]
+  /** An escaped character comes back as a text node of its own; the same marks make it one text. */
+  const joined = (node: JSONNode): JSONNode => ({ ...node, ...(node.content ? { content: node.content.map(joined).reduce<JSONNode[]>((out, n) => {
+    const last = out.at(-1)
+    if (n.type === 'text' && last?.type === 'text' && JSON.stringify(last.marks) === JSON.stringify(n.marks)) last.text! += n.text
+    else out.push(n)
+    return out
+  }, []) } : {}) })
+  it.each(cases)('keeps %s', (_, content) => {
+    const doc = fitToSchema({ type: 'doc', content }, full)
+    expect(joined(fitToSchema(markdownToDoc(docToMarkdown(doc)), full))).toEqual(doc)
+  })
+  it('leaves words with underscores readable', () => {
+    expect(docToMarkdown([p(t('see https://x.io/a_b and snake_case'))])).toBe('see https://x.io/a_b and snake_case')
+  })
+  it('writes a heading on one line', () => {
+    expect(docToMarkdown([{ type: 'heading', attrs: { level: 1 }, content: [t('a'), br, t('b')] }])).toBe('# a b')
+  })
+})
+
 describe('looksLikeMarkdown', () => {
   it('spots Markdown source but not prose', () => {
     expect(looksLikeMarkdown('# Title\ntext')).toBe(true)
@@ -113,6 +150,24 @@ describe('stored content', () => {
     expect(doc.content?.[0]).toEqual({ type: 'heading', attrs: { level: 3 }, content: [{ type: 'text', text: 'H' }] })
     expect(doc.content?.[1].content?.[0]).toEqual({ type: 'fileAttachment', attrs: { src: '/api/attachments/2', name: 'a.pdf', mime: '', size: 12 } })
     expect(doc.content).toHaveLength(2)
+  })
+
+  it('keeps the formatting of a document with a link or bold text around inline code', () => {
+    // `code` excludes every other mark: one such text used to flatten the whole document to plain text.
+    const doc = fitToSchema(markdownToDoc('# Title\n\n- see [`fn()`](https://x.io)\n- **`b`**'), full)
+    expect(doc.content?.map(n => n.type)).toEqual(['heading', 'bulletList'])
+    const texts = doc.content![1].content!.map(item => item.content![0].content!.at(-1))
+    expect(texts).toEqual([{ type: 'text', text: 'fn()', marks: [{ type: 'link', attrs: { href: 'https://x.io' } }] }, { type: 'text', text: 'b', marks: [{ type: 'code' }] }])
+  })
+
+  it('turns only the block that cannot be repaired into text', () => {
+    const doc = fitToSchema({ type: 'doc', content: [
+      { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'H' }] },
+      { type: 'table', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'not a row' }] }] },
+      { type: 'image', attrs: { src: '/api/attachments/1' } },
+    ] }, full)
+    expect(doc.content?.map(n => n.type)).toEqual(['heading', 'paragraph', 'image'])
+    expect(plainText(doc)).toContain('not a row')
   })
 
   it('wraps stray inline content and fixes list structure', () => {

@@ -17,10 +17,11 @@ watch(activeProjectId, () => { if (filters.states?.length) filters.states = [] }
 function fail(e: unknown) { toast.error(e instanceof Error ? e.message : String(e)) }
 
 // ---------- states ----------
-export const stateById = computed(() => new Map((data.value.states ?? []).map(s => [s.id, s])))
+const states = computed(() => data.value.states) // stable while unchanged (see stores/workspace.ts "derived")
+export const stateById = computed(() => new Map((states.value ?? []).map(s => [s.id, s])))
 const statesByProject = computed(() => {
   const map = new Map<number, ProjectState[]>()
-  for (const s of data.value.states ?? []) {
+  for (const s of states.value ?? []) {
     const list = map.get(s.project_id)
     if (list) list.push(s); else map.set(s.project_id, [s])
   }
@@ -72,7 +73,12 @@ export async function updateState(id: number, input: Partial<Pick<ProjectState, 
     setStates((data.value.states ?? []).map(x => (x.id === id ? s : x)))
     if (input.category && input.category !== old.category) await refresh()
     return s
-  } catch (e) { setStates(before); fail(e) }
+  } catch (e) {
+    // Only what this call changed: other states may have changed (or gone) meanwhile.
+    const undo = Object.fromEntries(Object.keys(input).map(k => [k, old[k as keyof ProjectState]]))
+    setStates((data.value.states ?? []).map(s => (s.id === id ? { ...s, ...undo } : s)))
+    fail(e)
+  }
 }
 /** Deletes a state; its tasks move to `moveTo` (required when it has tasks). */
 export async function deleteState(id: number, moveTo?: number | null) {
@@ -104,7 +110,8 @@ export function placeState(id: number, order: number[]) {
 }
 
 // ---------- relations ----------
-const relations = computed(() => (data.value.relations ?? []).filter(r => taskById.value.has(r.task_id) && taskById.value.has(r.related_id)))
+const allRelations = computed(() => data.value.relations)
+const relations = computed(() => (allRelations.value ?? []).filter(r => taskById.value.has(r.task_id) && taskById.value.has(r.related_id)))
 export interface RelatedTask { relation: TaskRelation; task: Task }
 export interface RelationGroups { blockedBy: RelatedTask[]; blocking: RelatedTask[]; related: RelatedTask[]; duplicateOf: RelatedTask[]; duplicates: RelatedTask[] }
 /** A task's relations from its own point of view ("blocked by" = someone else's `blocks`). */
@@ -122,17 +129,16 @@ export function relationGroups(taskId: number): RelationGroups {
   return out
 }
 /** Ids of tasks with at least one open (not done/cancelled) blocker — for the "Blocked" chip. */
-export const blockedTaskIds = computed(() => {
+export const blockedTaskIds = computed<Set<number>>(old => {
   const ids = new Set<number>()
   for (const r of relations.value) {
     if (r.kind !== 'blocks') continue
     const blocker = taskById.value.get(r.task_id)
     if (blocker && !isClosed(blocker.status)) ids.add(r.related_id)
   }
-  return ids
+  // Read by every row: the same set again when an edit of a blocker didn't change who is blocked.
+  return old && old.size === ids.size && [...ids].every(id => old.has(id)) ? old : ids
 })
-export const openBlockers = (taskId: number) =>
-  relations.value.filter(r => r.kind === 'blocks' && r.related_id === taskId).map(r => taskById.value.get(r.task_id)!).filter(t => !isClosed(t.status))
 
 export async function addRelation(taskId: number, relatedId: number, kind: RelationKind | 'blocked_by') {
   try {
@@ -143,6 +149,10 @@ export async function addRelation(taskId: number, relatedId: number, kind: Relat
 }
 export async function removeRelation(id: number) {
   const before = data.value.relations ?? []
+  const removed = before.filter(r => r.id === id)
   data.value = { ...data.value, relations: before.filter(r => r.id !== id) }
-  try { await del(`/relations/${id}`) } catch (e) { data.value = { ...data.value, relations: before }; fail(e) }
+  try { await del(`/relations/${id}`) } catch (e) {
+    data.value = { ...data.value, relations: [...(data.value.relations ?? []).filter(r => r.id !== id), ...removed] }
+    fail(e)
+  }
 }

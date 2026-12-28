@@ -27,12 +27,11 @@ function update() {
 }
 
 onMounted(() => {
-  props.editor.on('selectionUpdate', update)
   props.editor.on('transaction', update)
   props.editor.on('blur', hideSoon)
 })
 onBeforeUnmount(() => {
-  props.editor.off('selectionUpdate', update)
+  clearTimeout(blurTimer)
   props.editor.off('transaction', update)
   props.editor.off('blur', hideSoon)
 })

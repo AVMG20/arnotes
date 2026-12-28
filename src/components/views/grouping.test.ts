@@ -50,6 +50,19 @@ describe('groupTasks', () => {
     expect(groupPatch(groups[1], tasks[0])).toEqual({ label_ids: [] })
   })
 
+  it('never hides a task: Clients who still hold one, unknown people and deleted labels', () => {
+    const odd = [task(5, { assignee_id: 3, label_ids: [99] }), task(6, { assignee_id: 42 })]
+    const people = groupTasks(odd, 'assignee', { members, labels })
+    expect(people.map(g => [g.label, g.tasks.map(t => t.id)])).toEqual([['No assignee', [6]], ['Ann', []], ['Client', [5]], ['Zoe', []]])
+    expect(groupTasks(odd, 'label', { members, labels })[1].tasks.map(t => t.id)).toEqual([5, 6])
+  })
+
+  it('a drop inside the same group changes nothing but the position', () => {
+    const t = task(1, { assignee_id: 1, priority: 'high' })
+    expect(groupPatch(groupTasks([t], 'assignee', { members, labels })[1], t)).toEqual({})
+    expect(groupPatch(groupTasks([t], 'priority', { members, labels })[1], t)).toEqual({})
+  })
+
   it('groups by priority and supports no grouping', () => {
     expect(groupTasks(tasks, 'priority', { members, labels }).find(g => g.id === 'high')!.tasks.map(t => t.id)).toEqual([2])
     expect(groupTasks(tasks, 'none', { members, labels })).toHaveLength(1)

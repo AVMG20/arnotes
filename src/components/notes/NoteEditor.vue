@@ -16,42 +16,49 @@ import NoteVisibilityMenu from '@/components/notes/NoteVisibilityMenu.vue'
 import { ApiError } from '@/lib/api'
 import { confirmDialog } from '@/lib/confirm'
 import { anchorOrder, orderComments, type CommentState } from '@/lib/editor/comments'
-import { parseStored } from '@/lib/editor/content'
+import { parseStored, singleLine } from '@/lib/editor/content'
 import { isWide } from '@/lib/viewport'
 import { timeAgo } from '@/lib/meta'
 import type { Member, Note, NoteComment, NotePatch, NoteVisibility } from '@/lib/types'
 import { cn } from '@/lib/utils'
-import { isAdmin, me, member, memberHasAccess, people } from '@/stores/workspace'
+import { connected, isAdmin, me, member, memberHasAccess, people } from '@/stores/workspace'
 import { editingNote, noteEditingActivity, stopNoteEditing } from '@/stores/realtime'
 import {
-  deleteNote, exportNote, fail, fetchNote, focusTitleOf, noteById, projectTagHints, suggestTags as tagSuggestions, remoteNote, saveNote, saveNoteOnUnload,
-  setPinned, uploadNoteFile,
+  deleteNote, exportNote, fail, fetchNote, focusTitleOf, noteById, noteSaves, projectTagHints, suggestTags as tagSuggestions, remoteNote, saveNote, setPinned,
+  uploadNoteFile,
 } from '@/stores/notes'
 import { addComment, commentFocus, commentsByNote, deleteComment, loadComments, unloadComments } from '@/stores/noteComments'
 
 /*
- * Right pane: one note. Title + RichEditor (full preset). Debounced autosave (PATCH after 600 ms
- * idle; flushed on blur, note switch, unmount and page unload). Remote changes (realtime `note`
- * events) reload the note only while I'm not editing it; otherwise a "Reload" hint appears and
- * the reload happens on blur if I left no unsaved changes.
+ * Right pane: one note. Title + RichEditor (full preset). Debounced autosave (600 ms idle; at once on
+ * blur, note switch, unmount and when the page is hidden or closed) through `noteSaves`, which sends
+ * one PATCH at a time and keeps what the server refused or never got: reopening the note shows it.
+ * Remote changes reload the note only while I'm not editing it; otherwise a "Reload" hint appears and
+ * the reload happens once I leave it without unsaved changes.
  */
 const props = defineProps<{ noteId: number }>()
 const emit = defineEmits<{ back: []; deleted: [id: number]; missing: [] }>()
 
 const SAVE_DELAY = 600
+/** Server limit (notes.rs MAX_TITLE); one line, like every title. */
+const MAX_TITLE = 200
 const note = shallowRef<Note | null>(null)
 const loading = ref(true)
 const title = ref('')
 const content = ref('')
-/** What the server has (last successful / in-flight save): dirty = local ≠ saved. */
-const saved = { title: '', content: '' }
+/** What the editor starts with. It isn't fed its own output back, so typing doesn't re-render this pane. */
+const loadedContent = ref('')
+/** What was loaded or handed to `noteSaves`: anything else is not on its way yet. */
+let handed = { title: '', content: '' }
+/** The server's text this pane is built on; a different one on the server is someone else's change. */
+let base = { title: '', content: '' }
 const editorKey = ref(0)
 const status = ref<'saved' | 'saving' | 'unsaved' | 'error'>('saved')
 const stale = ref(false)
 const focused = ref(false)
-let pending = 0
 let timer: ReturnType<typeof setTimeout> | undefined
-let chain: Promise<unknown> = Promise.resolve()
+/** Counts saves handed over and settled: an answer that crossed one may be older than what is shown. */
+let saves = 0
 
 /** Comment card selected in the rail / clicked in the note (see "inline comments" below). */
 const activeCommentId = ref<number | null>(null)
@@ -64,8 +71,9 @@ const isAuthor = computed(() => note.value?.author_id != null && note.value.auth
 const canDelete = computed(() => !!note.value && (isAuthor.value || (isAdmin.value && note.value.visibility !== 'private')))
 // Who it's shared with: the author only (server notes.rs can_share), an Admin just when the author is gone.
 const canShare = computed(() => !!note.value && (isAuthor.value || (isAdmin.value && note.value.author_id == null)))
-const isDirty = () => title.value !== saved.title || content.value !== saved.content
-const busy = () => focused.value || pending > 0 || timer !== undefined || isDirty()
+const isDirty = () => title.value !== handed.title || content.value !== handed.content
+/** Reloading now would throw something away: my edits, an upload or a running rewrite. */
+const busy = () => focused.value || isDirty() || noteSaves.unsaved(props.noteId) !== null || !!editorRef.value?.uploading || !!editorRef.value?.aiBusy
 const author = computed(() => member(note.value?.author_id))
 const pinned = computed(() => summary.value?.pinned ?? note.value?.pinned ?? false)
 /** @-mention candidates: people who can see this note. */
@@ -79,81 +87,115 @@ const mentionables = computed(() => {
 
 // ---------- load ----------
 function apply(n: Note) {
+  // A save that failed (offline) is newer than what the server has.
+  const mine = noteSaves.unsaved(n.id)
   note.value = n
-  title.value = n.title
-  content.value = n.content
-  saved.title = n.title
-  saved.content = n.content
+  base = { title: n.title, content: n.content }
+  handed = { title: mine?.title ?? n.title, content: mine?.content ?? n.content }
+  title.value = handed.title
+  content.value = loadedContent.value = handed.content
   stale.value = false
-  status.value = 'saved'
   editorKey.value++
+  if (mine) noteSaves.retry(n.id)
+  syncStatus()
   nextTick(autosize)
 }
 let loadSeq = 0
+const unavailable = (e: unknown) => e instanceof ApiError && (e.status === 404 || e.status === 403)
 async function load(id: number) {
   const seq = ++loadSeq
-  loading.value = !note.value || note.value.id !== id
+  loading.value = true
   try {
+    // Back on a note whose last save is still under way: the answer must include it.
+    await noteSaves.idle(id)
     const n = await fetchNote(id)
-    if (seq !== loadSeq || id !== props.noteId) return
+    if (seq !== loadSeq) return
     apply(n)
     if (focusTitleOf.value === id) { focusTitleOf.value = null; nextTick(() => titleEl.value?.focus()) }
   } catch (e) {
     if (seq !== loadSeq) return
-    if (e instanceof ApiError && (e.status === 404 || e.status === 403)) { toast.error('This note is not available'); emit('missing') }
+    if (unavailable(e)) { toast.error('This note is not available'); emit('missing') }
     else fail(e)
   } finally { if (seq === loadSeq) loading.value = false }
+}
+/** The open note may have changed elsewhere: takes the server's version, or offers it while I'm busy. */
+async function refresh() {
+  const id = props.noteId
+  if (note.value?.id !== id) return
+  const seq = ++loadSeq
+  try {
+    await noteSaves.idle(id)
+    const before = saves
+    const n = await fetchNote(id)
+    if (seq !== loadSeq || !note.value) return
+    if (saves !== before) { void refresh(); return }
+    if (n.title === base.title && n.content === base.content) { note.value = n; stale.value = false }
+    else if (busy()) stale.value = true
+    else apply(n)
+  } catch (e) {
+    if (seq === loadSeq && unavailable(e)) {
+      note.value = null // nothing left to save to
+      toast('This note was deleted or is no longer shared with you')
+      emit('missing')
+    }
+  }
 }
 watch(() => props.noteId, (id, old) => {
   if (old != null) { stopNoteEditing(); flush(); unloadComments(old) }
   note.value = null
+  focused.value = false // the old editor goes without a blur
+  stale.value = false
   activeCommentId.value = null
   void load(id)
   void loadComments(id)
 }, { immediate: true })
+// Events were missed while the connection was down (or the note never loaded).
+watch(connected, (v, old) => { if (v && old === false) void (note.value ? refresh() : load(props.noteId)) })
 
 // ---------- autosave ----------
+const cleanTitle = (value: string) => singleLine(value, MAX_TITLE).trim()
+function syncStatus() {
+  const id = props.noteId
+  status.value = isDirty() ? 'unsaved' : noteSaves.failed(id) ? 'error' : noteSaves.unsaved(id) ? 'saving' : 'saved'
+}
 function schedule() {
   if (!canEdit.value) return
-  status.value = 'unsaved'
   clearTimeout(timer)
-  timer = setTimeout(() => { timer = undefined; flush() }, SAVE_DELAY)
+  timer = setTimeout(flush, SAVE_DELAY)
+  syncStatus()
 }
-function changes(): NotePatch | null {
-  const patch: NotePatch = {}
-  if (title.value !== saved.title) patch.title = title.value
-  if (content.value !== saved.content) patch.content = content.value
-  return Object.keys(patch).length ? patch : null
-}
-/** Sends local changes now (captured synchronously, so it is safe to call right before switching notes). */
+/** Hands local changes to `noteSaves` now (synchronously, so it is safe to call right before switching notes). */
 function flush() {
-  clearTimeout(timer); timer = undefined
+  clearTimeout(timer)
   const n = note.value
-  const patch = changes()
-  if (!n || !n.can_edit || !patch) return chain
-  const id = n.id
-  const before = { ...saved }
-  Object.assign(saved, patch)
-  pending++
-  status.value = 'saving'
-  chain = chain.then(() => saveNote(id, patch)).then(res => {
-    if (note.value?.id === id) note.value = res
-  }).catch(e => {
-    if (note.value?.id === id) { Object.assign(saved, before); status.value = 'error' }
-    fail(e)
-  }).finally(() => {
-    pending--
-    if (note.value?.id !== id || pending) return
-    if (status.value !== 'error') status.value = isDirty() ? 'unsaved' : 'saved'
-    // A remote change arrived meanwhile and I'm idle now: take it.
-    if (stale.value && !busy()) void load(id)
-  })
-  return chain
+  if (!n?.can_edit) return
+  const patch: NotePatch = {}
+  if (title.value !== handed.title) patch.title = cleanTitle(title.value)
+  if (content.value !== handed.content) patch.content = content.value
+  if (Object.keys(patch).length) {
+    handed = { title: title.value, content: content.value }
+    saves++
+    noteSaves.save(n.id, patch)
+  }
+  syncStatus()
 }
-watch(title, v => { if (note.value && v !== saved.title) { schedule(); signalEditing() } })
+const offSettled = noteSaves.onSettled(o => {
+  if (o.id !== props.noteId || note.value?.id !== o.id) return
+  saves++
+  if (o.ok) {
+    // What I didn't send but came back different was changed by someone else.
+    if (o.patch.title !== undefined) base.title = o.result.title
+    if (o.patch.content !== undefined) base.content = o.result.content
+    if (o.result.title !== base.title || o.result.content !== base.content) stale.value = true
+    note.value = o.result
+  }
+  syncStatus()
+  if (stale.value && !busy()) void refresh()
+})
+watch(title, () => { if (note.value && title.value !== handed.title) { schedule(); signalEditing() } })
 function onContent(v: string) {
   content.value = v
-  if (note.value && v !== saved.content) { schedule(); signalEditing() }
+  if (note.value && v !== handed.content) { schedule(); signalEditing() }
 }
 function onFocus() {
   focused.value = true
@@ -164,16 +206,24 @@ function onBlur() {
   // Title → body (or back) is not "stopped editing": only tell others once focus really left.
   setTimeout(() => { if (!focused.value) stopNoteEditing() })
   flush()
-  if (stale.value && !busy()) void load(props.noteId)
+  if (stale.value && !busy()) void refresh()
 }
-function retry() { status.value = 'unsaved'; flush() }
+const retry = () => { noteSaves.retry(props.noteId); syncStatus() }
 
-function beforeUnload() {
-  const n = note.value, patch = changes()
-  if (n?.can_edit && patch) saveNoteOnUnload(n.id, patch)
-}
-onMounted(() => window.addEventListener('beforeunload', beforeUnload))
-onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload); stopNoteEditing(); flush(); unloadComments(props.noteId) })
+// Before `saveOnUnload` (lib/editor/saveQueue.ts) looks at what is unsaved, hence capturing.
+const onHidden = () => { if (document.hidden) flush() }
+onMounted(() => {
+  window.addEventListener('beforeunload', flush, true)
+  window.addEventListener('pagehide', flush, true)
+  document.addEventListener('visibilitychange', onHidden)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('beforeunload', flush, true)
+  window.removeEventListener('pagehide', flush, true)
+  document.removeEventListener('visibilitychange', onHidden)
+  stopNoteEditing(); flush(); offSettled(); unloadComments(props.noteId)
+  loadSeq++ // answers still on their way are for nobody
+})
 
 // ---------- live presence: "X is editing" (websocket `note_editing`, shared notes only) ----------
 function signalEditing() {
@@ -188,18 +238,23 @@ const editorsText = computed(() => {
 
 // ---------- realtime ----------
 watch(remoteNote, ev => {
-  if (!ev || ev.id !== props.noteId || !note.value) return
-  if (ev.deleted) {
-    if (!ev.mine) { toast('This note was deleted or is no longer shared with you'); emit('missing') }
-    return
+  const n = note.value
+  if (!ev || ev.id !== props.noteId || !n) return
+  if (ev.note) {
+    if (ev.mine && noteSaves.unsaved(ev.id)) return // echo of my own save
+    // `updated_at` has 1 s resolution: someone else's change in the same second as mine counts.
+    if (ev.mine ? ev.note.updated_at <= n.updated_at : ev.note.updated_at < n.updated_at) return
+    if (stale.value && busy()) return // known already
   }
-  const incoming = ev.note!
-  if (incoming.updated_at <= note.value.updated_at) return
-  if (ev.mine && pending) return // echo of my own save
-  if (busy()) stale.value = true
-  else void load(props.noteId)
+  void refresh()
 })
-function reloadRemote() { void load(props.noteId) }
+/** "Reload": clicking it took the focus away, so my text went out first. */
+async function reloadRemote() {
+  const id = props.noteId
+  flush()
+  await noteSaves.idle(id)
+  if (id === props.noteId) void refresh()
+}
 
 // ---------- title ----------
 function autosize() {
@@ -207,6 +262,11 @@ function autosize() {
   if (!el) return
   el.style.height = 'auto'
   el.style.height = `${el.scrollHeight}px`
+}
+function onTitleInput() {
+  // A pasted line break: a title is one line.
+  if (/[\r\n]/.test(title.value)) title.value = singleLine(title.value, MAX_TITLE)
+  nextTick(autosize)
 }
 function onTitleKey(e: KeyboardEvent) {
   if (e.key === 'Enter' || (e.key === 'ArrowDown' && titleEl.value?.selectionStart === title.value.length)) {
@@ -220,7 +280,8 @@ async function changeVisibility(v: { visibility: NoteVisibility; project_id: num
   const n = note.value
   if (!n) return
   try {
-    await flush()
+    flush()
+    await noteSaves.idle(n.id)
     const res = await saveNote(n.id, v)
     if (note.value?.id === n.id) note.value = res
     toast.success(v.visibility === 'private' ? 'Note is now private' : v.visibility === 'workspace' ? 'Shared with the workspace' : 'Shared with the project')
@@ -230,14 +291,15 @@ function togglePin() { if (note.value) void setPinned(note.value.id, !pinned.val
 async function remove() {
   const n = note.value
   if (!n) return
-  await flush()
+  flush()
+  await noteSaves.idle(n.id)
   if (await deleteNote(n.id)) emit('deleted', n.id)
 }
 function copyLink() {
   navigator.clipboard?.writeText(`${location.origin}/#/notes/${props.noteId}`).then(() => toast.success('Link copied'), () => toast.error("Couldn't copy the link"))
 }
 function exportMarkdown() {
-  if (note.value) exportNote({ title: title.value, content: content.value })
+  if (note.value) exportNote({ title: title.value, content: content.value }).catch(fail)
 }
 async function upload(file: File) {
   const r = await uploadNoteFile(props.noteId, file)
@@ -247,10 +309,11 @@ async function upload(file: File) {
 // ---------- inline comments (stores/noteComments.ts, lib/editor/comments.ts) ----------
 const comments = computed(() => commentsByNote.value[props.noteId] ?? [])
 /** Anchor ids in document order (only parsed while the note has comments). */
-const anchors = computed(() => {
-  if (!comments.value.length) return []
-  const stored = parseStored(content.value)
-  return stored && 'doc' in stored ? anchorOrder(stored.doc) : []
+const anchors = computed<string[]>(old => {
+  const stored = comments.value.length ? parseStored(content.value) : null
+  const ids = stored && 'doc' in stored ? anchorOrder(stored.doc) : []
+  // The same array while typing moves no anchor: nothing below (threads, comment cards) recomputes.
+  return old && ids.length === old.length && ids.every((id, i) => id === old[i]) ? old : ids
 })
 /** Threads: top-level comments in reading order; replies (one level) by their parent, oldest first. */
 const orderedComments = computed(() => orderComments(comments.value.filter(c => c.parent_id == null), anchors.value))
@@ -283,8 +346,10 @@ function toggleComments() {
 }
 
 async function onComment(draft: CommentDraft) {
-  const created = await addComment(props.noteId, draft)
+  const id = props.noteId
+  const created = await addComment(id, draft)
   if (!created) return false
+  if (id !== props.noteId) return true
   activeCommentId.value = created.id
   if (isWide.value) railOpen.value = true
   return true
@@ -303,9 +368,11 @@ function selectComment(c: NoteComment) {
   if (sheetOpen.value) sheetOpen.value = false
   nextTick(() => editorRef.value?.revealCommentAnchor(c.anchor!))
 }
+/** Resolves false when it wasn't saved (the panel keeps the text). */
 async function onReply(parent: NoteComment, body: string) {
-  const created = await addComment(props.noteId, { anchor: null, quote: '', body, parent_id: parent.id })
-  if (created) activeCommentId.value = parent.id
+  const created = await addComment(parent.note_id, { anchor: null, quote: '', body, parent_id: parent.id })
+  if (created && parent.note_id === props.noteId) activeCommentId.value = parent.id
+  return !!created
 }
 /** Comment to flash (a reply opened from the Inbox); cleared after the highlight. */
 const flashId = ref<number | null>(null)
@@ -396,14 +463,14 @@ async function removeComment(c: NoteComment) {
         <div class="h-24 animate-pulse rounded bg-muted/50" />
       </div>
       <div v-else-if="note" class="px-3 pt-6 pb-24 sm:px-14 xl:px-20">
-        <textarea ref="titleEl" v-model="title" rows="1" placeholder="Untitled" aria-label="Note title" maxlength="300" :readonly="!canEdit"
+        <textarea ref="titleEl" v-model="title" rows="1" placeholder="Untitled" aria-label="Note title" :maxlength="MAX_TITLE" :readonly="!canEdit"
           class="block w-full resize-none overflow-hidden bg-transparent text-[22px] leading-tight font-semibold tracking-tight outline-none placeholder:text-faint"
-          @input="autosize" @keydown="onTitleKey" @focus="onFocus" @blur="onBlur" />
+          @input="onTitleInput" @keydown="onTitleKey" @focus="onFocus" @blur="onBlur" />
         <div class="mt-1.5 mb-4 flex flex-wrap items-center gap-x-1.5 text-[11px] text-faint">
           <span v-if="author">{{ author.name }}</span><span v-if="author">·</span>
           <span :title="note.updated_at">Edited {{ timeAgo(note.updated_at) }}</span>
         </div>
-        <RichEditor :key="`${note.id}:${editorKey}`" ref="editorRef" :model-value="content" preset="full" label="Note content"
+        <RichEditor :key="`${note.id}:${editorKey}`" ref="editorRef" :model-value="loadedContent" preset="full" label="Note content"
           placeholder="Write something… use #tags to organise, / for blocks" :editable="canEdit" :mentionables="mentionables"
           :tags="tagSuggestions" :tag-hints="projectTagHints" :upload="canEdit ? upload : undefined" ai
           :comment="onComment" :comment-state="commentState" :active-comment="activeAnchor"
@@ -414,7 +481,7 @@ async function removeComment(c: NoteComment) {
     <aside v-if="note && showRail" class="w-[300px] shrink-0 border-l bg-canvas">
       <NoteCommentsPanel :comments="orderedComments" :replies="repliesOf" :mentionables="mentionables" :flash-id="flashId" :anchors="anchors" :active-id="activeCommentId" :can-edit-note="canEdit"
         :note-author-id="note.author_id" :private-note="note.visibility === 'private'" closable
-        @select="selectComment" @remove="removeComment" @reply="onReply" @close="railOpen = false" />
+        @select="selectComment" :reply="onReply" @remove="removeComment" @close="railOpen = false" />
     </aside>
     </div>
 
@@ -424,7 +491,7 @@ async function removeComment(c: NoteComment) {
         <SheetDescription class="sr-only">Comments on this note</SheetDescription>
         <NoteCommentsPanel :comments="orderedComments" :replies="repliesOf" :mentionables="mentionables" :flash-id="flashId" :anchors="anchors" :active-id="activeCommentId" :can-edit-note="canEdit"
           :note-author-id="note.author_id" :private-note="note.visibility === 'private'" closable
-          @select="selectComment" @remove="removeComment" @reply="onReply" @close="sheetOpen = false" />
+          @select="selectComment" :reply="onReply" @remove="removeComment" @close="sheetOpen = false" />
       </SheetContent>
     </Sheet>
   </section>

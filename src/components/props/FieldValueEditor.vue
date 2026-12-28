@@ -25,19 +25,24 @@ const multi = computed(() => (Array.isArray(value.value) ? value.value : []) as 
 const editing = ref(false)
 const draft = ref('')
 const input = ref<HTMLInputElement>()
+/** Esc: closing the popover blurs the input, which would save the draft after all. */
+let discard = false
 function startEdit(open: boolean) {
   editing.value = open
   if (open) {
+    discard = false
     draft.value = value.value == null ? '' : props.field.kind === 'duration' ? formatDuration(Number(value.value)) : String(value.value)
     nextTick(() => input.value?.focus())
   }
 }
+function cancel() { discard = true; editing.value = false }
 function commit() {
+  if (discard) return
   const raw = draft.value.trim()
   let next: FieldValue = raw || null
   if (props.field.kind === 'number' && raw) {
     const n = Number(raw)
-    if (Number.isNaN(n)) return
+    if (!Number.isFinite(n)) return
     next = n
   }
   if (props.field.kind === 'duration' && raw) {
@@ -73,7 +78,7 @@ const numeric = computed(() => props.field.kind === 'number' || props.field.kind
 const invalid = computed(() => {
   const raw = draft.value.trim()
   if (!raw) return null
-  if (props.field.kind === 'number' && Number.isNaN(Number(raw))) return 'Enter a number'
+  if (props.field.kind === 'number' && !Number.isFinite(Number(raw))) return 'Enter a number'
   if (props.field.kind === 'duration' && parseDuration(raw) == null) return 'Enter a duration like 2h 30m'
   return null
 })
@@ -135,7 +140,7 @@ const TextIcon = computed(() =>({ number: Hash, duration: Timer, url: Link2 } as
       <form @submit.prevent="commit">
         <input ref="input" v-model="draft" type="text" :inputmode="field.kind === 'number' ? 'decimal' : undefined"
           :placeholder="field.kind === 'url' ? 'https://…' : field.kind === 'duration' ? '2h 30m' : field.name" class="h-8 w-full rounded-md border bg-transparent px-2 text-[13px] outline-none focus:border-ring"
-          @keydown.esc.stop="editing = false" @blur="commit" />
+          @keydown.esc.stop="cancel" @blur="commit" />
       </form>
       <p v-if="invalid" class="px-1 pt-1 text-xs text-destructive">{{ invalid }}</p>
     </PopoverContent>

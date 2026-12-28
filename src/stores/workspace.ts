@@ -5,7 +5,9 @@ import { isClosed, statusOfCategory } from '@/lib/meta'
 import { descriptionLoaded, keepLoadedDescriptions, withDescription } from '@/lib/taskDescription'
 import { clampTitle, createsUnder, isTempId, matchesPending, mergePatch, mergeSnapshot, swapTemp, tempTask } from '@/lib/optimisticCreate'
 import { orderedProperties } from '@/lib/propertyOrder'
+import { isTyping } from '@/lib/keyboard'
 import { layoutPrefs, sameLayout, sidebarLayout, toggleFavorite, type SidebarLayout } from '@/lib/sidebarOrder'
+import { keepList, mergeTouched, reuseUnchanged, rootsOf, sameList, withDescendants, type Touch } from '@/lib/taskSync'
 import { connectRealtime, disconnectRealtime } from '@/stores/realtime'
 import type {
   ArchivedProject, Field, FieldKind, FieldOption, Filters, GroupBy, Group, Label, Member, PendingInvite, Project, ProjectMember, ProjectPref, ProjectRole, Route,
@@ -101,6 +103,9 @@ export function stepTask(id: number) {
 watch(peekTaskId, (id, old) => {
   const stepping = peekStepping
   peekStepping = false
+  // A task we don't have (opened from an old notification, or its event is still on the way): the snapshot
+  // brings it, or closes the panel (applySnapshot) instead of leaving it empty.
+  if (id != null && data.value.group.id && !taskMap.has(id)) queueRefresh(0)
   const hash = fullHash(route.value)
   if (location.hash === hash) return // navigate() or popstate already wrote it
   const depth = peekDepth()
@@ -134,6 +139,19 @@ export const openProject = (projectId: number, view?: ViewKind) =>
   navigate({ name: 'project', projectId, view: view ?? (readPref('arnotes-view', 'list') as ViewKind) })
 
 // ---------- derived ----------
+/*
+ * One computed per part of the snapshot. `data` gets a new wrapper object on every change (each
+ * realtime task event), but an unchanged part keeps its array, so what is built on these (maps by id,
+ * people, states, …) doesn't recompute and the rows reading it don't re-render. Derive from these,
+ * not from `data.value.x`.
+ */
+const projects = computed(() => data.value.projects)
+export const allMembers = computed(() => data.value.members)
+const tasks = computed(() => data.value.tasks)
+export const allLabels = computed(() => data.value.labels)
+const fields = computed(() => data.value.fields)
+const projectAccess = computed(() => data.value.project_members)
+
 export const role = computed(() => data.value.group.role)
 export const isAdmin = computed(() => role.value === 'Admin')
 /** Workspace setting (Settings → Features): Done button in the task panel header, on by default. */
@@ -141,15 +159,15 @@ export const doneButtonEnabled = computed(() => data.value.group.done_button !==
 /** Workspace Admin/Member ("employee"): may create projects and labels. */
 export const isEmployee = computed(() => role.value === 'Admin' || role.value === 'Member')
 export const activeProjectId = computed(() => 'projectId' in route.value ? route.value.projectId : null)
-export const activeProject = computed(() => data.value.projects.find(p => p.id === activeProjectId.value) ?? null)
+export const activeProject = computed(() => (activeProjectId.value == null ? null : projectById.value.get(activeProjectId.value) ?? null))
 /** Does a project use Cycles (Project settings → Properties → Cycle; off by default)? */
-export const cyclesEnabledFor = (projectId: number | null | undefined) => data.value.projects.some(p => p.id === projectId && p.cycles_enabled === true)
+export const cyclesEnabledFor = (projectId: number | null | undefined) => project(projectId)?.cycles_enabled === true
 /** The open project uses Cycles (false outside a project). */
 export const cyclesEnabled = computed(() => activeProject.value?.cycles_enabled === true)
 
 // ---------- project access (see docs/openapi.yml "Project access") ----------
 const ROLE_RANK: Record<ProjectRole, number> = { viewer: 0, editor: 1, admin: 2 }
-const myProjectRoles = computed(() => new Map(data.value.project_members.filter(pm => pm.member_id === me.value?.id).map(pm => [pm.project_id, pm.role])))
+const myProjectRoles = computed(() => new Map(projectAccess.value.filter(pm => pm.member_id === me.value?.id).map(pm => [pm.project_id, pm.role])))
 /** My effective role on a project: workspace Admin → admin, Clients never above viewer, null = no access. */
 export function projectRole(projectId: number | null | undefined): ProjectRole | null {
   if (projectId == null || !projectById.value.has(projectId)) return null
@@ -168,45 +186,73 @@ export const canEditTask = (task: { project_id: number } | null | undefined) => 
 export const canEdit = computed(() => (activeProjectId.value != null ? canEditProject(activeProjectId.value) : isEmployee.value))
 /** Explicit access rows of a project (workspace Admins have implicit access and may be absent). */
 export const projectMembers = (projectId: number | null | undefined): ProjectMember[] =>
-  data.value.project_members.filter(pm => pm.project_id === projectId)
+  projectAccess.value.filter(pm => pm.project_id === projectId)
+/** `project:member` pairs with explicit access (people pickers ask per member, per row). */
+const accessPairs = computed(() => new Set(projectAccess.value.map(pm => `${pm.project_id}:${pm.member_id}`)))
 /** Can this workspace member see the project? (for assignee / person pickers) */
 export function memberHasAccess(memberId: number, projectId: number | null | undefined) {
   if (projectId == null) return true
   if (memberById.value.get(memberId)?.role === 'Admin') return true
-  return data.value.project_members.some(pm => pm.project_id === projectId && pm.member_id === memberId)
+  return accessPairs.value.has(`${projectId}:${memberId}`)
 }
 /** Projects I can create tasks in. */
-export const editableProjects = computed(() => data.value.projects.filter(p => canEditProject(p.id)))
+export const editableProjects = computed(() => projects.value.filter(p => canEditProject(p.id)))
 /** True when some non-Client workspace member can't see the project (e.g. for a lock icon in the sidebar). */
-export const projectRestricted = (projectId: number) =>
-  data.value.members.some(m => m.role !== 'Client' && !m.agent && !memberHasAccess(m.id, projectId))
-
-export const projectById = computed(() => new Map(data.value.projects.map(p => [p.id, p])))
-export const memberById = computed(() => new Map(data.value.members.map(m => [m.id, m])))
-/** Members for people lists and pickers: everyone except hidden agents (memberById keeps them, for authorship). */
-export const people = computed(() => data.value.members.filter(m => !m.hidden))
-/** `people` plus hidden agents that still hold tasks in the open project: for grouping and filtering by assignee. */
-export const assigneePeople = computed(() => {
-  const assigned = new Set(data.value.tasks.filter(t => t.project_id === activeProjectId.value).map(t => t.assignee_id))
-  return data.value.members.filter(m => !m.hidden || assigned.has(m.id))
+export const projectRestricted = (projectId: number) => restrictedProjects.value.has(projectId)
+const restrictedProjects = computed(() => {
+  const team = allMembers.value.filter(m => m.role !== 'Client' && !m.agent)
+  return new Set(projects.value.filter(p => team.some(m => !memberHasAccess(m.id, p.id))).map(p => p.id))
 })
-export const labelById = computed(() => new Map(data.value.labels.map(l => [l.id, l])))
+
+export const projectById = computed(() => new Map(projects.value.map(p => [p.id, p])))
+export const memberById = computed(() => new Map(allMembers.value.map(m => [m.id, m])))
+/** Members for people lists and pickers: everyone except hidden agents (memberById keeps them, for authorship). */
+export const people = computed(() => allMembers.value.filter(m => !m.hidden))
+/** `people` plus hidden agents that still hold tasks in the open project: for grouping and filtering by assignee. */
+export const assigneePeople = computed<Member[]>(old => {
+  if (!allMembers.value.some(m => m.hidden)) return allMembers.value
+  const assigned = new Set<number | null>()
+  for (const t of tasks.value) if (t.project_id === activeProjectId.value) assigned.add(t.assignee_id)
+  return keepList(old, allMembers.value.filter(m => !m.hidden || assigned.has(m.id)))
+})
+export const labelById = computed(() => new Map(allLabels.value.map(l => [l.id, l])))
 /*
  * Task index, kept in step with `data.value.tasks` incrementally: a realtime upsert of one task sets
  * one key (readers of other ids don't re-run) instead of rebuilding a 20k-entry Map; `taskIndex`
- * finds a task's array slot in O(1) for replaceTask.
+ * finds a task's array slot in O(1) for replaceTask. `childrenOf` (sub-tasks per parent, in order)
+ * follows the same way: only the parents of changed tasks get a new list.
  */
 const taskMap = shallowReactive(new Map<number, Task>())
 const taskIndex = new Map<number, number>()
-function syncTaskIndex(tasks: Task[]) {
+const childrenOf = shallowReactive(new Map<number, Task[]>())
+function syncTaskIndex(list: Task[]) {
   const raw = toRaw(taskMap)
-  for (let i = 0; i < tasks.length; i++) {
-    const t = tasks[i]
-    if (taskIndex.get(t.id) !== i) taskIndex.set(t.id, i)
-    if (raw.get(t.id) !== t) taskMap.set(t.id, t)
+  const families = new Map<number, Map<number, Task>>()
+  const family = (parentId: number) => {
+    let f = families.get(parentId)
+    if (!f) families.set(parentId, f = new Map(toRaw(childrenOf).get(parentId)?.map(t => [t.id, t])))
+    return f
   }
-  if (taskIndex.size > tasks.length) {
-    for (const [id, i] of taskIndex) if (tasks[i]?.id !== id) { taskIndex.delete(id); taskMap.delete(id) }
+  for (let i = 0; i < list.length; i++) {
+    const t = list[i]
+    if (taskIndex.get(t.id) !== i) taskIndex.set(t.id, i)
+    const old = raw.get(t.id)
+    if (old === t) continue
+    if (old?.parent_id != null && old.parent_id !== t.parent_id) family(old.parent_id).delete(t.id)
+    if (t.parent_id != null) family(t.parent_id).set(t.id, t)
+    taskMap.set(t.id, t)
+  }
+  if (taskIndex.size > list.length) {
+    for (const [id, i] of taskIndex) if (list[i]?.id !== id) {
+      const parentId = raw.get(id)?.parent_id
+      if (parentId != null) family(parentId).delete(id)
+      taskIndex.delete(id); taskMap.delete(id)
+    }
+  }
+  for (const [parentId, f] of families) {
+    const next = [...f.values()].sort((a, b) => a.position - b.position || a.id - b.id)
+    if (!next.length) childrenOf.delete(parentId)
+    else if (!sameList(toRaw(childrenOf).get(parentId), next)) childrenOf.set(parentId, next)
   }
 }
 watch(() => data.value.tasks, syncTaskIndex, { flush: 'sync', immediate: true })
@@ -214,16 +260,18 @@ export const taskById = computed<ReadonlyMap<number, Task>>(() => taskMap)
 export const project = (id: number | null | undefined) => (id == null ? undefined : projectById.value.get(id))
 export const member = (id: number | null | undefined) => (id == null ? undefined : memberById.value.get(id))
 export const label = (id: number) => labelById.value.get(id)
-export const fieldsFor = (projectId: number | null | undefined) =>
-  data.value.fields.filter(f => f.project_id === projectId).sort((a, b) => a.position - b.position || a.id - b.id)
-/** Sub-tasks per parent, built once per change (cards ask for every task's sub-tasks on each render). */
-const childrenByParent = computed(() => {
-  const map = new Map<number, Task[]>()
-  for (const t of data.value.tasks) if (t.parent_id != null) { const list = map.get(t.parent_id); if (list) list.push(t); else map.set(t.parent_id, [t]) }
+const fieldsByProject = computed(() => {
+  const map = new Map<number, Field[]>()
+  for (const f of fields.value) { const list = map.get(f.project_id); if (list) list.push(f); else map.set(f.project_id, [f]) }
   for (const list of map.values()) list.sort((a, b) => a.position - b.position || a.id - b.id)
   return map
 })
-export const subtasksOf = (taskId: number): Task[] => childrenByParent.value.get(taskId)?.slice() ?? []
+const NO_FIELDS: Field[] = []
+/** A project's custom properties in order (shared array: don't mutate). */
+export const fieldsFor = (projectId: number | null | undefined): Field[] => fieldsByProject.value.get(projectId ?? -1) ?? NO_FIELDS
+const NO_TASKS: Task[] = []
+/** A task's direct sub-tasks in order (shared array: don't mutate). */
+export const subtasksOf = (taskId: number): Task[] => childrenOf.get(taskId) ?? NO_TASKS
 
 // ---------- filters & display (per session, shared by all views) ----------
 export const filters = reactive<Filters>({ search: '', statuses: [], states: [], cycles: [], priorities: [], assignees: [], labels: [], showCompleted: true, showSubtasks: false })
@@ -238,8 +286,7 @@ export const viewGroupBy = computed<GroupBy>(() => (groupBy.value === 'cycle' &&
 watch([activeProject, cyclesEnabled, () => filters.cycles?.length], () => {
   if (activeProject.value && !cyclesEnabled.value && filters.cycles?.length) filters.cycles = []
 }, { immediate: true })
-export const filtersActive = computed(() => !!(filters.search || filters.statuses.length || filters.states?.length || filters.cycles?.length || filters.priorities.length || filters.assignees.length || filters.labels.length || !filters.showCompleted))
-export function clearFilters() {
+function clearFilters() {
   Object.assign(filters, { search: '', statuses: [], states: [], cycles: [], priorities: [], assignees: [], labels: [], showCompleted: true })
 }
 export function applyFilters(tasks: Task[]) {
@@ -257,27 +304,100 @@ export function applyFilters(tasks: Task[]) {
   ).sort((a, b) => a.position - b.position || a.id - b.id)
 }
 /** Filtered tasks of the active project — what every project view renders. */
-export const viewTasks = computed(() => applyFilters(data.value.tasks.filter(t => t.project_id === activeProjectId.value)))
+export const viewTasks = computed<Task[]>(old => keepList(old, applyFilters(tasks.value.filter(t => t.project_id === activeProjectId.value))))
+
+/** The active project has tasks at all, whatever the filters hide. */
+export const projectHasTasks = computed(() => viewTasks.value.length > 0 || tasks.value.some(t => t.project_id === activeProjectId.value))
 
 // ---------- loading ----------
 function fail(e: unknown) { toast.error(e instanceof Error ? e.message : String(e)) }
 
-export async function refresh() {
+/*
+ * Snapshot requests overlap with each other and with everything that happens meanwhile. `refreshSeq`
+ * drops an answer older than the one already applied (or from before a sign-out); `touches` remembers
+ * which tasks changed here while a request was on the wire, so its answer can't undo them.
+ */
+let refreshSeq = 0
+let appliedSeq = 0
+let refreshing = 0
+let touchClock = 0
+const touches = new Map<number, { at: number; touch: Touch }>()
+function touchTask(id: number, touch: Touch) { if (refreshing) touches.set(id, { at: ++touchClock, touch }) }
+/** Tasks whose DELETE hasn't answered yet: a snapshot read before it must not bring them back. */
+const deleting = new Set<number>()
+let refreshRetries = 0
+
+/** Fetches the snapshot. `required`: a failure shows the error page even when a workspace is loaded (it is the wrong one after a switch). */
+export async function refresh(required = false) {
+  const seq = ++refreshSeq
+  const startedAt = touchClock
+  refreshing++
   try {
     const snapshot = await get<Workspace>('/workspace')
-    // Creates in flight: keep their placeholders, hold back their server copies (lib/optimisticCreate.ts).
-    const merged = mergeSnapshot(snapshot.tasks, data.value.tasks, [...pendingCreates.values()].map(p => p.input), me.value?.id ?? null)
-    for (const t of merged.held) heldTasks.set(t.id, t)
-    // Descriptions aren't in the snapshot (lib/taskDescription.ts): keep the ones already loaded.
-    data.value = { ...snapshot, tasks: keepLoadedDescriptions(merged.tasks, data.value.tasks), project_members: snapshot.project_members ?? [] }
+    if (seq < appliedSeq) return
+    appliedSeq = seq
+    applySnapshot(snapshot, startedAt)
+    refreshRetries = 0
     noWorkspace.value = false
     loadError.value = ''
   } catch (e) {
+    if (seq < appliedSeq || !me.value) return
     if (e instanceof ApiError && e.status === 409) noWorkspace.value = true
-    else if (e instanceof ApiError && e.status === 401) me.value = null
-    else loadError.value = (e as Error).message
-  } finally { loading.value = false }
+    else if (e instanceof ApiError && e.status === 401) endSession()
+    else if (required || !data.value.group.id) loadError.value = (e as Error).message
+    // A background refetch that fails (network blip, server restart) keeps the page as it is and tries again.
+    else queueRefresh(Math.min(2000 * 2 ** refreshRetries++, 30000))
+  } finally {
+    if (!--refreshing) touches.clear()
+    if (seq === refreshSeq) loading.value = false
+  }
 }
+function applySnapshot(snapshot: Workspace, startedAt: number) {
+  const have = data.value
+  const sameGroup = snapshot.group.id === have.group.id
+  const projectIds = new Set(snapshot.projects.map(p => p.id))
+  // Creates in flight: keep their placeholders, hold back their server copies (lib/optimisticCreate.ts).
+  const placeholders = have.tasks.filter(t => t.id > 0 || projectIds.has(t.project_id))
+  const merged = mergeSnapshot(snapshot.tasks, placeholders, [...pendingCreates.values()].map(p => p.input), me.value?.id ?? null)
+  for (const t of merged.held) heldTasks.set(t.id, t)
+  // Changes the server may not have had yet when it read the snapshot.
+  const touched = new Map<number, Touch>()
+  for (const [id, t] of touches) if (t.at > startedAt && !edits.has(id)) touched.set(id, t.touch)
+  for (const id of withDescendants(snapshot.tasks, deleting)) touched.set(id, 'gone')
+  // Descriptions aren't in the snapshot (lib/taskDescription.ts): keep the ones already loaded.
+  let next = keepLoadedDescriptions(mergeTouched(merged.tasks, toRaw(taskMap), touched, id => projectIds.has(id)), have.tasks)
+  // PATCHes in flight: the snapshot's copy becomes the version they apply to.
+  if (edits.size) next = next.map(t => {
+    const edit = edits.get(t.id)
+    if (!edit) return t
+    const settledMeanwhile = (touches.get(t.id)?.at ?? 0) > startedAt
+    if (!edit.base || t.updated_at > edit.base.updated_at || (!settledMeanwhile && t.updated_at === edit.base.updated_at)) edit.base = t
+    return edit.changes.reduce(withChanges, edit.base)
+  })
+  data.value = reuseUnchanged(sameGroup ? have : empty(), { ...snapshot, tasks: next, project_members: snapshot.project_members ?? [] }, toRaw(taskMap))
+  // The open task is gone (deleted or access lost while we weren't listening, or a dead link): no empty panel.
+  const open = peekTaskId.value
+  if (open != null && !taskMap.has(open) && !heldTasks.has(open)) { peekTaskId.value = null; toast('This task is not available') }
+}
+/** Signed out here, or the session ended on the server: nothing of this account may stay behind. */
+function endSession() {
+  disconnectRealtime()
+  clearTimeout(refreshQueued); refreshQueued = undefined
+  appliedSeq = ++refreshSeq // answers still on the wire are for the old session
+  me.value = null
+  instanceAdmin.value = false
+  noWorkspace.value = false
+  data.value = empty()
+  groups.value = []
+}
+// Another workspace (or account): ids of labels, people, states … mean nothing there.
+watch(() => data.value.group.id, () => {
+  clearFilters()
+  edits.clear(); touches.clear(); deleting.clear(); heldTasks.clear()
+  archivedProjects.value = []; archivedLoaded = false
+  createDraft.value = null
+  for (const undo of [...pendingUndos]) dropUndo(undo)
+}, { flush: 'sync' })
 export async function loadGroups() {
   const result = await get<{ groups: Group[]; active_group_id: number | null }>('/groups')
   groups.value = result.groups
@@ -293,8 +413,8 @@ export async function boot() {
 }
 async function afterSignIn() {
   loading.value = true
+  connectRealtime() // before the snapshot: changes made while it loads must reach us
   await Promise.all([refresh(), loadGroups().catch(() => {})])
-  connectRealtime()
 }
 export async function signIn(email: string, password: string) {
   const session = await post<{ member: Member; instance_admin?: boolean }>('/auth/login', { email, password })
@@ -313,16 +433,14 @@ export async function register(name: string, email: string, password: string) {
 }
 export async function signOut() {
   await post('/auth/logout').catch(() => {})
-  disconnectRealtime()
-  me.value = null
-  instanceAdmin.value = false
-  data.value = empty()
+  endSession()
   peekTaskId.value = null
 }
 
 // ---------- workspaces ----------
+/** Resolves true when created (and switched to). */
 export async function createGroup(name: string) {
-  try { await post<Group>('/groups', { name }); await switchReload() } catch (e) { fail(e) }
+  try { await post<Group>('/groups', { name }); await switchReload(); return true } catch (e) { fail(e); return false }
 }
 export async function switchGroup(id: number) {
   // A failed switch usually means the workspace was deleted or I was removed while I was elsewhere
@@ -331,8 +449,8 @@ export async function switchGroup(id: number) {
 }
 async function switchReload() {
   peekTaskId.value = null
-  await Promise.all([refresh(), loadGroups()])
-  disconnectRealtime(); connectRealtime()
+  disconnectRealtime(); connectRealtime() // the socket follows the session's active workspace
+  await Promise.all([refresh(true), loadGroups().catch(() => {})])
 }
 export async function renameGroup(name: string) {
   try { await put(`/groups/${data.value.group.id}`, { name }); await Promise.all([refresh(), loadGroups()]); toast.success('Workspace renamed') } catch (e) { fail(e) }
@@ -380,6 +498,7 @@ export function onWorkspaceDeleted(groupId: number) {
 
 // ---------- tasks ----------
 function replaceTask(task: Task) {
+  touchTask(task.id, 'set')
   const tasks = data.value.tasks.slice()
   const i = taskIndex.get(task.id)
   if (i !== undefined && tasks[i]?.id === task.id) tasks[i] = task
@@ -455,7 +574,11 @@ function settleCreate(tempId: number, server: Task) {
   heldTasks.delete(server.id)
   const real = held && held.updated_at > server.updated_at ? held : server
   const removedRemotely = removedWhileCreating.has(server.id)
+  wroteHere(server.id)
+  // The workspace was switched (or its project went away) meanwhile: the task belongs elsewhere.
+  if (!projectById.value.has(real.project_id)) { if (entry) entry.deleted = true; return dropCreate(tempId) }
   if (entry?.deleted || removedRemotely) {
+    touchTask(server.id, 'gone')
     data.value = { ...data.value, tasks: data.value.tasks.filter(t => t.id !== tempId && t.id !== server.id) }
     if (!removedRemotely) del(`/tasks/${server.id}`).catch(fail)
     if (entry) entry.deleted = true
@@ -464,6 +587,7 @@ function settleCreate(tempId: number, server: Task) {
   } else {
     resolvedTemp.set(tempId, server.id)
     tempOfReal.set(server.id, tempId)
+    touchTask(server.id, 'set')
     data.value = { ...data.value, tasks: swapTemp(data.value.tasks, tempId, real) }
     if (peekTaskId.value === tempId) stepTask(server.id)
     swapCreated(tempId, server.id)
@@ -514,11 +638,26 @@ export function createTask(input: TaskCreate, send?: (body: TaskCreate) => Promi
   })()
   return Object.assign(entry.done, { tempId })
 }
-// In-flight PATCHes per task: realtime payloads for these tasks must not clobber optimistic state.
-const pendingPatches = new Map<number, number>()
+/*
+ * PATCHes not answered yet, per task. The shown task is always `base` (the server's last copy) with
+ * the open `changes` on top, so an answer or a failure of one edit never drops another one. They
+ * are sent one after the other: over parallel connections two edits could reach the server swapped.
+ */
+interface TaskEdits { base: Task | undefined; changes: TaskPatch[]; tail: Promise<unknown> }
+const edits = new Map<number, TaskEdits>()
+/** Tasks someone else changed while my PATCH was in flight: refetched once it is answered. */
 const remoteWhilePending = new Set<number>()
+/** When this tab last got an answer to its own write of a task (performance.now()), to tell its echo from my other tabs' edits. */
+const wroteAt = new Map<number, number>()
+const ECHO_MS = 5000
+function wroteHere(id: number) {
+  const now = performance.now()
+  if (wroteAt.size > 200) for (const [k, t] of wroteAt) if (now - t >= ECHO_MS) wroteAt.delete(k)
+  wroteAt.set(id, now)
+}
+const echoPossible = (id: number) => performance.now() - (wroteAt.get(id) ?? -Infinity) < ECHO_MS
 /** `before` with a PATCH applied locally (custom fields merge; status and workflow state follow each other). */
-function withChanges(before: Task, changes: TaskPatch): Task {
+function withChanges(before: Task, changes: TaskPatch): Task { // also a reducer over `edits[].changes`
   let optimistic: Task = { ...before, ...changes, fields: changes.fields ? { ...before.fields, ...changes.fields } : before.fields } as Task
   if (changes.description !== undefined) optimistic = withDescription(optimistic, changes.description)
   // Workflow states: status follows the state's category (stores/states.ts).
@@ -553,28 +692,47 @@ export async function updateTask(id: number, changes: TaskPatch): Promise<Task |
       if (blockers.length) toast.warning(`Completed while blocked by ${blockers.length} open task${blockers.length === 1 ? '' : 's'}`, { description: blockers.map(t => t!.title).slice(0, 3).join(', ') })
     }
   }
-  pendingPatches.set(id, (pendingPatches.get(id) ?? 0) + 1)
+  const edit: TaskEdits = edits.get(id) ?? { base: before, changes: [], tail: Promise.resolve() }
+  edits.set(id, edit)
+  const send = () => patch<Task>(`/tasks/${id}`, changes)
+  const request = edit.changes.length ? edit.tail.then(send) : send()
+  edit.changes.push(changes)
+  edit.tail = request.catch(() => {})
   try {
-    const task = await patch<Task>(`/tasks/${id}`, changes)
-    replaceTask(task)
+    const task = await request
+    wroteHere(id)
+    edit.base = task
     return task
   } catch (e) {
-    if (before) replaceTask(before)
     fail(e)
   } finally {
-    const left = (pendingPatches.get(id) ?? 1) - 1
-    if (left > 0) pendingPatches.set(id, left)
-    else {
-      pendingPatches.delete(id)
-      // Someone else changed the task while our PATCH was in flight: fetch the merged truth.
-      if (remoteWhilePending.delete(id)) queueRefresh()
+    edit.changes = edit.changes.filter(c => c !== changes)
+    // (Another workspace or account by now: `edits` was cleared and nothing here may change.)
+    if (edits.get(id) === edit) {
+      // Deleted meanwhile: stays gone. A task we didn't have (`before` unset) shows up with the answer.
+      if (edit.base && (!before || taskById.value.has(id))) replaceTask(edit.changes.reduce(withChanges, edit.base))
+      if (!edit.changes.length) {
+        edits.delete(id)
+        if (remoteWhilePending.delete(id)) void reloadTask(id)
+      }
     }
   }
 }
+/** Someone else changed the task while our PATCH was in flight: fetch the merged truth. */
+async function reloadTask(id: number) {
+  const shown = taskById.value.get(id)
+  if (!shown) return
+  try {
+    const full = await get<Task>(`/tasks/${id}`)
+    if (edits.has(id)) remoteWhilePending.add(id) // edited again: checked after that answer
+    else if (taskById.value.get(id) === shown) replaceTask(full)
+    else queueRefresh()
+  } catch { queueRefresh() } // gone or no access any more: the snapshot knows
+}
 /**
- * Apply a `task_changed` payload from the websocket without refetching. Own events (`mine`) are
- * only applied when strictly newer (another tab of mine); a late echo of my own PATCH is ignored,
- * and nothing overrides a task with an in-flight optimistic PATCH.
+ * Apply a `task_changed` payload from the websocket without refetching. A late echo of this tab's own
+ * write (`mine`, not newer) is ignored, my other tabs' edits are applied, and nothing overrides a
+ * task with an in-flight optimistic PATCH. `updated_at` has 1 s resolution, hence `echoPossible`.
  */
 export function applyRemoteTask(task: Task, mine = false) {
   // My echo of a create whose POST hasn't answered yet: hold it back (see createTask).
@@ -584,9 +742,10 @@ export function applyRemoteTask(task: Task, mine = false) {
     if (!held || held.updated_at <= task.updated_at) heldTasks.set(task.id, task)
     return
   }
-  if (pendingPatches.has(task.id)) { if (!mine) remoteWhilePending.add(task.id); return }
+  if (deleting.has(task.id)) return // e.g. the echo of an edit made just before I deleted it
+  if (edits.has(task.id)) { if (!mine) remoteWhilePending.add(task.id); return }
   const current = taskById.value.get(task.id)
-  if (current && (mine ? task.updated_at <= current.updated_at : task.updated_at < current.updated_at)) return
+  if (current && (task.updated_at < current.updated_at || (mine && task.updated_at === current.updated_at && echoPossible(task.id)))) return
   replaceTask(task)
 }
 const descriptionLoads = new Map<number, Promise<void>>()
@@ -600,7 +759,7 @@ export function loadTaskDescription(id: number): Promise<void> {
   const load = get<Task>(`/tasks/${id}`).then(full => {
     const cur = taskById.value.get(id)
     if (!cur || descriptionLoaded(cur)) return
-    replaceTask(!pendingPatches.has(id) && full.updated_at >= cur.updated_at ? full : withDescription(cur, full.description))
+    replaceTask(!edits.has(id) && full.updated_at >= cur.updated_at ? full : withDescription(cur, full.description))
   }).catch(fail).finally(() => descriptionLoads.delete(id))
   descriptionLoads.set(id, load)
   return load
@@ -608,23 +767,28 @@ export function loadTaskDescription(id: number): Promise<void> {
 export function removeRemoteTask(id: number) {
   heldTasks.delete(id) // a held echo of a create must not come back once the task is deleted
   if (pendingCreates.size) removedWhileCreating.add(id)
-  const tasks = data.value.tasks
-  if (tasks.some(t => t.id === id || t.parent_id === id)) data.value = { ...data.value, tasks: tasks.filter(t => t.id !== id && t.parent_id !== id) }
+  dropTasks([id])
 }
-/** `silent`: skip the per-task toast — callers deleting many tasks at once show their own summary. */
-export async function deleteTask(id: number, silent = false) {
-  if (silent) return removeTasks([id])
-  return deleteTasks([id])
+/** Takes tasks out of the store, with everything nested under them (the server trashes those too). Returns what went. */
+function dropTasks(ids: Iterable<number>) {
+  const gone = withDescendants(data.value.tasks, ids)
+  for (const id of gone) touchTask(id, 'gone')
+  if (data.value.tasks.some(t => gone.has(t.id))) data.value = { ...data.value, tasks: data.value.tasks.filter(t => !gone.has(t.id)) }
+  return gone
 }
+export const deleteTask = (id: number) => deleteTasks([id])
 /**
  * Deletes are soft (server trash, see trash.rs): tasks disappear optimistically, then one toast
- * offers "Undo" for 6 s (also Ctrl/Cmd+Z), which restores them. Returns the ids actually deleted.
+ * offers "Undo" for 6 s (also Ctrl/Cmd+Z), which restores them. Sub-tasks go (and come back) with
+ * their parent, so only the topmost of `ids` are deleted themselves. Returns the ids actually deleted.
  */
 export async function deleteTasks(ids: number[]) {
   const title = ids.length === 1 ? taskById.value.get(ids[0])?.title : undefined
-  const done = await removeTasks(ids)
+  const roots = rootsOf(ids, taskById.value)
+  const done = await removeTasks(roots)
   if (!done.length) return done
-  offerUndo(done.length === 1 ? (title ? `Deleted "${title.length > 40 ? `${title.slice(0, 40)}…` : title}"` : 'Task deleted') : `Deleted ${done.length} tasks`,
+  const count = done.length === roots.length ? new Set(ids).size : done.length
+  offerUndo(count === 1 ? (title ? `Deleted "${title.length > 40 ? `${title.slice(0, 40)}…` : title}"` : 'Task deleted') : `Deleted ${count} tasks`,
     () => restoreTasks(done))
   return done
 }
@@ -637,12 +801,12 @@ async function removeTasks(ids: number[]) {
   const pendingInputs = new Map([...pendingCreates].map(([id, p]) => [id, p.input]))
   creating.push(...createsUnder(pendingInputs, new Set([...ids, ...creating])).filter(id => !creating.includes(id)))
   for (const id of creating) pendingCreates.get(id)!.deleted = true
-  const gone = new Set([...ids, ...creating])
-  const snapshot = data.value
-  data.value = { ...snapshot, tasks: snapshot.tasks.filter(t => !gone.has(t.id) && !(t.parent_id != null && gone.has(t.parent_id))) }
+  const gone = dropTasks([...ids, ...creating])
   if (peekTaskId.value != null && gone.has(peekTaskId.value)) peekTaskId.value = null
   if (!ids.length) return []
+  for (const id of ids) deleting.add(id)
   const results = await Promise.allSettled(ids.map(id => del(`/tasks/${id}`)))
+  for (const id of ids) deleting.delete(id)
   const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
   if (failed) { fail(failed.reason); await refresh() }
   return ids.filter((_, i) => results[i].status === 'fulfilled')
@@ -650,7 +814,7 @@ async function removeTasks(ids: number[]) {
 /** Brings tasks back from the trash (with the sub-tasks deleted together with them). */
 export async function restoreTasks(ids: number[]) {
   const results = await Promise.allSettled(ids.map(id => post<Task>(`/tasks/${id}/restore`)))
-  for (const r of results) if (r.status === 'fulfilled') replaceTask(r.value)
+  for (const r of results) if (r.status === 'fulfilled' && projectById.value.has(r.value.project_id)) replaceTask(r.value)
   const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
   if (failed) fail(failed.reason)
   else toast.success(ids.length === 1 ? 'Task restored' : `Restored ${ids.length} tasks`)
@@ -659,24 +823,32 @@ export async function restoreTasks(ids: number[]) {
 
 // ---------- undo (toast action + Ctrl/Cmd+Z while the toast is up) ----------
 const UNDO_MS = 6000
-let pendingUndo: { run: () => unknown; until: number; toastId: string | number } | null = null
+interface Undo { run: () => unknown; until: number; toastId?: string | number; used?: boolean }
+/** Undo toasts still up, oldest first: each toast's button undoes its own change, the shortcut the latest. */
+const pendingUndos: Undo[] = []
 export function offerUndo(message: string, run: () => unknown) {
-  const toastId = toast(message, { duration: UNDO_MS, action: { label: 'Undo', onClick: () => runUndo() } })
-  pendingUndo = { run, until: Date.now() + UNDO_MS, toastId }
+  const undo: Undo = { run, until: Date.now() + UNDO_MS }
+  pendingUndos.push(undo)
+  undo.toastId = toast(message, { duration: UNDO_MS, action: { label: 'Undo', onClick: () => runUndo(undo) } })
 }
-function runUndo() {
-  const u = pendingUndo
-  pendingUndo = null
-  if (!u || Date.now() > u.until) return false
-  toast.dismiss(u.toastId)
-  u.run()
-  return true
+function runUndo(undo: Undo) {
+  if (undo.used) return
+  dropUndo(undo)
+  undo.run()
+}
+function dropUndo(undo: Undo) {
+  undo.used = true
+  const i = pendingUndos.indexOf(undo)
+  if (i !== -1) pendingUndos.splice(i, 1)
+  toast.dismiss(undo.toastId)
 }
 window.addEventListener('keydown', e => {
-  if (!pendingUndo || e.shiftKey || e.altKey || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z') return
-  const el = e.target as HTMLElement | null
-  if (el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))) return // native text undo
-  if (runUndo()) e.preventDefault()
+  if (e.shiftKey || e.altKey || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z' || isTyping(e.target)) return // (native text undo)
+  while (pendingUndos.length && pendingUndos[0].until < Date.now()) pendingUndos.shift()
+  const latest = pendingUndos.at(-1)
+  if (!latest) return
+  e.preventDefault()
+  runUndo(latest)
 })
 export function newTask(defaults: Partial<TaskCreate> = {}) {
   // Prefer the requested / active project when I may edit it, else my first editable project.
@@ -775,7 +947,7 @@ export async function setPropertyOrder(projectId: number, order: string[]) {
 }
 
 // ---------- hidden properties (server property_order.rs) ----------
-const hiddenByProject = computed(() => new Map(data.value.projects.map(p => [p.id, new Set(p.hidden_properties ?? [])])))
+const hiddenByProject = computed(() => new Map(projects.value.map(p => [p.id, new Set(p.hidden_properties ?? [])])))
 const NONE_HIDDEN = new Set<string>()
 /** Property keys a project keeps out of list rows, board cards and Table columns (Project settings → Properties). */
 export const hiddenPropertiesFor = (projectId: number | null | undefined): ReadonlySet<string> => hiddenByProject.value.get(projectId ?? -1) ?? NONE_HIDDEN
@@ -798,7 +970,8 @@ export async function setPropertyHidden(projectId: number, key: string, hide: bo
 
 // ---------- favourite projects + sidebar order (per user; server project_prefs.rs) ----------
 /** The sidebar's favourites and other projects in the signed-in user's saved order (lib/sidebarOrder.ts). */
-export const sidebarProjects = computed(() => sidebarLayout(data.value.projects, data.value.project_prefs))
+const projectPrefs = computed(() => data.value.project_prefs)
+export const sidebarProjects = computed(() => sidebarLayout(projects.value, projectPrefs.value))
 // Saves run one at a time and only the newest layout is sent, so quick drags can't reach the
 // server out of order; a failure reloads the server's layout instead of restoring a stale snapshot.
 let prefsSeq = 0
@@ -848,8 +1021,14 @@ export async function removeMember(id: number) {
 export const activityBus = ref(0)
 export { connectRealtime, disconnectRealtime }
 let refreshQueued: ReturnType<typeof setTimeout> | undefined
-/** Coalesce bursts of change events (e.g. drag reorder, bulk edits) into one snapshot fetch. */
+let queuedSince = 0
+/**
+ * Coalesce bursts of change events (e.g. drag reorder, bulk edits) into one snapshot fetch. A steady
+ * stream of events still gets one every second.
+ */
 export function queueRefresh(delay = 120) {
+  const now = Date.now()
+  if (!refreshQueued) queuedSince = now
   clearTimeout(refreshQueued)
-  refreshQueued = setTimeout(refresh, delay)
+  refreshQueued = setTimeout(() => { refreshQueued = undefined; if (me.value) void refresh() }, delay > 1000 ? delay : Math.max(0, Math.min(delay, queuedSince + 1000 - now)))
 }

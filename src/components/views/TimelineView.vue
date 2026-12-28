@@ -118,45 +118,42 @@ const arrowsDrawn = computed(() => {
   return [...arrows.value.filter(a => !hot(a)).map(a => ({ ...a, hot: false })), ...arrows.value.filter(hot).map(a => ({ ...a, hot: true }))]
 })
 
-function startMove(task: Task, e: MouseEvent) {
-  if (!canEdit.value) return
+/** The click that ends a drag must not open the task. */
+let dragged = false
+function openTask(task: Task) { if (!dragged) peekTaskId.value = task.id }
+/** Follows a horizontal drag in whole days; `preview` gives the bar's dates for an offset, null = as they are. */
+function dragBar(task: Task, e: MouseEvent, preview: (days: number) => { start?: string; due?: string } | null) {
+  if (!canEdit.value || e.button !== 0) return
   e.preventDefault()
+  dragged = false
   const startX = e.clientX
-  const origStart = task.start_date ?? task.due_date!
-  const origDue = task.due_date ?? task.start_date!
   function onMove(ev: MouseEvent) {
-    const delta = Math.round((ev.clientX - startX) / dayW.value)
-    dragPreview.value = { id: task.id, start: addDays(origStart, delta), due: addDays(origDue, delta) }
+    const days = Math.round((ev.clientX - startX) / dayW.value)
+    if (days) dragged = true
+    const dates = days ? preview(days) : null
+    dragPreview.value = dates && { id: task.id, ...dates }
   }
   function onUp() {
     window.removeEventListener('mousemove', onMove)
     window.removeEventListener('mouseup', onUp)
-    if (dragPreview.value) updateTask(task.id, { start_date: dragPreview.value.start, due_date: dragPreview.value.due })
+    const p = dragPreview.value
     dragPreview.value = null
+    if (p) updateTask(task.id, { ...(p.start ? { start_date: p.start } : {}), ...(p.due ? { due_date: p.due } : {}) })
   }
   window.addEventListener('mousemove', onMove)
   window.addEventListener('mouseup', onUp)
 }
+function startMove(task: Task, e: MouseEvent) {
+  const start = task.start_date ?? task.due_date!, due = task.due_date ?? task.start_date!
+  dragBar(task, e, days => ({ start: addDays(start, days), due: addDays(due, days) }))
+}
 function startResize(task: Task, e: MouseEvent) {
-  if (!canEdit.value) return
-  e.preventDefault()
   e.stopPropagation()
-  const startX = e.clientX
-  const origDue = task.due_date ?? task.start_date!
-  function onMove(ev: MouseEvent) {
-    const delta = Math.round((ev.clientX - startX) / dayW.value)
-    let due = addDays(origDue, delta)
-    if (task.start_date && due < task.start_date) due = task.start_date
-    dragPreview.value = { id: task.id, due }
-  }
-  function onUp() {
-    window.removeEventListener('mousemove', onMove)
-    window.removeEventListener('mouseup', onUp)
-    if (dragPreview.value?.due) updateTask(task.id, { due_date: dragPreview.value.due })
-    dragPreview.value = null
-  }
-  window.addEventListener('mousemove', onMove)
-  window.addEventListener('mouseup', onUp)
+  const from = task.due_date ?? task.start_date!
+  dragBar(task, e, days => {
+    const due = addDays(from, days)
+    return { due: task.start_date && due < task.start_date ? task.start_date : due }
+  })
 }
 function schedule(task: Task) {
   if (!canEdit.value) return
@@ -212,7 +209,7 @@ function schedule(task: Task) {
                 :style="barStyle(task)"
                 :title="task.title"
                 @mousedown="startMove(task, $event)"
-                @click.stop="peekTaskId = task.id"
+                @click.stop="openTask(task)"
                 @mouseenter="hovered = task.id"
                 @mouseleave="hovered === task.id && (hovered = null)"
               >

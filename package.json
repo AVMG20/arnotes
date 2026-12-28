@@ -36,7 +36,6 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lowlight": "^3.3.0",
-    "lucide-vue-next": "^0.468.0",
     "marked": "^18.0.14",
     "reka-ui": "^2.10.5",
     "tailwind-merge": "^3.7.0",

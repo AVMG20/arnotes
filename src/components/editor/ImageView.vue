@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Image node view: selected images get side handles to drag the width, a width field and a reset.
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { NodeViewWrapper, nodeViewProps } from '@tiptap/vue-3'
 import { RotateCcw } from '@lucide/vue'
 import { safeMediaSrc } from '@/lib/editor/urls'
@@ -14,6 +14,7 @@ const widthInput = ref('')
 const failed = ref(false)
 
 const src = computed(() => safeMediaSrc(props.node.attrs.src, { transient: true }) ?? '')
+watch(src, () => { failed.value = false })
 const editable = computed(() => props.editor.isEditable)
 const active = computed(() => editable.value && props.selected)
 const storedWidth = computed(() => {
@@ -22,10 +23,12 @@ const storedWidth = computed(() => {
 })
 const width = computed(() => dragWidth.value ?? storedWidth.value)
 
+/** What the field was filled with: leaving it untouched must not turn the natural size into a fixed one. */
+let shownWidth = ''
 function syncWidthInput() {
   if (!active.value) return
   const rendered = Math.round(img.value?.getBoundingClientRect().width ?? 0)
-  widthInput.value = String(width.value ?? (rendered || ''))
+  widthInput.value = shownWidth = String(width.value ?? (rendered || ''))
 }
 watch([active, width], syncWidthInput, { immediate: true })
 
@@ -36,6 +39,7 @@ const clamp = (n: number) => Math.round(Math.min(Math.max(n, MIN_WIDTH), maxWidt
 const setWidth = (value: number | null) => props.updateAttributes({ width: value })
 
 function applyWidthInput() {
+  if (String(widthInput.value) === shownWidth) return
   const n = Number.parseInt(widthInput.value, 10)
   if (!Number.isFinite(n)) { widthInput.value = String(width.value ?? ''); return }
   setWidth(clamp(n))
@@ -51,15 +55,23 @@ function startResize(event: PointerEvent, side: 'left' | 'right') {
     const delta = e.clientX - startX
     dragWidth.value = clamp(side === 'right' ? startWidth + delta : startWidth - delta)
   }
-  const onUp = () => {
+  stopResize = () => {
     window.removeEventListener('pointermove', onMove)
     window.removeEventListener('pointerup', onUp)
-    if (dragWidth.value !== null) setWidth(dragWidth.value)
+    window.removeEventListener('pointercancel', stopResize)
     dragWidth.value = null
+  }
+  const onUp = () => {
+    if (dragWidth.value !== null) setWidth(dragWidth.value)
+    stopResize()
   }
   window.addEventListener('pointermove', onMove)
   window.addEventListener('pointerup', onUp)
+  window.addEventListener('pointercancel', stopResize)
 }
+/** Ends a drag without applying it (cancelled, or the image went away under it). */
+let stopResize = () => {}
+onBeforeUnmount(() => stopResize())
 
 function nudge(event: KeyboardEvent, side: 'left' | 'right') {
   const step = event.shiftKey ? 50 : 10

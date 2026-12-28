@@ -9,7 +9,7 @@ import Logo from './Logo.vue'
 const name = ref('')
 const busy = ref(false)
 async function submit() {
-  if (!name.value.trim()) return
+  if (!name.value.trim() || busy.value) return
   busy.value = true
   await createGroup(name.value.trim())
   busy.value = false

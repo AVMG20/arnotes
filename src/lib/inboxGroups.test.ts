@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { eventLine, groupByTask, mergeSticky, needsYou, sortTime } from './inboxGroups'
+import { eventLine, groupByTask, mergeSticky, needsYou, rollbackRows, sortTime } from './inboxGroups'
 import type { NotificationKind } from './types'
 
 let nextId = 1
@@ -90,5 +90,14 @@ describe('snooze resurfacing', () => {
     expect(groupByTask([fresh, old]).map(g => g.taskId)).toEqual([7, 8])
     // A later event beats an older snooze end.
     expect(sortTime({ created_at: '2026-10-02 09:00:00', resurfaced_at: '2026-10-01 07:00:00' })).toBe('2026-10-02 09:00:00')
+  })
+})
+
+describe('rollbackRows', () => {
+  it('restores only the failed rows', () => {
+    const before = [{ id: 1, read: false }, { id: 2, read: false }, { id: 3, read: false }]
+    // Archiving 1 failed; meanwhile 2 was read, 3 archived and 4 arrived.
+    const now = [{ id: 4, read: false }, { id: 2, read: true }]
+    expect(rollbackRows(before, now, n => n.id === 1)).toEqual([{ id: 4, read: false }, { id: 1, read: false }, { id: 2, read: true }])
   })
 })

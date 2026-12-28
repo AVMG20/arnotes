@@ -12,9 +12,11 @@ import DisplayMenu from '@/components/views/DisplayMenu.vue'
 import SavedViewsMenu from '@/components/views/SavedViewsMenu.vue'
 import CyclesTopBar from '@/components/cycles/CyclesTopBar.vue'
 import NewTaskButton from '@/components/shell/NewTaskButton.vue'
-import type { ViewKind } from '@/lib/types'
+import { todayISO } from '@/lib/meta'
+import { keepList } from '@/lib/taskSync'
+import type { Member, ViewKind } from '@/lib/types'
 import { cn } from '@/lib/utils'
-import { activeProject, canEdit, cyclesEnabled, data, navigate, newTask, openProject, route } from '@/stores/workspace'
+import { activeProject, allMembers, canEdit, cyclesEnabled, data, navigate, newTask, openProject, route } from '@/stores/workspace'
 import { onlineIds } from '@/stores/realtime'
 
 defineProps<{ collapsed: boolean }>()
@@ -37,13 +39,13 @@ const pageMeta = computed(() => ({
   notes: { icon: NotebookPen, label: 'Notes' },
 }[route.value.name as 'home']))
 /** Home shows the date next to its title (no page header). */
-const today = new Intl.DateTimeFormat('en', { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date())
+const today = computed(() => new Intl.DateTimeFormat('en', { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date(`${todayISO()}T12:00:00`)))
 // People actually working in this project: online first, then busiest first.
-const projectPeople = computed(() => {
+const projectPeople = computed<Member[]>(old => {
   const counts = new Map<number, number>()
   for (const t of data.value.tasks) if (t.project_id === activeProject.value?.id && t.assignee_id) counts.set(t.assignee_id, (counts.get(t.assignee_id) ?? 0) + 1)
   const online = (id: number) => (onlineIds.value.has(id) ? 1 : 0)
-  return data.value.members.filter(m => counts.has(m.id)).sort((a, b) => online(b.id) - online(a.id) || counts.get(b.id)! - counts.get(a.id)!)
+  return keepList(old, allMembers.value.filter(m => counts.has(m.id)).sort((a, b) => online(b.id) - online(a.id) || counts.get(b.id)! - counts.get(a.id)!))
 })
 </script>
 

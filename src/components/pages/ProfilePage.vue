@@ -117,7 +117,7 @@ const pwError = computed(() => {
 const pwReady = computed(() => !!pw.value.current && pw.value.next.length >= 8 && pw.value.next === pw.value.confirm)
 const pwSaving = ref(false)
 async function changePassword() {
-  if (!pwReady.value) return
+  if (!pwReady.value || pwSaving.value) return
   pwSaving.value = true
   try {
     await put('/me/password', { current: pw.value.current, new: pw.value.next })

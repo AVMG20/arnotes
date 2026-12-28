@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Workspace settings → AI (Admins): OpenRouter key (write-only; shown as …abcd), model picker fed by
 // `/api/workspace/ai/models?q=`, reasoning level and the "Improve text" prompt (server/src/ai_settings.rs).
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Check, ChevronsUpDown, ExternalLink, KeyRound, Loader2, RotateCcw, Search, Sparkles, TriangleAlert } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
@@ -61,8 +61,7 @@ const reasoningOptions = computed(() => [
 const promptIsDefault = computed(() => !!settings.value && promptDraft.value.trim() === settings.value.default_improve_prompt)
 
 async function save(body?: Record<string, unknown>) {
-  const s = settings.value
-  if (!s) return
+  if (!settings.value || saving.value) return
   const payload: Record<string, unknown> = body ?? {}
   if (!body) {
     if (keyDirty.value) payload.api_key = keyDraft.value.trim()
@@ -141,6 +140,7 @@ watch(query, () => {
   clearTimeout(timer)
   timer = setTimeout(loadModels, 200)
 })
+onBeforeUnmount(() => clearTimeout(timer))
 const MODEL_ID = /^[a-z0-9._-]+\/[A-Za-z0-9._:-]+$/
 /** Rows: "Default", the matches, and a typed id that isn't in the list. */
 const rows = computed(() => {

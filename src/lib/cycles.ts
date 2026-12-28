@@ -1,6 +1,7 @@
 // Pure helpers for cycles (sprints) + estimates — no store access, unit-tested in cycles.test.ts.
 import type { Cycle, EstimateScale, Task } from './types'
-import { addDays, isClosed } from './meta'
+import { addDays, isClosed, localISO } from './meta'
+import { fromServer } from './snooze'
 
 export const POINT_VALUES = [1, 2, 3, 5, 8, 13]
 export const LINEAR_VALUES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
@@ -51,7 +52,7 @@ export interface BurndownSeries {
   unit: 'points' | 'tasks'
 }
 /**
- * Remaining work per day of a cycle. A task counts as burned from the (UTC) date of its
+ * Remaining work per day of a cycle. A task counts as burned from the (local) day of its
  * `completed_at` while it is still closed; `unit` 'points' weighs tasks by their estimate, 'tasks'
  * counts them. Cycles longer than 366 days are clipped.
  */
@@ -60,7 +61,7 @@ export function burndownSeries(tasks: Pick<Task, 'status' | 'estimate' | 'comple
   for (let d = start; d <= end && days.length < 366; d = addDays(d, 1)) days.push(d)
   const weight = (t: Pick<Task, 'estimate'>) => (unit === 'points' ? (t.estimate ?? 0) : 1)
   const total = tasks.reduce((s, t) => s + weight(t), 0)
-  const closedOn = tasks.map(t => (isClosed(t.status) && t.completed_at ? t.completed_at.slice(0, 10) : null))
+  const closedOn = tasks.map(t => (isClosed(t.status) && t.completed_at ? localISO(fromServer(t.completed_at)) : null))
   const span = Math.max(1, days.length - 1)
   const ideal = days.map((_, i) => Math.round((total * (1 - i / span)) * 100) / 100)
   const actual = days.map(day => {

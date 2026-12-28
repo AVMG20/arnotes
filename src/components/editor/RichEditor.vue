@@ -30,11 +30,11 @@ import type { Member } from '@/lib/types'
 import { namePastedFile } from '@/lib/attachments'
 import { aiConfig, loadAiConfig } from '@/lib/editor/ai'
 import { aiPendingPlugin } from '@/lib/editor/aiRewrite'
-import { commentPlugin, commentPluginKey, newAnchorId, quoteOf, removeAnchor, selectAnchor, COMMENT_ANCHOR, type CommentState } from '@/lib/editor/comments'
-import { toEditorDoc } from '@/lib/editor/content'
+import { anchorRanges, commentPlugin, commentPluginKey, newAnchorId, quoteOf, removeAnchor, selectAnchor, COMMENT_ANCHOR, type CommentState } from '@/lib/editor/comments'
+import { serializeDoc, toEditorDoc } from '@/lib/editor/content'
 import { languagesLoaded, loadLanguages } from '@/lib/editor/highlight'
 import {
-  BlockShortcuts, BlurredSelection, SmartPaste, TagHighlight, blockInsertRange, createWidgetsExtension, findTagMatch, setWidgets, uploadPos,
+  BlockShortcuts, BlurredSelection, SmartPaste, TagHighlight, blockInsertRange, createWidgetsExtension, findTagMatch, setWidgets, settleDocument, uploadPos,
 } from '@/lib/editor/plugins'
 import { createExtensions, schemaFor, type Preset } from '@/lib/editor/schema'
 import { extractTags, rankTags } from '@/lib/editor/tags'
@@ -83,7 +83,7 @@ const emit = defineEmits<{ 'update:modelValue': [value: string]; focus: []; blur
 const full = props.preset === 'full'
 const compact = props.variant === 'compact' && !full
 const schema = schemaFor(props.preset)
-const serialize = (e: Editor) => (e.isEmpty ? '' : JSON.stringify(e.getJSON()))
+const serialize = (e: Editor) => (e.isEmpty ? '' : serializeDoc(e.state.doc))
 const documentToolbarOnTop = !full && !compact
 const root = ref<HTMLElement>()
 
@@ -251,15 +251,32 @@ const editor = useEditor({
     handleDrop: (view, event, _slice, moved) => handleFileDrop(view, event, moved),
   },
   // Intermediate AI states are never handed out (saved / sent as live drafts): only the final text.
-  onUpdate: ({ editor }) => { if (!ai.busy.value) emit('update:modelValue', serialize(editor as Editor)) },
+  onUpdate: ({ editor }) => {
+    if (ai.busy.value) return
+    emitted = serialize(editor as Editor)
+    emit('update:modelValue', emitted)
+  },
 })
+/** The last value handed out: usually comes straight back as `modelValue`. */
+let emitted: string | null = null
 
 watch(() => props.modelValue, value => {
   const e = editor.value
-  if (!e || serialize(e) === value) return
-  e.commands.setContent(toEditorDoc(value, schema), { emitUpdate: false })
+  if (!e || value === emitted) return
+  emitted = null
+  if (serialize(e) === value) return
+  const chain = e.chain().setContent(toEditorDoc(value, schema), { emitUpdate: false })
+  // Undo must not take back someone else's edit (and save that). A composer emptied after sending may be undone.
+  if (!compact) chain.setMeta('addToHistory', false)
+  chain.run()
 })
-watch(() => props.editable, value => editor.value?.setEditable(value))
+const settle = (e: Editor) => e.view.dispatch(settleDocument(e.state))
+watch(() => props.editable, value => {
+  const e = editor.value
+  if (!e) return
+  e.setEditable(value, false) // by default this counts as an update: opening a task would send and save its description
+  if (value) settle(e)
+})
 watch(() => [props.commentState, props.activeComment], () => {
   const e = editor.value
   if (e && !e.isDestroyed) e.view.dispatch(e.state.tr.setMeta(commentPluginKey, true).setMeta('addToHistory', false))
@@ -276,13 +293,17 @@ async function submitComment({ body, from, to }: { body: string; from: number; t
     anchor = newAnchorId()
     // Collapse the selection after the anchor: the highlight takes over from the (blurred) selection.
     const tr = e.state.tr.addMark(from, to, type.create({ id: anchor }))
+    if (!tr.docChanged) anchor = null // inline code and code blocks can't hold an anchor: quote only
     e.view.dispatch(tr.setSelection(TextSelection.near(tr.doc.resolve(to))))
   }
-  const saved = await props.comment({ anchor, quote, body })
-  if (!saved && anchor && !e.isDestroyed) {
+  if (await props.comment({ anchor, quote, body }) || e.isDestroyed) return
+  // Not saved: back to the composer with the text, on the same selection (which may have moved meanwhile).
+  const ranges = anchor ? anchorRanges(e.state.doc, anchor) : []
+  if (anchor) {
     const tr = removeAnchor(e.state, anchor)
     if (tr) e.view.dispatch(tr.setMeta('addToHistory', false))
   }
+  bubble.value?.reopenComment(body, ranges.length ? { from: ranges[0].from, to: ranges[ranges.length - 1].to } : { from, to })
 }
 /** Removes a comment's anchor mark (its comment was deleted). No-op when read-only. */
 function removeCommentAnchor(anchor: string) {
@@ -359,6 +380,8 @@ function onPicked(e: Event) {
   input.value = ''
 }
 let uploadSeq = 0
+/** Uploads under way in this editor. */
+const uploading = ref(0)
 function uploadFiles(files: File[], at?: number) {
   const e = editor.value
   if (!e || !props.upload || !files.length) return
@@ -369,10 +392,14 @@ async function uploadOne(e: Editor, file: File, pos: number) {
   const id = `u${++uploadSeq}`
   setWidgets(e.view, { addUpload: { id, pos, label: file.name } })
   let result: Awaited<ReturnType<Uploader>> = null
+  uploading.value++
   try { result = await props.upload!(file) } catch (err) {
     toast.error(`Couldn't upload "${file.name}"`, { description: err instanceof Error ? err.message : String(err) })
+  } finally { uploading.value-- }
+  if (e.isDestroyed) {
+    if (result) toast.error(`Couldn't insert "${file.name}"`, { description: 'The text was closed before the upload finished.' })
+    return
   }
-  if (e.isDestroyed) return
   const where = uploadPos(e.state, id)
   setWidgets(e.view, { removeUpload: id })
   if (!result || where == null) return
@@ -426,17 +453,18 @@ const bubble = ref<InstanceType<typeof EditorBubbleMenu>>()
 const showToolbar = computed(() => props.editable && props.toolbar)
 
 onMounted(() => {
+  if (editor.value && props.editable) settle(editor.value)
   document.addEventListener('keydown', onDocumentKey)
   if (props.ai) void loadAiConfig()
   if (full && !languagesLoaded()) {
     void loadLanguages().then(() => {
       // Re-highlight code blocks that were rendered before the grammars arrived.
       const e = editor.value
-      if (!e || e.isDestroyed) return
+      if (!e || e.isDestroyed || !languagesLoaded()) return
       const tr = e.state.tr
       e.state.doc.descendants((node, pos) => {
         if (node.type.name === 'codeBlock') tr.setNodeMarkup(pos, undefined, node.attrs)
-        return !node.isBlock || node.type.name !== 'codeBlock'
+        return !node.isTextblock
       })
       if (tr.steps.length) e.view.dispatch(tr.setMeta('addToHistory', false).setMeta('preventUpdate', true))
     })
@@ -455,6 +483,8 @@ defineExpose({
   clear: () => editor.value?.commands.clearContent(true),
   /** True while an AI rewrite streams into the document. */
   aiBusy: ai.busy,
+  /** Number of files still uploading into the document. */
+  uploading,
   removeCommentAnchor,
   revealCommentAnchor,
   editor,

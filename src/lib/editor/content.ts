@@ -1,8 +1,8 @@
 // Stored rich text ↔ editor documents. Storage format (docs/NOTES_SPEC.md §1): a TipTap JSON string,
 // '' when empty, legacy plain text accepted. Everything that enters an editor or a read-only view goes
 // through `fitToSchema`, so unknown nodes/marks never blank a document and unsafe attributes never render.
-import type { MarkType, NodeType, Schema } from '@tiptap/pm/model'
-import { COMMENT_ANCHOR, isAnchorId } from './comments'
+// Types only from ProseMirror: the app shell imports this module, the editor itself loads lazily.
+import type { MarkType, Node as PMNode, NodeType, Schema } from '@tiptap/pm/model'
 import { safeLinkHref, safeMediaSrc } from './urls'
 
 export interface JSONMark { type: string; attrs?: Record<string, unknown> }
@@ -26,6 +26,27 @@ export type HighlightColor = typeof HIGHLIGHT_COLORS[number]['id']
 const HIGHLIGHT_IDS = new Set<string>(HIGHLIGHT_COLORS.map(c => c.id))
 export const isHighlightColor = (value: unknown): value is HighlightColor => typeof value === 'string' && HIGHLIGHT_IDS.has(value)
 
+/** The inline comment anchor mark (lib/editor/comments.ts). */
+export const COMMENT_ANCHOR = 'commentAnchor'
+const ANCHOR_ID = /^[A-Za-z0-9_-]{6,40}$/
+export const isAnchorId = (value: unknown): value is string => typeof value === 'string' && ANCHOR_ID.test(value)
+
+/**
+ * An editor document as stored. `JSON.stringify` leaves DEL and the C1 controls (U+007F–U+009F, common
+ * in text pasted from PDFs and old mail) as they are and the server refuses text holding them, so
+ * every save of that document would fail: they are written as `\u00xx`, which reads back the same.
+ */
+export const serializeDoc = (doc: PMNode) =>
+  // eslint-disable-next-line no-control-regex
+  JSON.stringify(doc.toJSON()).replace(/[\u007f-\u009f]/g, c => `\\u00${c.charCodeAt(0).toString(16)}`)
+
+/** A title as the server accepts it: control characters (a pasted line break) become spaces, at most `max` characters. */
+export function singleLine(text: string, max: number): string {
+  // eslint-disable-next-line no-control-regex
+  const line = text.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
+  return line.length > max ? Array.from(line).slice(0, max).join('') : line
+}
+
 /** Plain text → one paragraph per line (how legacy descriptions/comments were written). */
 export function textToDoc(text: string): JSONNode {
   return {
@@ -46,6 +67,10 @@ export function parseStored(value: string | null | undefined): { doc: JSONNode }
   }
   return { legacy: value }
 }
+
+/** Legacy text without the HTML tags some of it holds; other `<…>` (`a < b`, `Vec<String>`) is text. */
+const HTML_TAG = /<\/?(?:p|br|div|span|b|i|u|s|em|strong|a|ul|ol|li|h[1-6]|blockquote|code|pre|hr|img)(?:\s+[\w-]+(?:=(?:"[^"]*"|'[^']*'|[^\s"'<>]+))?)*\s*\/?>/gi
+export const stripTags = (text: string) => text.replace(HTML_TAG, ' ').trim()
 
 /** What an editor loads: sanitized JSON for the given schema. */
 export function toEditorDoc(value: string | null | undefined, schema: Schema): JSONNode {
@@ -111,6 +136,11 @@ function cleanMarks(marks: JSONMark[] | undefined, schema: Schema, parent: NodeT
     // One mark per type, except comment anchors (overlapping comments), one per id.
     if (out.some(m => m.type === mark.type && (mark.type !== COMMENT_ANCHOR || m.attrs?.id === attrs?.id))) continue
     out.push(attrs ? { type: mark.type, attrs } : { type: mark.type })
+  }
+  // `code` goes with no other mark, and one text breaking that rule makes the whole document invalid:
+  // code wins (as on the server, mcp/markdown.rs), except over a link, whose URL would be lost.
+  if (out.length > 1 && out.some(m => m.type === 'code')) {
+    return out.some(m => m.type === 'link') ? out.filter(m => m.type !== 'code') : [{ type: 'code' }]
   }
   return out.length ? out : undefined
 }
@@ -209,18 +239,19 @@ function listItemTypeFor(type: string) {
 
 /**
  * The document reshaped to fit `schema`: unknown nodes are flattened, unknown marks dropped, unsafe
- * link/image/file URLs removed, attributes clamped. If the result still does not validate, the plain
- * text survives as paragraphs — content is never silently lost.
+ * link/image/file URLs removed, attributes clamped. A block that still does not validate survives as
+ * paragraphs of its plain text (the blocks around it stay as they are): content is never silently lost.
  */
 export function fitToSchema(doc: JSONNode, schema: Schema): JSONNode {
-  const content = fitBlocks(doc?.content, schema, schema.topNodeType)
-  const result: JSONNode = { type: 'doc', content: content.length ? content : [{ type: 'paragraph' }] }
-  try {
-    schema.nodeFromJSON(result).check()
-    return result
-  } catch {
-    return textToDoc(plainText(doc))
-  }
+  const content = fitBlocks(doc?.content, schema, schema.topNodeType).flatMap(block => {
+    try {
+      schema.nodeFromJSON(block).check()
+      return [block]
+    } catch {
+      return textToDoc(plainText(block)).content!
+    }
+  })
+  return { type: 'doc', content: content.length ? content : [{ type: 'paragraph' }] }
 }
 
 /** Plain text of a JSON document: blocks separated by newlines, mentions as `@label`. */

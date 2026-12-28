@@ -40,8 +40,9 @@ export function safeMediaSrc(raw: unknown, options: { transient?: boolean; origi
   const origin = options.origin ?? (typeof location !== 'undefined' ? location.origin : '')
   if (origin && src.startsWith(`${origin}/api/`)) src = src.slice(origin.length)
   if (API_PATH.test(src)) {
+    // Browsers resolve `%2e%2e` like `..`, so it would leave /api/ too.
     const path = src.split('?')[0]
-    return path.split('/').some(part => part === '..' || part === '.') ? null : src
+    return path.split('/').some(part => /^(\.|%2e){1,2}$/i.test(part)) ? null : src
   }
   if (options.transient && (/^blob:/i.test(src) || TRANSIENT_DATA.test(src))) return src
   return null

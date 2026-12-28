@@ -32,15 +32,17 @@ function presenceLabel(memberId: number) {
 
 const ROLE_OPTIONS: { value: Role; label: string }[] = [{ value: 'Admin', label: 'Admin' }, { value: 'Member', label: 'Member' }, { value: 'Client', label: 'Client' }]
 const hiddenAgents = computed(() => data.value.members.filter(m => m.hidden).length)
-const openTaskCount = (id: number) => data.value.tasks.filter(t => t.assignee_id === id && !isClosed(t.status)).length
+// Counted once per change, not per row: presence updates render this table all the time.
+const openTasks = computed(() => {
+  const counts = new Map<number, number>()
+  for (const t of data.value.tasks) if (t.assignee_id != null && !isClosed(t.status)) counts.set(t.assignee_id, (counts.get(t.assignee_id) ?? 0) + 1)
+  return counts
+})
 
 // ---------- project access (counts only projects visible to me) ----------
 type Access = ProjectRole | 'none'
-function accessOf(m: Member, projectId: number): Access {
-  if (m.role === 'Admin') return 'admin'
-  const row = data.value.project_members.find(pm => pm.project_id === projectId && pm.member_id === m.id)
-  return row ? row.role : 'none'
-}
+const roles = computed(() => new Map(data.value.project_members.map(pm => [`${pm.project_id}:${pm.member_id}`, pm.role])))
+const accessOf = (m: Member, projectId: number): Access => (m.role === 'Admin' ? 'admin' : roles.value.get(`${projectId}:${m.id}`) ?? 'none')
 const projectCount = (m: Member) => data.value.projects.filter(p => accessOf(m, p.id) !== 'none').length
 const ACCESS_OPTIONS: { value: Access; label: string }[] = [
   { value: 'none', label: 'No access' }, { value: 'viewer', label: 'Viewer' }, { value: 'editor', label: 'Editor' }, { value: 'admin', label: 'Admin' },
@@ -60,6 +62,7 @@ const inviteEmail = ref('')
 const inviteResult = ref<{ url: string } | null>(null)
 const invitingLoading = ref(false)
 async function generateInvite() {
+  if (invitingLoading.value) return
   invitingLoading.value = true
   try {
     const r = await createInvite(inviteEmail.value.trim() || undefined)
@@ -100,7 +103,7 @@ function confirmRevoke(invite: PendingInvite) {
 const addOpen = ref(false)
 const addForm = reactive({ name: '', email: '', role: 'Member' as Role, password: '', color: PALETTE[0] })
 const adding = ref(false)
-const addValid = computed(() => addForm.name.trim() && addForm.email.trim() && addForm.password.length >= 6)
+const addValid = computed(() => addForm.name.trim() && addForm.email.trim() && addForm.password.length >= 8) // server: security.rs MIN_PASSWORD
 async function submitAdd() {
   if (!addValid.value || adding.value) return
   adding.value = true
@@ -190,7 +193,7 @@ function confirmRemove(name: string, id: number) {
                 </PopoverContent>
               </Popover>
             </td>
-            <td class="px-3 py-2 tabular-nums text-muted-foreground">{{ openTaskCount(m.id) }}</td>
+            <td class="px-3 py-2 tabular-nums text-muted-foreground">{{ openTasks.get(m.id) ?? 0 }}</td>
             <td class="px-3 py-2 text-right">
               <DropdownMenu v-if="isAdmin && m.id !== me?.id">
                 <DropdownMenuTrigger as-child>
@@ -251,7 +254,7 @@ function confirmRemove(name: string, id: number) {
           </div>
           <div class="flex-1 space-y-1.5">
             <Label class="text-xs text-muted-foreground">Temporary password</Label>
-            <Input v-model="addForm.password" type="text" placeholder="min. 6 characters" />
+            <Input v-model="addForm.password" type="text" placeholder="min. 8 characters" />
           </div>
         </div>
         <div class="space-y-1.5">

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Plus } from '@lucide/vue'
 import StatusPicker from '@/components/props/StatusPicker.vue'
 import AssigneePicker from '@/components/props/AssigneePicker.vue'
@@ -16,12 +16,14 @@ const subtasks = computed(() => subtasksOf(props.task.id))
 const done = computed(() => subtasks.value.filter(t => isClosed(t.status)).length)
 
 const draft = ref('')
-async function submit() {
+function submit(parent: Task = props.task) {
   const title = draft.value.trim()
   if (!title) return
   draft.value = ''
-  await createTask({ project_id: props.task.project_id, parent_id: props.task.id, title })
+  void createTask({ project_id: parent.project_id, parent_id: parent.id, title })
 }
+// Back to another task without a blur: the typed sub-task belongs to the one it was typed in.
+watch(() => props.task, (task, old) => { if (task.id !== old.id && tempIdOf(task.id) !== old.id) submit(old) })
 </script>
 
 <template>
@@ -50,7 +52,7 @@ async function submit() {
       </TaskContextMenu>
       <div v-if="canEdit" class="flex h-9 items-center gap-2 px-2">
         <Plus class="size-3.5 shrink-0 text-faint" />
-        <input v-model="draft" placeholder="Add sub-task" class="h-full flex-1 bg-transparent text-[13px] outline-none placeholder:text-faint" @keydown.enter.prevent="submit" @blur="submit" />
+        <input v-model="draft" placeholder="Add sub-task" class="h-full flex-1 bg-transparent text-[13px] outline-none placeholder:text-faint" @keydown.enter.prevent="submit()" @blur="submit()" />
       </div>
       <p v-if="!subtasks.length && !canEdit" class="px-2 py-2.5 text-xs text-faint">No sub-tasks</p>
     </div>
