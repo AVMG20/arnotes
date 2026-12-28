@@ -43,7 +43,7 @@ pub async fn get(State(state): State<AppState>, headers: HeaderMap) -> ApiResult
 pub async fn put(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<ScratchpadInput>) -> ApiResult<ScratchpadOutput> {
     let (member, group_id, _) = active_group(&state, &headers)?;
     if input.content.len() > MAX_BYTES { return Err(bad_request("The scratchpad is too long (max 100 KB)")); }
-    let out = state.write(move |db| {
+    let out = state.write_tx(move |db| {
         let updated_at: String = db.query_row(
             "INSERT INTO member_scratchpads(member_id, group_id, content, updated_at) VALUES(?,?,?,datetime('now'))
              ON CONFLICT(member_id, group_id) DO UPDATE SET content=excluded.content, updated_at=excluded.updated_at

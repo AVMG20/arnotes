@@ -383,7 +383,7 @@ pub async fn create(State(state): State<AppState>, headers: HeaderMap, Json(inpu
 /// `DELETE /mcp/tokens/{id}` → 204. Own tokens only; takes effect on the next MCP request.
 pub async fn revoke(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
     let (member, _, _) = active_group(&state, &headers)?;
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         if db.execute("UPDATE mcp_tokens SET revoked_at = datetime('now') WHERE id = ? AND member_id = ? AND revoked_at IS NULL", params![id, member.id])? == 0 {
             return Err(not_found());
         }

@@ -13,12 +13,7 @@ pub const STATUSES: [&str; 3] = ["active", "away", "busy"];
 const MAX_STATUS_TEXT: usize = 80;
 
 pub fn init_schema(db: &Connection) -> rusqlite::Result<()> {
-    let has = |col: &str| -> rusqlite::Result<bool> {
-        db.prepare("SELECT name FROM pragma_table_info('members')")?
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map(|cols| cols.iter().any(|c| c == col))
-    };
+    let has = |col: &str| crate::db::has_column(db, "members", col);
     if !has("status")? { db.execute("ALTER TABLE members ADD COLUMN status TEXT NOT NULL DEFAULT 'active'", [])?; }
     if !has("status_text")? { db.execute("ALTER TABLE members ADD COLUMN status_text TEXT NOT NULL DEFAULT ''", [])?; }
     if !has("status_until")? { db.execute("ALTER TABLE members ADD COLUMN status_until TEXT", [])?; }
@@ -79,8 +74,8 @@ fn double_option<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option
     Option::<String>::deserialize(d).map(Some)
 }
 
-/// `PUT /me {name?, color?, status?, status_text?, status_until?}` — partial update → Member.
-/// Setting `status:'active'` without text clears text and expiry.
+/// `PUT /me {name?, color?, status?, status_text?, status_until?}` — partial update → Member: fields
+/// that are left out keep their value (clearing the text or the expiry takes `""` / `null`).
 pub async fn update_me(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<ProfileInput>) -> ApiResult<Member> {
     let member = session_member(&state, &headers)?;
     let st = state.clone();

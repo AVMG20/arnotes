@@ -94,7 +94,7 @@ pub struct OrderOutput { project_id: i64, property_order: Option<Vec<String>> }
 /// list) restores the default order.
 pub async fn set_order(State(state): State<AppState>, headers: HeaderMap, Path(project_id): Path<i64>, Json(input): Json<OrderInput>) -> ApiResult<OrderOutput> {
     let (actor, group_id, role) = active_group(&state, &headers)?;
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         access::require_project(&db, actor.id, group_id, &role, project_id, ProjectRole::Admin)?;
         let order = input.order.filter(|o| !o.is_empty());
         if let Some(list) = &order { validate(list, &project_field_ids(&db, project_id)?)?; }
@@ -119,7 +119,7 @@ pub struct HiddenOutput { project_id: i64, hidden_properties: Vec<String> }
 /// | null}` replaces the list (`null`/`[]` shows everything). Same key rules as the order.
 pub async fn set_hidden(State(state): State<AppState>, headers: HeaderMap, Path(project_id): Path<i64>, Json(input): Json<HiddenInput>) -> ApiResult<HiddenOutput> {
     let (actor, group_id, role) = active_group(&state, &headers)?;
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         access::require_project(&db, actor.id, group_id, &role, project_id, ProjectRole::Admin)?;
         let field_ids = project_field_ids(&db, project_id)?;
         let hidden = match (input.key, input.hide) {

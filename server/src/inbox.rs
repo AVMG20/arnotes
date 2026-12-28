@@ -56,6 +56,10 @@ pub fn init_schema(db: &Connection) -> rusqlite::Result<()> {
         db.execute("ALTER TABLE notifications ADD COLUMN resurfaced_at TEXT", [])?;
     }
     db.execute("CREATE INDEX IF NOT EXISTS idx_notifications_snoozed ON notifications(snoozed_until) WHERE snoozed_until IS NOT NULL", [])?;
+    // Unread count, and the unread row that new activity on a task is merged into.
+    db.execute("CREATE INDEX IF NOT EXISTS idx_notifications_unread ON notifications(member_id,group_id,id) WHERE read_at IS NULL AND archived_at IS NULL", [])?;
+    // A deleted comment takes its notifications with it.
+    db.execute("CREATE INDEX IF NOT EXISTS idx_notifications_comment ON notifications(comment_id) WHERE comment_id IS NOT NULL", [])?;
     Ok(())
 }
 
@@ -215,7 +219,7 @@ pub fn on_task_created(state: &AppState, db: &Connection, group_id: i64, actor_i
     let mut batch = Batch::new(group_id, actor_id, task);
     if !task.description.is_empty() {
         let text = snippet(&plain_text(&task.description));
-        for id in mention_ids(&task.description) { batch.add(Some(id), Kind::Mentioned, "description", None, &text); }
+        for id in mentioned { batch.add(Some(id), Kind::Mentioned, "description", None, &text); }
     }
     batch.add(task.assignee_id, Kind::Assigned, "", None, "");
     batch.commit(state, db);
@@ -342,31 +346,33 @@ pub fn visible_notes(db: &Connection, member_id: i64, group_id: i64, role: &str,
     Ok(crate::notes::visible_among(db, member_id, group_id, role, ids)?.into_iter().filter(|n| keep(n)).map(|n| n.id).collect())
 }
 
+/// The `due_soon` reminders a member (?1) still has to get in a workspace (?2), as rows for
+/// `notifications(member_id,group_id,task_id,project_id,actor_id,kind,source,snippet)`. See [`generate_due_soon`].
+const DUE_SOON_MISSING: &str =
+    "SELECT ?1, x.group_id, x.id, x.project_id, NULL, 'due_soon', x.stage, x.due_date FROM (
+       SELECT p.group_id, t.id, t.project_id, t.due_date,
+              CASE WHEN t.due_date>date('now') THEN 'tomorrow' WHEN t.due_date=date('now') THEN 'today' ELSE 'overdue' END AS stage,
+              CASE WHEN ev.id IS NULL THEN t.created_by IS ?1 AND date(t.created_at)=date('now')
+                   ELSE ev.member_id IS ?1 AND date(ev.created_at)=date('now') END AS set_by_me_today
+       FROM tasks t JOIN projects p ON p.id=t.project_id
+       LEFT JOIN task_updates ev ON ev.id=(SELECT MAX(u.id) FROM task_updates u WHERE u.task_id=t.id AND u.kind='event' AND u.content LIKE 'set due date to %')
+       WHERE p.group_id=?2 AND p.archived_at IS NULL AND t.assignee_id=?1 AND t.deleted_at IS NULL AND t.status NOT IN ('done','cancelled')
+         AND t.due_date IS NOT NULL AND t.due_date>=date('now','-7 day') AND t.due_date<=date('now','+1 day')
+     ) x
+     WHERE NOT COALESCE(x.set_by_me_today, 0)
+       AND NOT EXISTS(SELECT 1 FROM notifications n WHERE n.member_id=?1 AND n.task_id=x.id AND n.kind='due_soon' AND n.snippet=x.due_date AND n.source=x.stage)";
+
 /// Lazily creates `due_soon` reminders for open tasks assigned to the member, one per day stage
 /// (`source`): `tomorrow` (due tomorrow), `today` (due today), `overdue` (past due, up to a week back
 /// so old backlogs don't flood the inbox). A new stage replaces the task's earlier reminder, so the
 /// inbox holds at most one per task. Runs on inbox reads and from the periodic `sweep_due_soon`.
-/// Returns the new rows `(notification id, task id, project id)` so callers can tell the member live.
+/// Returns the new rows `(notification id, task id, project id, source)` so callers can tell the member live.
 /// No reminder on the day the member set the due date themselves (they just picked it); the next
 /// day's stage still arrives. Who set it: the latest "set due date" event, else the task's creator.
 fn generate_due_soon(db: &Connection, member_id: i64, group_id: i64) -> rusqlite::Result<Vec<(i64, i64, i64, String)>> {
     let last: i64 = db.query_row("SELECT COALESCE(MAX(id),0) FROM notifications", [], |r| r.get(0))?;
-    db.execute(
-        "INSERT INTO notifications(member_id,group_id,task_id,project_id,actor_id,kind,source,snippet)
-         SELECT ?1, x.group_id, x.id, x.project_id, NULL, 'due_soon', x.stage, x.due_date FROM (
-           SELECT p.group_id, t.id, t.project_id, t.due_date,
-                  CASE WHEN t.due_date>date('now') THEN 'tomorrow' WHEN t.due_date=date('now') THEN 'today' ELSE 'overdue' END AS stage,
-                  CASE WHEN ev.id IS NULL THEN t.created_by IS ?1 AND date(t.created_at)=date('now')
-                       ELSE ev.member_id IS ?1 AND date(ev.created_at)=date('now') END AS set_by_me_today
-           FROM tasks t JOIN projects p ON p.id=t.project_id
-           LEFT JOIN task_updates ev ON ev.id=(SELECT MAX(u.id) FROM task_updates u WHERE u.task_id=t.id AND u.kind='event' AND u.content LIKE 'set due date to %')
-           WHERE p.group_id=?2 AND p.archived_at IS NULL AND t.assignee_id=?1 AND t.deleted_at IS NULL AND t.status NOT IN ('done','cancelled')
-             AND t.due_date IS NOT NULL AND t.due_date>=date('now','-7 day') AND t.due_date<=date('now','+1 day')
-         ) x
-         WHERE NOT COALESCE(x.set_by_me_today, 0)
-           AND NOT EXISTS(SELECT 1 FROM notifications n WHERE n.member_id=?1 AND n.task_id=x.id AND n.kind='due_soon' AND n.snippet=x.due_date AND n.source=x.stage)",
-        params![member_id, group_id],
-    )?;
+    let created = db.execute(&format!("INSERT INTO notifications(member_id,group_id,task_id,project_id,actor_id,kind,source,snippet) {DUE_SOON_MISSING}"), params![member_id, group_id])?;
+    if created == 0 { return Ok(Vec::new()); }
     // A new stage of a snoozed task stays snoozed (before the delete below drops the old stage) — only a
     // snooze still running: an elapsed one the waker hasn't reached yet must not swallow the alert.
     db.execute(
@@ -428,7 +434,7 @@ pub fn spawn_due_sweeper(state: AppState) {
         loop {
             tick.tick().await;
             let st = state.clone();
-            match state.write(move |db| sweep_due_soon(&st, db)).await {
+            match state.write_tx(move |db| sweep_due_soon(&st, db)).await {
                 Ok(n) if n > 0 => tracing::debug!(created = n, "due reminders created"),
                 Ok(_) => {}
                 Err(e) => tracing::warn!(error = ?e, "due reminder sweep failed"),
@@ -480,25 +486,40 @@ fn unread_count(db: &Connection, member_id: i64, group_id: i64, visible: &HashSe
     Ok(n)
 }
 
+/// Before the member reads their inbox: ends due snoozes and creates due reminders. Usually there is
+/// neither, so that is checked on a reader first and reading the inbox doesn't queue for the writer.
+pub async fn refresh(state: &AppState, member_id: i64, group_id: i64) -> Result<(), ApiError> {
+    let due = state.read(move |db| Ok(db.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM notifications WHERE snoozed_until<=datetime('now') AND member_id=?1 AND group_id=?2) OR EXISTS({DUE_SOON_MISSING})"),
+        params![member_id, group_id], |r| r.get::<_, bool>(0))?)).await?;
+    if !due { return Ok(()); }
+    let st = state.clone();
+    state.write_tx(move |db| {
+        wake_snoozed(&st, db, Some((member_id, group_id)))?;
+        refresh_due_soon(&st, db, member_id, group_id)?;
+        Ok(())
+    }).await
+}
+
 /// `GET /inbox?filter=all|unread|mentions|assigned&archived=0|1|all&snoozed=0|1` (`snoozed=1`: only the snoozed ones, soonest first)
 pub async fn list(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<InboxQuery>) -> ApiResult<InboxOutput> {
     let (member, group_id, role) = active_group(&state, &headers)?;
-    let st = state.clone();
-    state.write(move |db| {
+    refresh(&state, member.id, group_id).await?;
+    state.read(move |db| {
         let visible = access::accessible_project_ids(&db, member.id, group_id, &role)?;
         let notes = visible_notes(&db, member.id, group_id, &role, |_| true)?;
         let snoozed = matches!(q.snoozed.as_deref(), Some("1" | "true"));
-        let (notifications, unread) = list_as(&st, &db, member.id, group_id, &visible, &notes, q.filter.as_deref(), q.archived.as_deref(), snoozed, 300)?;
+        let (notifications, unread) = list_as(&db, member.id, group_id, &visible, &notes, q.filter.as_deref(), q.archived.as_deref(), snoozed, 300)?;
         Ok(Json(InboxOutput { notifications, unread }))
     }).await
 }
 
 /// The member's notifications (newest first, at most `limit`) and unread count, limited to tasks in
 /// `visible` projects and to `notes` (`visible_notes`; the MCP tools narrow both to the token's scope).
-/// Generates due reminders first, so it needs the writer. `filter`: all | unread | mentions |
+/// Call [`refresh`] first. `filter`: all | unread | mentions |
 /// assigned (default all); `archived`: 0 | 1 | all (default 0). Snoozed notifications are left out,
 /// or with `snoozed` they are the only ones listed (soonest wake-up first; `archived` is ignored).
-pub fn list_as(state: &AppState, db: &Connection, member_id: i64, group_id: i64, visible: &HashSet<i64>, notes: &HashSet<i64>, filter: Option<&str>, archived: Option<&str>, snoozed: bool, limit: usize) -> Result<(Vec<Notification>, i64), ApiError> {
+pub fn list_as(db: &Connection, member_id: i64, group_id: i64, visible: &HashSet<i64>, notes: &HashSet<i64>, filter: Option<&str>, archived: Option<&str>, snoozed: bool, limit: usize) -> Result<(Vec<Notification>, i64), ApiError> {
     let filter = match filter.unwrap_or("all") {
         "all" => "", "unread" => " AND n.read_at IS NULL", "mentions" => " AND n.kind='mentioned'", "assigned" => " AND n.kind='assigned'",
         _ => return Err(bad_request("Invalid filter")),
@@ -510,8 +531,6 @@ pub fn list_as(state: &AppState, db: &Connection, member_id: i64, group_id: i64,
     let (archived, order) = if snoozed { (" AND n.snoozed_until IS NOT NULL", "n.snoozed_until, n.id DESC") }
         else { (archived, "MAX(n.created_at, COALESCE(n.resurfaced_at,'')) DESC, n.id DESC") };
     let archived = if snoozed { archived.to_string() } else { format!("{archived} AND n.snoozed_until IS NULL") };
-    wake_snoozed(state, db, Some((member_id, group_id)))?;
-    refresh_due_soon(state, db, member_id, group_id)?;
     // Visibility is applied in SQL so the limit counts only rows the caller may see.
     let (projects, note_ids) = (crate::db::id_list(visible.iter().copied()), crate::db::id_list(notes.iter().copied()));
     let sql = format!(
@@ -545,10 +564,8 @@ pub fn list_as(state: &AppState, db: &Connection, member_id: i64, group_id: i64,
 /// `GET /inbox/count` → `{unread}`
 pub async fn count(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<CountOutput> {
     let (member, group_id, role) = active_group(&state, &headers)?;
-    let st = state.clone();
-    state.write(move |db| {
-        wake_snoozed(&st, &db, Some((member.id, group_id)))?;
-        refresh_due_soon(&st, &db, member.id, group_id)?;
+    refresh(&state, member.id, group_id).await?;
+    state.read(move |db| {
         let visible = access::accessible_project_ids(&db, member.id, group_id, &role)?;
         let notes = visible_notes(&db, member.id, group_id, &role, |_| true)?;
         Ok(Json(CountOutput { unread: unread_count(&db, member.id, group_id, &visible, &notes)? }))
@@ -684,7 +701,7 @@ pub fn spawn_snooze_waker(state: AppState) {
             let due = state.read(|db| Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM notifications WHERE snoozed_until<=datetime('now'))", [], |r| r.get::<_, bool>(0))?)).await;
             if !matches!(due, Ok(true)) { continue; }
             let st = state.clone();
-            if let Err(e) = state.write(move |db| Ok(wake_snoozed(&st, db, None)?)).await { tracing::warn!(error = ?e, "snooze wake failed"); }
+            if let Err(e) = state.write_tx(move |db| Ok(wake_snoozed(&st, db, None)?)).await { tracing::warn!(error = ?e, "snooze wake failed"); }
         }
     });
 }

@@ -31,7 +31,7 @@ pub fn is_deleted(db: &Connection, task_id: i64) -> rusqlite::Result<bool> {
 }
 
 fn deleted_at(db: &Connection, task_id: i64) -> Result<Option<String>, ApiError> {
-    Ok(db.query_row("SELECT deleted_at FROM tasks WHERE id=?", [task_id], |r| r.get(0)).optional()?.ok_or_else(not_found)?)
+    db.query_row("SELECT deleted_at FROM tasks WHERE id=?", [task_id], |r| r.get(0)).optional()?.ok_or_else(not_found)
 }
 
 /// Loads a trashed task and checks the caller's project role (404 when not in the trash).
@@ -145,7 +145,7 @@ pub async fn list(State(state): State<AppState>, headers: HeaderMap, Path(projec
 }
 
 fn sweep_files(db: Db) {
-    tokio::task::spawn_blocking(move || crate::attachments::drain_trash(&db.writer()));
+    tokio::task::spawn_blocking(move || crate::attachments::drain_trash(&db));
 }
 
 /// Hourly: permanently deletes tasks (and notes) that have been in the trash longer than the retention.
@@ -156,19 +156,19 @@ pub fn spawn_purge(db: Db) {
             tick.tick().await;
             let db2 = db.clone();
             let _ = tokio::task::spawn_blocking(move || {
-                let conn = db2.writer();
-                let cutoff = format!("-{} days", retention_days());
-                match conn.execute("DELETE FROM tasks WHERE deleted_at IS NOT NULL AND deleted_at < datetime('now', ?)", [cutoff]) {
-                    Ok(n) if n > 0 => { tracing::info!(tasks = n, "trash purged"); crate::attachments::drain_trash(&conn); }
+                let days = retention_days();
+                match db2.writer().execute("DELETE FROM tasks WHERE deleted_at IS NOT NULL AND deleted_at < datetime('now', ?)", [format!("-{days} days")]) {
+                    Ok(n) if n > 0 => tracing::info!(tasks = n, "trash purged"),
                     Ok(_) => {}
                     Err(e) => tracing::error!(error = %e, "trash purge error"),
                 }
-                // Notes trash (notes.rs), same retention.
-                match crate::notes::purge_expired(&conn, retention_days()) {
-                    Ok(n) if n > 0 => { tracing::info!(notes = n, "notes trash purged"); crate::attachments::drain_trash(&conn); }
+                // Notes trash (notes.rs), same retention; plus note attachments nothing refers to any more.
+                match crate::notes::purge_expired(&db2.writer(), days) {
+                    Ok(n) if n > 0 => tracing::info!(notes = n, "notes trash purged"),
                     Ok(_) => {}
                     Err(e) => tracing::error!(error = %e, "notes trash purge error"),
                 }
+                crate::attachments::drain_trash(&db2);
             }).await;
         }
     });

@@ -10,9 +10,8 @@
 //
 // Cleanup: an `AFTER DELETE` trigger on `attachments` (db.rs) records every removed row's key in
 // `attachment_trash` — this also covers FK cascades from deleted tasks/projects. `drain_trash`
-// deletes those files; it runs after every attachment delete and from a periodic sweeper, which
-// also drops rows whose task no longer exists. At startup, stray files not referenced by any row
-// are removed as well.
+// deletes those files; it runs after every attachment delete and from a periodic sweeper. At startup,
+// rows without a task and stray files not referenced by any row are removed as well.
 //
 // Permissions (project roles from access.rs): anyone who can see the task (viewer+, i.e. anyone
 // who may comment, incl. workspace Clients) can list, download and upload; deleting requires being
@@ -204,10 +203,11 @@ fn detect_mime(filename: &str, head: &[u8]) -> String {
 /// client can reject oversized files before uploading.
 pub async fn list(State(state): State<AppState>, headers: HeaderMap, Path(task_id): Path<i64>) -> Result<Response, ApiError> {
     let (member, group_id, role) = active_group(&state, &headers)?;
-    let db = crate::reader(&state.db)?;
-    access::require_task(&db, member.id, group_id, &role, task_id, ProjectRole::Viewer)?;
-    let rows = db.prepare(&format!("SELECT {COLUMNS} FROM attachments WHERE task_id=? ORDER BY id"))?
-        .query_map([task_id], attachment_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let rows = state.read(move |db| {
+        access::require_task(db, member.id, group_id, &role, task_id, ProjectRole::Viewer)?;
+        Ok(db.prepare(&format!("SELECT {COLUMNS} FROM attachments WHERE task_id=? ORDER BY id"))?
+            .query_map([task_id], attachment_row)?.collect::<rusqlite::Result<Vec<_>>>()?)
+    }).await?;
     Ok(([(header::HeaderName::from_static("x-max-upload-bytes"), HeaderValue::from(config().max_bytes))], Json(rows)).into_response())
 }
 
@@ -330,12 +330,11 @@ fn content_disposition(kind: &str, filename: &str) -> HeaderValue {
 
 pub async fn download(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Query(q): Query<DownloadQuery>) -> Result<Response, ApiError> {
     let (member, group_id, role) = active_group(&state, &headers)?;
-    let (att, key) = {
-        let db = crate::reader(&state.db)?;
-        let (att, key) = get_attachment(&db, id)?;
-        access::require_task(&db, member.id, group_id, &role, att.task_id, ProjectRole::Viewer)?;
-        (att, key)
-    };
+    let (att, key) = state.read(move |db| {
+        let (att, key) = get_attachment(db, id)?;
+        access::require_task(db, member.id, group_id, &role, att.task_id, ProjectRole::Viewer)?;
+        Ok((att, key))
+    }).await?;
     serve_file(&key, &att.filename, &att.mime, att.size, q.wants_download()).await
 }
 
@@ -385,40 +384,55 @@ pub async fn delete(State(state): State<AppState>, headers: HeaderMap, Path(id):
     }).await?;
     state.emit(event);
     let db = state.db.clone();
-    tokio::task::spawn_blocking(move || drain_trash(&db.writer()));
+    tokio::task::spawn_blocking(move || drain_trash(&db));
     Ok(StatusCode::NO_CONTENT)
 }
 
 // ---------------------------------------------------------------------------------------------
 // Cleanup
 // ---------------------------------------------------------------------------------------------
-/// Drops rows whose task is gone (only possible if FK enforcement was off) and deletes the files of
-/// every removed attachment recorded by the `attachments_trash` trigger.
-pub fn drain_trash(db: &Connection) {
+/// Unlinks the files of `keys`; returns the keys that need no further attempt.
+fn unlink(cfg: &Config, keys: Vec<String>) -> Vec<String> {
+    keys.into_iter().filter(|key| !is_key(key) || match std::fs::remove_file(cfg.dir.join(key)) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => { tracing::warn!(key = %key, error = %e, "could not delete attachment file"); false }
+    }).collect()
+}
+fn queued_keys(db: &Connection) -> rusqlite::Result<Vec<String>> {
+    db.prepare("SELECT storage_key FROM attachment_trash")?.query_map([], |r| r.get(0))?.collect()
+}
+fn dequeue(db: &Connection, keys: &[String]) -> rusqlite::Result<()> {
+    let tx = db.unchecked_transaction()?;
+    for key in keys { tx.execute("DELETE FROM attachment_trash WHERE storage_key=?", [key])?; }
+    tx.commit()
+}
+
+/// Deletes the files of every removed attachment recorded by the `*_trash` triggers. Blocking. Call
+/// it after the delete has committed. The writer is only taken when there was something to delete,
+/// and not while files are being unlinked (a queued key belongs to no row and is never reused).
+pub fn drain_trash(db: &Db) {
     let Some(cfg) = CONFIG.get() else { return };
-    let run = || -> rusqlite::Result<()> {
-        db.execute("DELETE FROM attachments WHERE NOT EXISTS(SELECT 1 FROM tasks t WHERE t.id=attachments.task_id)", [])?;
-        db.execute("DELETE FROM note_attachments WHERE NOT EXISTS(SELECT 1 FROM notes n WHERE n.id=note_attachments.note_id)", [])?;
-        let keys: Vec<String> = db.prepare("SELECT storage_key FROM attachment_trash")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-        for key in keys {
-            let gone = !is_key(&key) || match std::fs::remove_file(cfg.dir.join(&key)) {
-                Ok(()) => true,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
-                Err(e) => { tracing::warn!(key = %key, error = %e, "could not delete attachment file"); false }
-            };
-            if gone { db.execute("DELETE FROM attachment_trash WHERE storage_key=?", [&key])?; }
-        }
-        Ok(())
+    let run = || -> Result<(), Box<dyn std::error::Error>> {
+        let keys = queued_keys(&*db.reader()?)?;
+        if keys.is_empty() { return Ok(()); }
+        let gone = unlink(cfg, keys);
+        Ok(dequeue(&db.writer(), &gone)?)
     };
     if let Err(e) = run() { tracing::error!(error = %e, "attachment cleanup failed"); }
 }
 
-/// Startup sweep: drains the trash, then removes files in the upload dir that no row references
+/// Startup sweep: drops rows whose task or note is gone (only possible if FK enforcement was off),
+/// drains the trash, then removes files in the upload dir that no row references
 /// (leftovers of crashes) and `.part` files older than 10 minutes. Must run before the server
 /// accepts requests.
 pub fn startup_sweep(db: &Connection) {
-    drain_trash(db);
     let Some(cfg) = CONFIG.get() else { return };
+    let drained = db.execute_batch(
+        "DELETE FROM attachments WHERE NOT EXISTS(SELECT 1 FROM tasks t WHERE t.id=attachments.task_id);
+         DELETE FROM note_attachments WHERE NOT EXISTS(SELECT 1 FROM notes n WHERE n.id=note_attachments.note_id);")
+        .and_then(|_| queued_keys(db)).and_then(|keys| dequeue(db, &unlink(cfg, keys)));
+    if let Err(e) = drained { tracing::error!(error = %e, "attachment cleanup failed"); }
     // Task and note attachments (notes.rs) share the upload dir and the trash queue.
     let known: HashSet<String> = match db.prepare("SELECT storage_key FROM attachments UNION ALL SELECT storage_key FROM note_attachments")
         .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()) {
@@ -448,7 +462,7 @@ pub fn spawn_sweeper(db: Db) {
         loop {
             tick.tick().await;
             let db = db.clone();
-            let _ = tokio::task::spawn_blocking(move || drain_trash(&db.writer())).await;
+            let _ = tokio::task::spawn_blocking(move || drain_trash(&db)).await;
         }
     });
 }

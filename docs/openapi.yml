@@ -97,7 +97,8 @@ info:
       `{type, group_id, actor_id}` shape, to save clients a refetch. `comment` events likewise carry
       `comment_id` and `deleted:true` instead of `comment` when emitted from `DELETE /comments/{id}`.
     - Project `identifier` collisions (explicit, case-insensitive) return `409 {"error":"Identifier
-      already used in this workspace"}` rather than a generic 400.
+      already used in this workspace"}` rather than a generic 400. `PUT /projects/{id}` without `identifier` keeps it.
+    - Dates that don't exist on the calendar (`2026-02-31`) are a 400. Task numbers (`seq`) are never reused in a project.
   license:
     name: See LICENSE
 servers:
@@ -2284,7 +2285,8 @@ paths:
         (`attachments_changed` carries `task_id`, `project_id`; `project_access_changed` carries `project_id`,
         `member_id`). Each event carries `actor_id` (member id who caused it).
         - `task_changed` includes the full serialized `task` (clients replace it without refetching);
-          `task_deleted` carries `task_id`; `comment` carries `comment` (or `comment_id` + `deleted:true`);
+          `task_deleted` carries `task_id` (with `target_member_id` when the task moved to a project that member
+          can't open); `comment` carries `comment` (or `comment_id` + `deleted:true`);
           `task_update` carries `update`.
         - Personal events carry `target_member_id` and are only delivered to that member's sockets: `notification`
           `{type:'notification', group_id, target_member_id, member_id, notification_id?, kind?, task_id?,

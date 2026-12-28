@@ -418,12 +418,12 @@ fn compact(v: Value) -> Value {
 // Scope-aware lookups
 // ---------------------------------------------------------------------------------------------
 
-/// Projects visible to the token: the owner's accessible projects ∩ the token's project scope.
 /// Notes of the owner's note notifications that they see and the token's note scope allows (inbox).
 fn token_notes(db: &Connection, a: &TokenAuth) -> Result<HashSet<i64>, ApiError> {
     crate::inbox::visible_notes(db, a.member_id, a.group_id, &a.role, |n| a.scopes.note_allowed(n.id, &n.visibility, n.project_id))
 }
 
+/// Projects visible to the token: the owner's accessible projects ∩ the token's project scope.
 pub(super) fn visible_projects(db: &Connection, a: &TokenAuth) -> Result<HashSet<i64>, ApiError> {
     let mut ids = access::accessible_project_ids(db, a.member_id, a.group_id, &a.role)?;
     ids.retain(|id| a.scopes.project_allowed(*id));
@@ -575,7 +575,7 @@ fn priority_arg(args: &Args) -> Result<Option<String>, ApiError> {
 // Output
 // ---------------------------------------------------------------------------------------------
 
-/// Names for ids, loaded once per call.
+/// Names for ids, loaded once per call. `task_keys` only holds the tasks asked for with `with_keys`.
 struct Names { members: HashMap<i64, String>, labels: HashMap<i64, String>, states: HashMap<i64, (String, String)>, keys: HashMap<i64, String>, cycles: HashMap<i64, String>, task_keys: HashMap<i64, String>, no_estimates: HashSet<i64> }
 
 impl Names {
@@ -591,11 +591,17 @@ impl Names {
                 .query_map([group_id], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.collect::<rusqlite::Result<_>>()?,
             keys: map2("SELECT id, identifier FROM projects WHERE group_id = ?")?,
             cycles,
-            task_keys: map2("SELECT t.id, p.identifier || '-' || t.seq FROM tasks t JOIN projects p ON p.id = t.project_id WHERE p.group_id = ?")?,
+            task_keys: HashMap::new(),
             // Projects with estimates off: stored values are kept but not shown, like in the app.
             no_estimates: db.prepare("SELECT id FROM projects WHERE group_id = ? AND estimate_scale = 'off'")?
                 .query_map([group_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?,
         })
+    }
+    /// Adds the keys (`WEB-12`) of these tasks (the `parent`s in `task`).
+    fn with_keys(mut self, db: &Connection, ids: impl IntoIterator<Item = i64>) -> Result<Self, ApiError> {
+        let sql = format!("SELECT t.id, p.identifier || '-' || t.seq FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.id IN ({})", crate::db::id_list(ids));
+        self.task_keys = db.prepare(&sql)?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(self)
     }
     fn member(&self, id: Option<i64>) -> Value { id.map(|id| json!(member_label(&self.members, id))).unwrap_or(Value::Null) }
     fn key(&self, t: &Task) -> String { format!("{}-{}", self.keys.get(&t.project_id).cloned().unwrap_or_default(), t.seq) }
@@ -675,12 +681,11 @@ fn list_projects(db: &Connection, a: &TokenAuth) -> Result<Value, ApiError> {
     }))
 }
 
-/// Tasks of the visible projects (optionally one), live only.
+/// Tasks of the visible projects (optionally one), live only, without their descriptions.
 fn visible_tasks(db: &Connection, a: &TokenAuth, project: Option<i64>) -> Result<Vec<Task>, ApiError> {
-    let visible = visible_projects(db, a)?;
-    let mut all = tasks::list_tasks_for_group(db, a.group_id)?;
-    all.retain(|t| visible.contains(&t.project_id) && project.is_none_or(|p| p == t.project_id));
-    Ok(all)
+    let mut projects = visible_projects(db, a)?;
+    projects.retain(|id| project.is_none_or(|p| p == *id));
+    tasks::list_tasks(db, projects, true)
 }
 
 /// Shared filters of get_board / list_tasks. `state` is handled by the callers.
@@ -711,8 +716,8 @@ fn get_board(db: &Connection, a: &TokenAuth, args: &Args) -> Result<Value, ApiEr
     let only_state = opt_str(args, "state")?.map(|s| state_ref(db, project.id, s)).transpose()?;
     let include_closed = opt_bool(args, "include_closed") || only_state.as_ref().is_some_and(|s| closed(&s.category));
     let per_state = limit(args, "limit_per_state", DEFAULT_LIMIT, MAX_LIMIT);
-    let names = Names::load(db, a.group_id)?;
     let tasks = visible_tasks(db, a, Some(project.id))?; // already in board order (position, id)
+    let names = Names::load(db, a.group_id)?.with_keys(db, tasks.iter().filter_map(|t| t.parent_id))?;
     let mut columns = Vec::new();
     for s in states_of(db, project.id)? {
         if only_state.as_ref().is_some_and(|o| o.id != s.id) { continue; }
@@ -754,13 +759,15 @@ fn list_tasks(db: &Connection, a: &TokenAuth, args: &Args) -> Result<Value, ApiE
     }).collect();
     rows.sort_by(|x, y| (x.due_date.is_none(), &x.due_date, x.project_id, x.seq).cmp(&(y.due_date.is_none(), &y.due_date, y.project_id, y.seq)));
     let total = rows.len();
-    let out: Vec<Value> = rows.iter().take(max).map(|t| names.task(t, true)).collect();
+    rows.truncate(max);
+    let names = names.with_keys(db, rows.iter().filter_map(|t| t.parent_id))?;
+    let out: Vec<Value> = rows.iter().map(|t| names.task(t, true)).collect();
     Ok(json!({"total": total, "tasks": out}))
 }
 
 fn get_task(db: &Connection, a: &TokenAuth, args: &Args) -> Result<Value, ApiError> {
     let task = task_ref(db, a, &req_ref(args, "task")?)?;
-    let names = Names::load(db, a.group_id)?;
+    let names = Names::load(db, a.group_id)?.with_keys(db, task.parent_id)?;
     let visible = visible_projects(db, a)?;
     let mut v = names.task(&task, false);
     let project: (String, String) = db.query_row("SELECT identifier, name FROM projects WHERE id = ?", [task.project_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -987,8 +994,8 @@ fn task_key(db: &Connection, task: &Task) -> Result<String, ApiError> {
 
 /// Summary returned by task writes.
 fn task_out(db: &Connection, a: &TokenAuth, task_id: i64) -> Result<Value, ApiError> {
-    let names = Names::load(db, a.group_id)?;
     let t = tasks::get_task(db, task_id)?;
+    let names = Names::load(db, a.group_id)?.with_keys(db, t.parent_id)?;
     Ok(names.task(&t, true))
 }
 
@@ -1238,15 +1245,11 @@ impl Ctx {
         if replace.is_some() && append.is_some() { return Err(fail("Use either `markdown` (replace) or `append_markdown`, not both")); }
         let title = opt_str(&args, "title")?.map(str::to_string);
         let a2 = a.clone();
-        let content = self.state.read(move |db| {
-            let note = scoped_note(db, &a2, id)?;
-            if !note.can_edit { return Err(fail("You can view this note but not edit it")); }
-            Ok(match (replace, append) {
-                (Some(md), _) => Some(markdown::to_doc(&md, true)),
-                (_, Some(md)) => Some(append_blocks(&note.content, &md)),
-                _ => None,
-            })
+        self.state.read(move |db| {
+            if scoped_note(db, &a2, id)?.can_edit { Ok(()) } else { Err(fail("You can view this note but not edit it")) }
         }).await?;
+        let content = replace.map(|md| markdown::to_doc(&md, true));
+        let append = append.map(|md| markdown::to_blocks(&md, true));
         let visibility = opt_str(&args, "visibility")?.map(norm);
         let a3 = a.clone();
         let project_id = match opt_ref(&args, "project")? {
@@ -1254,11 +1257,11 @@ impl Ctx {
             None => None,
         };
         if visibility.as_deref() == Some("project") && project_id.is_none() { return Err(fail("Sharing with a project needs `project`")); }
-        if title.is_none() && content.is_none() && visibility.is_none() && project_id.is_none() {
+        if title.is_none() && content.is_none() && append.is_none() && visibility.is_none() && project_id.is_none() {
             return Err(fail("Nothing to change: pass title, markdown, append_markdown, visibility or project"));
         }
         let project_id = match visibility.as_deref() { Some("private" | "workspace") => Some(None), _ => project_id.map(Some) };
-        let input = crate::notes::PatchInput { title, content, visibility, project_id, ..Default::default() };
+        let input = crate::notes::PatchInput { title, content, append, visibility, project_id, ..Default::default() };
         let note = crate::notes::patch_as(&self.state, a.member_id, a.group_id, &a.role, id, input).await?;
         Ok(json!({"id": note.summary.id, "title": note.summary.title, "tags": note.summary.tags, "visibility": note.summary.visibility, "project_id": note.summary.project_id, "updated_at": note.summary.updated_at}))
     }
@@ -1363,7 +1366,7 @@ fn list_activity(db: &Connection, a: &TokenAuth, args: &Args) -> Result<Value, A
         .query_map(params![since, task.as_ref().map(|t| t.id), person, (max + 1) as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let truncated = rows.len() > max;
-    let names = Names::load(db, a.group_id)?;
+    let names = Names::load(db, a.group_id)?.with_keys(db, rows.iter().map(|r| r.1))?;
     let titles: HashMap<i64, String> = db.prepare(&format!("SELECT id, title FROM tasks WHERE id IN ({})", crate::db::id_list(rows.iter().map(|r| r.1))))?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     let items: Vec<Value> = rows.into_iter().take(max).map(|(kind, task_id, member, content, at, sub_id)| {
@@ -1457,12 +1460,12 @@ impl Ctx {
         if !INBOX_FILTERS.contains(&filter.as_str()) { return Err(fail(format!("filter must be one of: {}", INBOX_FILTERS.join(", ")))); }
         let archived = if opt_bool(&args, "include_archived") { "all" } else { "0" };
         let max = limit(&args, "limit", DEFAULT_LIMIT, MAX_LIMIT);
-        let (a, st) = (self.auth.clone(), self.state.clone());
-        // Writes: reading the inbox creates due-date reminders, like in the app.
-        self.state.write(move |db| {
+        let a = self.auth.clone();
+        crate::inbox::refresh(&self.state, a.member_id, a.group_id).await?; // due reminders, like in the app
+        self.state.read(move |db| {
             let visible = visible_projects(db, &a)?;
             let notes = token_notes(db, &a)?;
-            let (rows, unread) = crate::inbox::list_as(&st, db, a.member_id, a.group_id, &visible, &notes, Some(&filter), Some(archived), snoozed, max)?;
+            let (rows, unread) = crate::inbox::list_as(db, a.member_id, a.group_id, &visible, &notes, Some(&filter), Some(archived), snoozed, max)?;
             let names = member_names(db, a.group_id)?;
             let notifications: Vec<Value> = rows.iter().map(|n| compact(json!({
                 "id": n.id, "kind": n.kind, "source": Some(&n.source).filter(|s| !s.is_empty()),
@@ -1587,16 +1590,4 @@ impl Ctx {
         let comment = crate::note_comments::patch_as(&self.state, a.member_id, a.group_id, a.role.clone(), id, input).await?;
         Ok(json!({"id": comment.id, "note": note_id, "resolved": comment.resolved_at.is_some()}))
     }
-}
-
-/// Appends Markdown blocks to stored rich text (legacy plain text is converted first).
-fn append_blocks(stored: &str, md: &str) -> String {
-    let base = if stored.trim().is_empty() { String::new() } else if serde_json::from_str::<Value>(stored).is_ok_and(|v| v.is_object()) { stored.to_string() } else { crate::transfer::text_to_doc(stored) };
-    let mut doc: Value = serde_json::from_str(&base).unwrap_or_else(|_| json!({"type": "doc", "content": []}));
-    let mut content = doc.get("content").and_then(Value::as_array).cloned().unwrap_or_default();
-    // Drop a single trailing empty paragraph (a fresh editor document).
-    if content.last().is_some_and(|b| b.get("type").and_then(Value::as_str) == Some("paragraph") && b.get("content").is_none()) { content.pop(); }
-    content.extend(markdown::to_blocks(md, true));
-    doc["content"] = Value::Array(content);
-    doc.to_string()
 }

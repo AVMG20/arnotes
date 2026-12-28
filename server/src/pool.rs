@@ -6,14 +6,13 @@
 // (main.rs), which execute the closure on tokio's blocking pool:
 //
 //   state.read(move |db| { ... Ok(value) }).await?      // SELECT-only work on a pooled reader
-//   state.write(move |db| { ... Ok(value) }).await?     // anything that writes (db: &mut Connection)
-//   state.write_tx(move |db| { ... Ok(value) }).await?  // same, inside one IMMEDIATE transaction
+//   state.write_tx(move |db| { ... Ok(value) }).await?  // handlers that write: one IMMEDIATE transaction
+//   state.write(move |db| { ... Ok(value) }).await?     // background jobs that commit as they go
 //
 // Reader connections are `PRAGMA query_only`, so an accidental write through `read` fails loudly
 // ("attempt to write a readonly database") instead of racing the writer. Inside the closure use
-// the handler's own clone of `AppState` for `emit` (e.g. `state.clone().write(move |db| { ...
-// state.emit(..) })`). The old synchronous `lock(&state.db)` writer guard has been removed; always
-// use the async helpers.
+// the handler's own clone of `AppState` for `emit` (e.g. `state.clone().write_tx(move |db| { ...
+// state.emit(..) })`): `write_tx` publishes those events after its commit.
 use r2d2::{Pool, PooledConnection};
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::Connection;

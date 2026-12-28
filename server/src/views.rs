@@ -52,10 +52,10 @@ fn get(db: &Connection, id: i64) -> Result<SavedView, ApiError> {
 
 /// Views visible to a member: their own plus shared ones, in projects they can access.
 pub fn visible(db: &Connection, member_id: i64, projects: &HashSet<i64>) -> rusqlite::Result<Vec<SavedView>> {
-    let mut views = db.prepare(&format!("SELECT {COLUMNS} FROM saved_views WHERE owner_id=? OR shared=1 ORDER BY project_id,position,id"))?
-        .query_map([member_id], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
-    views.retain(|v| projects.contains(&v.project_id));
-    Ok(views)
+    let ids = crate::db::id_list(projects.iter().copied());
+    let views = db.prepare(&format!("SELECT {COLUMNS} FROM saved_views WHERE project_id IN ({ids}) AND (owner_id=? OR shared=1) ORDER BY project_id,position,id"))?
+        .query_map([member_id], row)?.collect();
+    views
 }
 
 fn clean_config(config: &serde_json::Value) -> Result<String, ApiError> {

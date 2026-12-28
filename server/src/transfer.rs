@@ -122,13 +122,13 @@ pub struct NewTask {
 /// Inserts a task at the end of its state's column, with labels and custom-field values. Callers
 /// have validated everything (access, dates, labels, field values); returns the new task id.
 pub fn insert_task(db: &Connection, t: &NewTask) -> Result<i64, ApiError> {
-    let seq: i64 = db.query_row("SELECT COALESCE(MAX(seq),0)+1 FROM tasks WHERE project_id=?", [t.project_id], |r| r.get(0))?;
-    let max: f64 = db.query_row("SELECT COALESCE(MAX(position),0) FROM tasks WHERE project_id=? AND state_id=?", params![t.project_id, t.state.id], |r| r.get(0))?;
+    let seq = tasks::next_seq(db, t.project_id)?;
+    let position = tasks::end_position(db, t.state.id)?;
     let status = states::status_for(&t.state.category);
     let completed_at: Option<String> = if matches!(status, "done" | "cancelled") { Some(db.query_row("SELECT datetime('now')", [], |r| r.get(0))?) } else { None };
     db.execute(
         "INSERT INTO tasks(project_id,seq,parent_id,title,description,status,priority,assignee_id,start_date,due_date,position,created_by,state_id,completed_at,estimate,cycle_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        params![t.project_id, seq, t.parent_id, t.title, t.description, status, t.priority, t.assignee_id, t.start_date, t.due_date, max + 1024.0, t.created_by, t.state.id, completed_at, t.estimate, t.cycle_id],
+        params![t.project_id, seq, t.parent_id, t.title, t.description, status, t.priority, t.assignee_id, t.start_date, t.due_date, position, t.created_by, t.state.id, completed_at, t.estimate, t.cycle_id],
     )?;
     let id = db.last_insert_rowid();
     for lid in &t.label_ids { db.execute("INSERT OR IGNORE INTO task_labels(task_id,label_id) VALUES(?,?)", params![id, lid])?; }
@@ -169,17 +169,18 @@ pub fn remap_task_fields(db: &Connection, group_id: i64, task_id: i64, values: &
 /// "parent shares the project" invariant holds. State by category, fresh `seq`, field values
 /// remapped, cycle cleared (cycles are per project), estimate kept only if it fits the target
 /// scale — like the moved task itself (tasks.rs) — one activity event each; live sub-tasks are
-/// announced.
-pub fn move_descendants(state: &AppState, db: &Connection, group_id: i64, actor_id: i64, root_id: i64, from: i64, to: i64) -> Result<(), ApiError> {
+/// announced; returns their ids.
+pub fn move_descendants(state: &AppState, db: &Connection, group_id: i64, actor_id: i64, root_id: i64, from: i64, to: i64) -> Result<Vec<i64>, ApiError> {
     let ids: Vec<i64> = db.prepare(
         "WITH RECURSIVE sub(id) AS (SELECT id FROM tasks WHERE parent_id=?1 UNION SELECT t.id FROM tasks t JOIN sub ON t.parent_id=sub.id) SELECT id FROM sub ORDER BY id")?
         .query_map([root_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-    if ids.is_empty() { return Ok(()); }
+    if ids.is_empty() { return Ok(ids); }
     let dest = project_name(db, to)?;
+    let mut live = Vec::new();
     for id in ids {
         let old = tasks::get_task(db, id)?;
         let st = states::state_for_category(db, to, states::category_for(&old.status))?;
-        let seq: i64 = db.query_row("SELECT COALESCE(MAX(seq),0)+1 FROM tasks WHERE project_id=?", [to], |r| r.get(0))?;
+        let seq = tasks::next_seq(db, to)?;
         let estimate = crate::cycles::carry_estimate(db, to, old.estimate)?;
         // Like the moved root task: an assignee without access to the destination is dropped.
         let assignee = match old.assignee_id { Some(a) if access::member_has_project_access(db, a, group_id, to)? => Some(a), _ => None };
@@ -189,6 +190,23 @@ pub fn move_descendants(state: &AppState, db: &Connection, group_id: i64, actor_
         if !crate::trash::is_deleted(db, id)? {
             let task = tasks::get_task(db, id)?;
             state.emit(json!({"type":"task_changed","group_id":group_id,"task_id":id,"project_id":to,"task":task,"actor_id":actor_id}));
+            live.push(id);
+        }
+    }
+    Ok(live)
+}
+
+/// Tells the people of `from` who can't open `to` that these tasks are gone for them. A move is
+/// announced as `task_changed` in the new project, which their sockets never get, so the tasks
+/// would stay on their screen until the next full reload.
+pub fn emit_left_project(state: &AppState, db: &Connection, group_id: i64, actor_id: i64, task_ids: &[i64], from: i64, to: i64) -> Result<(), ApiError> {
+    let members: Vec<i64> = db.prepare(
+        "SELECT pm.member_id FROM project_members pm JOIN group_members gm ON gm.group_id=?1 AND gm.member_id=pm.member_id
+         WHERE pm.project_id=?2 AND gm.role<>'Admin' AND NOT EXISTS(SELECT 1 FROM project_members n WHERE n.project_id=?3 AND n.member_id=pm.member_id)")?
+        .query_map([group_id, from, to], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    for member in members {
+        for id in task_ids {
+            state.emit(json!({"type":"task_deleted","group_id":group_id,"task_id":id,"project_id":from,"target_member_id":member,"actor_id":actor_id}));
         }
     }
     Ok(())
@@ -351,16 +369,10 @@ struct ExportData { project_name: String, identifier: String, description: Strin
 fn load_export(db: &Connection, group_id: i64, project_id: i64, emails_visible: bool) -> Result<ExportData, ApiError> {
     let (project_name, identifier, description): (String, String, String) =
         db.query_row("SELECT name,identifier,description FROM projects WHERE id=?", [project_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-    let state_list: Vec<ProjectState> = {
-        let mut stmt = db.prepare("SELECT id FROM project_states WHERE project_id=? ORDER BY position,id")?;
-        let ids = stmt.query_map([project_id], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        ids.into_iter().map(|id| states::get_state(db, id)).collect::<Result<_, _>>()?
-    };
+    let state_list = states::states_of(db, project_id)?;
     let fields = project_fields(db, project_id)?;
     let labels: HashMap<i64, String> = db.prepare("SELECT id,name FROM labels WHERE group_id=?")?
         .query_map([group_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-    let ids: Vec<i64> = db.prepare("SELECT id FROM tasks WHERE project_id=? AND deleted_at IS NULL ORDER BY seq,id")?
-        .query_map([project_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     let mut emails: HashMap<i64, String> = HashMap::new();
     let mut email_of = |db: &Connection, id: i64| -> Result<String, ApiError> {
         if let Some(e) = emails.get(&id) { return Ok(e.clone()); }
@@ -369,11 +381,12 @@ fn load_export(db: &Connection, group_id: i64, project_id: i64, emails_visible: 
         emails.insert(id, e.clone());
         Ok(e)
     };
-    let all: Vec<Task> = ids.iter().map(|id| tasks::get_task(db, *id)).collect::<Result<_, _>>()?;
+    let mut all = tasks::list_tasks(db, [project_id], false)?;
+    all.sort_by_key(|t| (t.seq, t.id));
     let seq_of: HashMap<i64, i64> = all.iter().map(|t| (t.id, t.seq)).collect();
     let mut rows = Vec::with_capacity(all.len());
     for task in all {
-        let state = states::state_label(db, task.state_id, &task.status);
+        let state = state_list.iter().find(|s| Some(s.id) == task.state_id).map(|s| s.name.clone()).unwrap_or_else(|| tasks::status_label(&task.status).to_string());
         let assignee = match task.assignee_id { Some(m) => email_of(db, m)?, None => String::new() };
         let label_names: Vec<String> = task.label_ids.iter().filter_map(|l| labels.get(l).cloned()).collect();
         let parent_key = task.parent_id.and_then(|p| seq_of.get(&p)).map(|s| key_label(&identifier, *s)).unwrap_or_default();
@@ -583,13 +596,6 @@ fn suggest_mapping(headers: &[String], fields: &[Field]) -> ImportMapping {
     m
 }
 
-fn real_date(s: &str) -> bool {
-    if tasks::validate_date(s).is_err() { return false; }
-    let (y, m, d): (i32, u32, u32) = (s[0..4].parse().unwrap_or(0), s[5..7].parse().unwrap_or(0), s[8..10].parse().unwrap_or(0));
-    let days = match m { 4 | 6 | 9 | 11 => 30, 2 => if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { 29 } else { 28 }, _ => 31 };
-    (1..=days).contains(&d)
-}
-
 enum LabelRef { Existing(i64), New(String) }
 struct ParsedRow {
     title: String, description: String, state: ProjectState, priority: &'static str, assignee: Option<i64>,
@@ -615,9 +621,7 @@ struct Importer<'a> {
 impl<'a> Importer<'a> {
     fn new(db: &'a Connection, group_id: i64, project_id: i64, create_labels: bool) -> Result<Self, ApiError> {
         let mut by_name = HashMap::new();
-        let ids: Vec<i64> = db.prepare("SELECT id FROM project_states WHERE project_id=? ORDER BY position DESC,id DESC")?
-            .query_map([project_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-        for id in ids { let s = states::get_state(db, id)?; by_name.insert(norm_words(&s.name), s); } // first in workflow order wins
+        for s in states::states_of(db, project_id)?.into_iter().rev() { by_name.insert(norm_words(&s.name), s); } // first in workflow order wins
         let mut by_category = HashMap::new();
         for c in states::CATEGORIES { by_category.insert(c, states::state_for_category(db, project_id, c)?); }
         let labels: HashMap<String, i64> = db.prepare("SELECT id,name FROM labels WHERE group_id=? ORDER BY id DESC")?
@@ -657,7 +661,7 @@ impl<'a> Importer<'a> {
     fn date(raw: &str, what: &str) -> Result<Option<String>, String> {
         let v = raw.trim();
         if v.is_empty() { return Ok(None); }
-        if real_date(v) { Ok(Some(v.to_string())) } else { Err(format!("Invalid {what} \"{raw}\" (use YYYY-MM-DD)")) }
+        if tasks::validate_date(v).is_ok() { Ok(Some(v.to_string())) } else { Err(format!("Invalid {what} \"{raw}\" (use YYYY-MM-DD)")) }
     }
 
     fn field_value(&mut self, name: &str, kind: &str, options: &[FieldOption], raw: &str) -> Result<Option<Value>, String> {
@@ -674,7 +678,7 @@ impl<'a> Importer<'a> {
             // A unit is required: other tools export bare minutes, which the app grammar would read as hours.
             "duration" => json!(Some(v).filter(|v| tasks::duration_has_unit(v)).and_then(tasks::parse_duration).ok_or_else(|| bad("duration with a unit (e.g. 2h 30m, 45m or 1.5h)"))?),
             "checkbox" => match v.to_lowercase().as_str() { "true" | "yes" | "y" | "1" | "x" | "checked" => Value::Bool(true), "false" | "no" | "n" | "0" | "unchecked" => Value::Bool(false), _ => return Err(bad("checkbox")) },
-            "date" => { if !real_date(v) { return Err(bad("date (use YYYY-MM-DD)")); } Value::String(v.to_string()) }
+            "date" => { if tasks::validate_date(v).is_err() { return Err(bad("date (use YYYY-MM-DD)")); } Value::String(v.to_string()) }
             "select" => Value::String(options.iter().find(|o| o.label.to_lowercase() == v.to_lowercase() || o.id == v).ok_or_else(|| bad("option"))?.id.clone()),
             "multi_select" => {
                 let mut ids: Vec<Value> = Vec::new();
@@ -772,11 +776,15 @@ async fn import(State(state): State<AppState>, headers: HeaderMap, Path(project_
         let cols = [m.title, m.description, m.status, m.priority, m.assignee, m.start_date, m.due_date, m.labels].into_iter().flatten().chain(m.fields.values().copied());
         if cols.into_iter().any(|c| c >= columns.len()) { return Err(bad_request("The mapping refers to a column that does not exist")); }
     }
-    state.clone().write_tx(move |db| {
-        access::require_project(&db, actor.id, group_id, &role, project_id, ProjectRole::Editor)?;
+    // Parsing and dry runs only read: they must not hold up everyone's writes (the import dialog
+    // sends one per change of the mapping).
+    let writes = input.mapping.is_some() && !input.dry_run;
+    let st = state.clone();
+    let run = move |db: &Connection| {
+        access::require_project(db, actor.id, group_id, &role, project_id, ProjectRole::Editor)?;
         // Creating missing labels changes the workspace's label set (labels are workspace-wide).
-        if input.create_labels { crate::agents::require_workspace_wide(&db, group_id, actor.id)?; }
-        let fields = project_fields(&db, project_id)?;
+        if input.create_labels { crate::agents::require_workspace_wide(db, group_id, actor.id)?; }
+        let fields = project_fields(db, project_id)?;
         let mut report = ImportReport {
             sample: rows.iter().take(5).cloned().collect(), suggested: suggest_mapping(&columns, &fields), total: rows.len(),
             columns, created: 0, skipped: 0, labels_created: 0, dry_run: input.dry_run, errors: Vec::new(),
@@ -785,7 +793,7 @@ async fn import(State(state): State<AppState>, headers: HeaderMap, Path(project_
         if mapping.fields.keys().any(|k| k.parse::<i64>().map_or(true, |id| !fields.iter().any(|f| f.id == id))) {
             return Err(bad_request("The mapping refers to a property that is not in this project"));
         }
-        let mut imp = Importer::new(&db, group_id, project_id, input.create_labels)?;
+        let mut imp = Importer::new(db, group_id, project_id, input.create_labels)?;
         let mut created_ids: Vec<i64> = Vec::new();
         for (i, cells) in rows.iter().enumerate() {
             match imp.parse_row(cells, &mapping) {
@@ -798,12 +806,12 @@ async fn import(State(state): State<AppState>, headers: HeaderMap, Path(project_
                     if input.dry_run { continue; }
                     let mut label_ids = Vec::new();
                     for l in &row.labels { label_ids.push(imp.label_id(l)?); }
-                    let id = insert_task(&db, &NewTask {
+                    let id = insert_task(db, &NewTask {
                         project_id, parent_id: None, title: row.title, description: row.description, state: row.state, priority: row.priority.to_string(),
                         assignee_id: row.assignee, start_date: row.start, due_date: row.due, label_ids, fields: row.fields, created_by: actor.id,
                         estimate: None, cycle_id: None,
                     })?;
-                    record_event(&db, id, actor.id, "created from a CSV import")?;
+                    record_event(db, id, actor.id, "created from a CSV import")?;
                     created_ids.push(id);
                 }
             }
@@ -811,10 +819,11 @@ async fn import(State(state): State<AppState>, headers: HeaderMap, Path(project_
         report.labels_created = if input.dry_run { imp.planned_labels.len() } else { imp.created_labels };
         if !input.dry_run && !created_ids.is_empty() {
             // One event (clients refetch) instead of thousands of task_changed frames.
-            state.emit(json!({"type":"tasks_imported","group_id":group_id,"project_id":project_id,"count":created_ids.len(),"actor_id":actor.id}));
+            st.emit(json!({"type":"tasks_imported","group_id":group_id,"project_id":project_id,"count":created_ids.len(),"actor_id":actor.id}));
         }
         Ok(Json(report))
-    }).await
+    };
+    if writes { state.write_tx(run).await } else { state.read(run).await }
 }
 
 /// Test hook for integration tests (the parser is private).
@@ -848,7 +857,9 @@ mod tests {
 
     #[test]
     fn dates_and_text_conversion() {
-        assert!(real_date("2028-02-29") && !real_date("2027-02-29") && !real_date("2026-04-31") && !real_date("2026-13-01"));
+        let real = |s| tasks::validate_date(s).is_ok();
+        assert!(real("2028-02-29") && real("2000-02-29") && real("2026-12-31"));
+        for bad in ["2027-02-29", "2100-02-29", "2026-04-31", "2026-13-01", "2026-00-10", "2026-01-00", "2026-1-01", "26-01-011", "2026/01/01", "2026-01-0é", ""] { assert!(!real(bad), "{bad}"); }
         let doc = text_to_doc("one\n\ntwo");
         assert_eq!(doc_to_text(&doc), "one\n\ntwo");
         assert_eq!(text_to_doc("  "), "");

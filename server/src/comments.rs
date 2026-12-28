@@ -141,7 +141,7 @@ pub async fn create_as(state: &AppState, member_id: i64, group_id: i64, role: St
     let state = state.clone();
     let content = validate_content(&input.content)?.to_string();
     if input.private && !is_employee(&role) { return Err(crate::forbidden()); }
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         let (task, _) = access::require_task(&db, member_id, group_id, &role, task_id, ProjectRole::Viewer)?;
         let mut parent: Option<(i64, Option<i64>)> = None; // (top-level comment id, its author)
         let mut private = input.private;
@@ -167,7 +167,7 @@ pub struct EditInput { pub content: String }
 pub async fn edit(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<EditInput>) -> ApiResult<Comment> {
     let (member, group_id, role) = active_group(&state, &headers)?;
     let content = validate_content(&input.content)?.to_string();
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         let (old, task, _) = comment_access(&db, member.id, group_id, &role, id)?;
         if old.member_id != Some(member.id) { return Err(ApiError(StatusCode::FORBIDDEN, "You can only edit your own comments".into())); }
         if old.content == content { return Ok(Json(old)); }
@@ -182,14 +182,13 @@ pub async fn edit(State(state): State<AppState>, headers: HeaderMap, Path(id): P
 /// `DELETE /comments/{id}` — author, project admin or workspace Admin. Replies go with it.
 pub async fn delete(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
     let (actor, group_id, role) = active_group(&state, &headers)?;
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         let (comment, task, project_role) = comment_access(&db, actor.id, group_id, &role, id)?;
         // Author, workspace Admin (implicit project admin) or project admin.
         if comment.member_id != Some(actor.id) && project_role != ProjectRole::Admin { return Err(crate::forbidden()); }
         let replies: Vec<i64> = db.prepare("SELECT id FROM comments WHERE parent_id=?")?.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         for rid in &replies { crate::inbox::on_comment_deleted(&db, *rid); }
-        db.execute("DELETE FROM comments WHERE parent_id=?", [id])?;
-        db.execute("DELETE FROM comments WHERE id=?", [id])?;
+        db.execute("DELETE FROM comments WHERE parent_id=?1 OR id=?1", [id])?;
         crate::inbox::on_comment_deleted(&db, id);
         for cid in replies.iter().chain(std::iter::once(&id)) {
             state.emit(serde_json::json!({"type":"comment","group_id":group_id,"task_id":task.id,"project_id":task.project_id,"comment_id":cid,"deleted":true,"actor_id":actor.id,
@@ -215,7 +214,7 @@ pub async fn toggle_reaction(State(state): State<AppState>, headers: HeaderMap, 
     let (member, group_id, role) = active_group(&state, &headers)?;
     let emoji = input.emoji.trim().to_string();
     if !valid_emoji(&emoji) { return Err(bad_request("Invalid emoji")); }
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         let (_, task, _) = comment_access(&db, member.id, group_id, &role, id)?;
         let removed = db.execute("DELETE FROM comment_reactions WHERE comment_id=? AND member_id=? AND emoji=?", params![id, member.id, emoji])?;
         if removed == 0 {

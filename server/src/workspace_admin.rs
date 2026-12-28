@@ -78,7 +78,7 @@ pub async fn list_invites(State(state): State<AppState>, headers: HeaderMap, Pat
 /// `DELETE /groups/{id}/invites/{invite_id}` — Admins. Deletes the invite, so its link stops working.
 pub async fn revoke_invite(State(state): State<AppState>, headers: HeaderMap, Path((id, invite_id)): Path<(i64, i64)>) -> Result<StatusCode, ApiError> {
     let member = session_member(&state, &headers)?;
-    state.write(move |db| {
+    state.write_tx(move |db| {
         admin_of(db, id, member.id)?;
         if db.execute("DELETE FROM group_invites WHERE id=? AND group_id=? AND used_at IS NULL", params![invite_id, id])? == 0 { return Err(not_found()); }
         Ok(StatusCode::NO_CONTENT)
@@ -122,7 +122,8 @@ pub async fn delete_group(State(state): State<AppState>, headers: HeaderMap, Pat
     // Files of the removed attachments (the `attachments_trash` / `note_attachments_trash` triggers
     // queued their keys inside the transaction): best effort, failures are logged and retried by
     // the periodic sweeper.
-    state.write(|db| { attachments::drain_trash(db); Ok(()) }).await?;
+    let files = state.db.clone();
+    let _ = tokio::task::spawn_blocking(move || attachments::drain_trash(&files)).await;
     state.emit(serde_json::json!({"type":"group_deleted","group_id":id,"actor_id":member.id}));
     tracing::info!(group_id = id, actor = member.id, "workspace deleted");
     Ok(Json(out))

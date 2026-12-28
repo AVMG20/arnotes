@@ -75,8 +75,31 @@ struct AppState {
     search: search::Search,
 }
 
+thread_local! {
+    /// Events of the `write_tx` running on this thread, published once it has committed.
+    static OUTBOX: std::cell::RefCell<Option<Vec<serde_json::Value>>> = const { std::cell::RefCell::new(None) };
+}
+/// Collects this thread's events while it lives; `take` hands them over. Dropped without `take`
+/// (error, panic), they are discarded with the rolled-back transaction.
+struct Outbox;
+impl Outbox {
+    fn open() -> Self { OUTBOX.set(Some(Vec::new())); Outbox }
+    fn take(self) -> Vec<serde_json::Value> { OUTBOX.take().unwrap_or_default() }
+}
+impl Drop for Outbox {
+    fn drop(&mut self) { OUTBOX.set(None); }
+}
+
 impl AppState {
-    fn emit(&self, value: serde_json::Value) { realtime::publish(&self.events, value); }
+    /// Publishes a realtime event. Inside `write_tx` it goes out after the commit (and not at all
+    /// when the transaction fails), so nobody hears of a change they can't read yet.
+    fn emit(&self, value: serde_json::Value) {
+        let direct = OUTBOX.with_borrow_mut(|outbox| match outbox {
+            Some(events) => { events.push(value); None }
+            None => Some(value),
+        });
+        if let Some(value) = direct { realtime::publish(&self.events, value); }
+    }
 
     /// Read-only DB work on a pooled reader connection, off the async worker threads.
     /// Concurrent with other reads and with the writer (WAL). Writes fail (`query_only`).
@@ -86,23 +109,26 @@ impl AppState {
         tokio::task::spawn_blocking(move || { let conn = reader(&db)?; f(&conn) }).await.map_err(join_error)?
     }
 
-    /// DB work that writes, on the single writer connection (serialised), off the async workers.
-    /// Pattern: `state.clone().write(move |db| { ...; state.emit(..); Ok(x) }).await`.
+    /// DB work on the single writer connection (serialised), off the async workers, each statement
+    /// its own transaction. Handlers use `write_tx`; this is for jobs that commit as they go.
     async fn write<T, F>(&self, f: F) -> Result<T, ApiError>
     where T: Send + 'static, F: FnOnce(&mut Connection) -> Result<T, ApiError> + Send + 'static {
         let db = self.db.clone();
         tokio::task::spawn_blocking(move || f(&mut db.writer())).await.map_err(join_error)?
     }
 
-    /// Like `write`, inside one `BEGIN IMMEDIATE` transaction: committed when the closure returns
-    /// Ok, rolled back on Err (all-or-nothing handlers).
-    #[allow(dead_code)]
+    /// Writes inside one `BEGIN IMMEDIATE` transaction: committed when the closure returns Ok,
+    /// rolled back on Err. Events emitted in the closure are published after the commit.
+    /// Pattern: `state.clone().write_tx(move |db| { ...; state.emit(..); Ok(x) }).await`.
     async fn write_tx<T, F>(&self, f: F) -> Result<T, ApiError>
     where T: Send + 'static, F: FnOnce(&Connection) -> Result<T, ApiError> + Send + 'static {
+        let events = self.events.clone();
         self.write(move |conn| {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let outbox = Outbox::open();
             let value = f(&tx)?;
             tx.commit()?;
+            for event in outbox.take() { realtime::publish(&events, event); }
             Ok(value)
         }).await
     }
@@ -265,9 +291,10 @@ fn session_member(state: &AppState, headers: &HeaderMap) -> Result<Member, ApiEr
     let db = reader(&state.db)?;
     get_member(&db, session.member_id).map_err(|_| unauthorized())
 }
-fn employee(state: &AppState, headers: &HeaderMap) -> Result<Member, ApiError> {
-    let (member, _, role) = active_group(state, headers)?;
-    if role == "Admin" || role == "Member" { Ok(member) } else { Err(forbidden()) }
+/// Member + active group of a workspace Admin or Member; Clients are refused.
+fn employee(state: &AppState, headers: &HeaderMap) -> Result<(Member, i64), ApiError> {
+    let (member, group_id, role) = active_group(state, headers)?;
+    if role == "Admin" || role == "Member" { Ok((member, group_id)) } else { Err(forbidden()) }
 }
 /// Member, active group and the member's role in it. Membership is re-checked on every call, so
 /// removing someone from a group (or changing their role) takes effect immediately.
@@ -280,7 +307,6 @@ fn active_group(state: &AppState, headers: &HeaderMap) -> Result<(Member, i64, S
         .optional()?.ok_or_else(forbidden)?;
     Ok((member,group_id,role))
 }
-#[allow(dead_code)] // TODO: unused since the project ACL (access.rs) took over
 fn resource_group(db: &Connection, project_id: i64, group_id: i64) -> Result<(), ApiError> {
     let exists: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE id=? AND group_id=?)", params![project_id,group_id], |r| r.get(0))?;
     if exists { Ok(()) } else { Err(not_found()) }
@@ -288,12 +314,6 @@ fn resource_group(db: &Connection, project_id: i64, group_id: i64) -> Result<(),
 fn member_group(db: &Connection, member_id: i64, group_id: i64) -> Result<(), ApiError> {
     let exists: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM group_members WHERE member_id=? AND group_id=?)", params![member_id,group_id], |r| r.get(0))?;
     if exists { Ok(()) } else { Err(not_found()) }
-}
-#[allow(dead_code)]
-fn task_group(db: &Connection, task_id: i64, group_id: i64) -> Result<Task, ApiError> {
-    let task = tasks::get_task(db,task_id)?;
-    resource_group(db,task.project_id,group_id)?;
-    Ok(task)
 }
 
 fn invalid_login() -> ApiError { ApiError(StatusCode::UNAUTHORIZED, "Invalid email or password".into()) }
@@ -319,7 +339,7 @@ async fn login(State(state): State<AppState>, Extension(ClientIp(ip)): Extension
     }).await.unwrap_or(false);
     let Some(id) = id.filter(|_| verified) else { return Err(invalid_login()) };
     security::login_succeeded(&email);
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         let member = get_member(&db, id)?;
         let group_id: Option<i64> = db.query_row("SELECT group_id FROM group_members WHERE member_id=? ORDER BY group_id LIMIT 1", [member.id], |r| r.get(0)).optional()?;
         let token = security::create_session(&db, member.id, group_id)?;
@@ -345,8 +365,7 @@ async fn auth_config(State(state): State<AppState>) -> Json<AuthConfig> {
     Json(AuthConfig { signup_enabled: security::config().allow_signup, demo: state.demo_enabled })
 }
 
-/// Stores the active group on the caller's session. Takes the already-held DB guard (the DB
-/// mutex is not re-entrant).
+/// Stores the active group on the caller's session.
 fn set_active_group(db: &Connection, headers: &HeaderMap, id: i64) -> Result<(), ApiError> {
     let token = cookie_token(headers).ok_or_else(unauthorized)?;
     if security::set_session_group(db, token, Some(id))? { Ok(()) } else { Err(unauthorized()) }
@@ -369,7 +388,7 @@ async fn register(State(state): State<AppState>, Extension(ClientIp(ip)): Extens
     let password = input.password;
     let hash = tokio::task::spawn_blocking(move || password_hash(&password)).await
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Password hashing failed".into()))??;
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         let result = db.execute("INSERT INTO members(name,email,color,role,password_hash) VALUES(?,?,'#9b8fe6','Member',?)", params![name,email,hash]);
         if let Err(rusqlite::Error::SqliteFailure(_, Some(message))) = &result {
             if message.contains("UNIQUE") { return Err(ApiError(StatusCode::CONFLICT, "Email already registered".into())); }
@@ -396,7 +415,7 @@ async fn create_group(State(state): State<AppState>, headers: HeaderMap, Json(in
     let member = session_member(&state, &headers)?;
     let name = security::clean_line(&input.name, "Group name", 1, 100)?;
     let name = name.as_str().to_owned();
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         let owned: i64 = db.query_row("SELECT COUNT(*) FROM group_members WHERE member_id=? AND role='Admin'", [member.id], |r| r.get(0))?;
         if owned >= 50 { return Err(bad_request("You administer too many workspaces already")); }
         db.execute("INSERT INTO groups(name,created_by) VALUES(?,?)", params![name,member.id])?;
@@ -408,7 +427,7 @@ async fn create_group(State(state): State<AppState>, headers: HeaderMap, Json(in
 }
 async fn activate_group(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> ApiResult<ActiveGroupOutput> {
     let member = session_member(&state, &headers)?;
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         let exists: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id=? AND member_id=?)", params![id,member.id], |r| r.get(0))?;
         if !exists { return Err(not_found()); }
         set_active_group(&db, &headers, id)?;
@@ -420,7 +439,7 @@ async fn update_group(State(state): State<AppState>, headers: HeaderMap, Path(id
     let name = input.name.as_deref().map(|n| security::clean_line(n, "Group name", 1, 100).map(|c| c.as_str().to_owned())).transpose()?;
     let done_button = input.done_button;
     if name.is_none() && done_button.is_none() { return Err(bad_request("Nothing to update")); }
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         let role: Option<String> = db.query_row("SELECT role FROM group_members WHERE group_id=? AND member_id=?", params![id,member.id], |r| r.get(0)).optional()?;
         if role.as_deref() != Some("Admin") { return Err(forbidden()); }
         if let Some(name) = &name { if db.execute("UPDATE groups SET name=? WHERE id=?", params![name, id])? == 0 { return Err(not_found()); } }
@@ -450,7 +469,7 @@ fn invite_record(db: &Connection, token: &str) -> Result<(i64, Option<String>, S
 }
 async fn create_invite(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<InviteInput>) -> ApiResult<InviteOutput> {
     let member = session_member(&state, &headers)?;
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         let role: Option<String> = db.query_row("SELECT role FROM group_members WHERE group_id=? AND member_id=?", params![id,member.id], |r| r.get(0)).optional()?;
         if role.as_deref() != Some("Admin") { return Err(forbidden()); }
         let email = input.email.map(|e| security::normalize_email(&e)).filter(|e| !e.is_empty());
@@ -476,7 +495,7 @@ async fn inspect_invite(State(state): State<AppState>, Extension(ClientIp(ip)): 
 }
 async fn accept_invite(State(state): State<AppState>, headers: HeaderMap, Path(token): Path<String>) -> ApiResult<AcceptOutput> {
     let member = session_member(&state,&headers)?;
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         let (group_id,email,_) = invite_record(&db,&token)?;
         if email.as_ref().is_some_and(|e| !e.eq_ignore_ascii_case(&member.email)) {
             return Err(ApiError(StatusCode::FORBIDDEN,"This invite is for another email".into()));
@@ -488,14 +507,12 @@ async fn accept_invite(State(state): State<AppState>, headers: HeaderMap, Path(t
             set_active_group(&db,&headers,group_id)?;
             return Ok(Json(AcceptOutput { group: Group { id: group_id,name,role,done_button }, active_group_id: group_id }));
         }
-        let tx = db.transaction()?;
         let invite_id: i64 = token.split_once('.').and_then(|(id, _)| id.parse().ok()).ok_or_else(not_found)?;
-        if tx.execute("UPDATE group_invites SET used_at=datetime('now') WHERE id=? AND used_at IS NULL AND expires_at>datetime('now')", [invite_id])? == 0 {
+        if db.execute("UPDATE group_invites SET used_at=datetime('now') WHERE id=? AND used_at IS NULL AND expires_at>datetime('now')", [invite_id])? == 0 {
             return Err(not_found());
         }
-        tx.execute("INSERT OR IGNORE INTO group_members(group_id,member_id,role) VALUES(?,?,'Member')", params![group_id,member.id])?;
-        let (name, done_button) = tx.query_row("SELECT name,done_button FROM groups WHERE id=?", [group_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        tx.commit()?;
+        db.execute("INSERT OR IGNORE INTO group_members(group_id,member_id,role) VALUES(?,?,'Member')", params![group_id,member.id])?;
+        let (name, done_button) = db.query_row("SELECT name,done_button FROM groups WHERE id=?", [group_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         set_active_group(&db,&headers,group_id)?;
         state.emit(serde_json::json!({"type":"member_changed","group_id":group_id,"member_id":member.id,"actor_id":member.id}));
         Ok(Json(AcceptOutput { group: Group { id: group_id,name,role: "Member".into(), done_button }, active_group_id: group_id }))
@@ -523,12 +540,12 @@ fn get_member(db: &Connection, id: i64) -> Result<Member, ApiError> {
     db.query_row("SELECT id,name,email,color,role,status,status_text,status_until FROM members WHERE id=?", [id], member_row).optional()?.ok_or_else(not_found)
 }
 
-async fn workspace(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Workspace> {
+async fn workspace(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
     let session = session_info(&state, &headers)?;
-    let member = session_member(&state, &headers)?;
-    let group_id = match session.group_id { Some(id) => id, None => return Err(ApiError(StatusCode::CONFLICT, "No workspace".into())) };
+    let group_id = session.group_id.ok_or_else(|| ApiError(StatusCode::CONFLICT, "No workspace".into()))?;
     // Snapshot: read-only work on a pooled reader, off the async workers (pool.rs).
     state.read(move |db| {
+        let member = get_member(&db, session.member_id).map_err(|_| unauthorized())?;
         let role: String = db.query_row("SELECT role FROM group_members WHERE group_id=? AND member_id=?", params![group_id, member.id], |r| r.get(0))
             .optional()?.ok_or_else(|| ApiError(StatusCode::CONFLICT, "No workspace".into()))?;
         let (group_name, done_button): (String, bool) = db.query_row("SELECT name,done_button FROM groups WHERE id=?", [group_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -541,8 +558,7 @@ async fn workspace(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
         for m in members.iter_mut() {
             if let Some(&listed) = agents.get(&m.id) { m.agent = true; m.hidden = !listed; }
         }
-        let mut tasks = tasks::list_tasks_for_group(&db, group_id)?;
-        tasks.retain(|t| visible.contains(&t.project_id));
+        let mut tasks = tasks::list_tasks(&db, visible.iter().copied(), true)?;
         tasks::summarize_descriptions(&mut tasks); // descriptions load per task (GET /tasks/{id})
         if role == "Client" { restrict_members_for_client(&db, &mut members, member.id, &visible, &tasks)?; }
         let labels = db.prepare("SELECT id,name,color FROM labels WHERE group_id=? ORDER BY id")?
@@ -561,8 +577,9 @@ async fn workspace(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
         let states = states::list_for_group(&db, group_id, &visible)?;
         let relations = states::relations_for_group(&db, group_id, &visible)?;
         let (cycles, estimate_scales) = (cycles::list_for_group(&db, group_id, &visible)?, cycles::scales_for_group(&db, group_id, &visible)?);
-        Ok(Workspace { group: Group { id: group_id, name: group_name, role, done_button }, projects, members, tasks, labels, fields, project_members, saved_views, states, relations, cycles, estimate_scales, project_prefs })
-    }).await.map(Json)
+        let snapshot = Workspace { group: Group { id: group_id, name: group_name, role, done_button }, projects, members, tasks, labels, fields, project_members, saved_views, states, relations, cycles, estimate_scales, project_prefs };
+        Ok(Json(snapshot).into_response()) // serialized here too: megabytes on a big workspace
+    }).await
 }
 
 /// A Client's view of the workspace roster: only the people on their projects (explicit project
@@ -639,7 +656,11 @@ async fn update_project(State(state): State<AppState>, headers: HeaderMap, Path(
     state.clone().write_tx(move |db| {
         access::require_project(&db, actor.id, group_id, &actor_role, id, access::ProjectRole::Admin)?;
         if let Some(lead_id) = input.lead_id { member_group(&db, lead_id, group_id)?; access::grant_lead(&db, group_id, id, lead_id)?; }
-        let identifier = derive_project_identifier(&db, group_id, &name, input.identifier.as_deref(), Some(id))?;
+        // Left out: the key stays (deriving one from the new name would rename every task key).
+        let identifier = match &input.identifier {
+            Some(key) => derive_project_identifier(&db, group_id, &name, Some(key), Some(id))?,
+            None => db.query_row("SELECT identifier FROM projects WHERE id=?", [id], |r| r.get(0))?,
+        };
         if db.execute("UPDATE projects SET name=?,description=?,color=?,icon=?,identifier=?,lead_id=? WHERE id=?",
             params![name, input.description, input.color, input.icon, identifier, input.lead_id, id])? == 0 { return Err(not_found()); }
         let project = get_project(&db, id)?;
@@ -650,7 +671,7 @@ async fn update_project(State(state): State<AppState>, headers: HeaderMap, Path(
 
 async fn delete_project(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
     let (actor, group_id, actor_role) = active_group(&state, &headers)?;
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         access::require_project_any(&db, actor.id, group_id, &actor_role, id, access::ProjectRole::Admin)?; // archived projects too
         if db.execute("DELETE FROM projects WHERE id=?", [id])? == 0 { return Err(not_found()); }
         state.emit(serde_json::json!({"type":"project_deleted","group_id":group_id,"project_id":id,"actor_id":actor.id}));
@@ -921,6 +942,8 @@ fn build_app(state: AppState) -> Router {
     let app = Router::new()
         .nest("/api", api)
         .merge(mcp_routes) // POST /mcp: bearer tokens only, outside the /api cookie/CSRF guard (mcp/mod.rs)
+        // A hashed file of an older build is a 404: as index.html with 200 it would be cached for a year as that script.
+        .nest_service("/assets", ServeDir::new(format!("{static_dir}/assets")))
         .fallback_service(ServeDir::new(static_dir.clone()).fallback(ServeFile::new(format!("{static_dir}/index.html")))) // SPA deep links (e.g. /invite/…) get index.html with 200
         .layer(axum::middleware::from_fn(security::security_headers))
         .layer(CatchPanicLayer::custom(|_: Box<dyn std::any::Any + Send + 'static>| {

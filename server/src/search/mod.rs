@@ -277,6 +277,11 @@ impl Search {
     /// Rebuilds the whole index from one consistent snapshot of the DB.
     pub fn rebuild(&self, db: &Connection) -> rusqlite::Result<()> {
         let _guard = self.inner.sync_lock.lock().unwrap_or_else(|p| p.into_inner());
+        self.rebuild_locked(db)
+    }
+
+    /// The caller holds `sync_lock`.
+    fn rebuild_locked(&self, db: &Connection) -> rusqlite::Result<()> {
         let started = Instant::now();
         db.execute_batch("BEGIN")?;
         let snapshot = (|| {
@@ -299,16 +304,20 @@ impl Search {
 
     /// Applies every committed change newer than the index (no-op when up to date).
     pub fn sync(&self, db: &Connection) -> rusqlite::Result<()> {
-        if !self.inner.built.load(Ordering::SeqCst) { return self.rebuild(db); }
+        if !self.inner.built.load(Ordering::SeqCst) {
+            // Queries that arrive during the first build wait for it instead of building their own.
+            let _guard = self.inner.sync_lock.lock().unwrap_or_else(|p| p.into_inner());
+            if !self.inner.built.load(Ordering::SeqCst) { return self.rebuild_locked(db); }
+        }
         let max: i64 = db.query_row("SELECT COALESCE(MAX(seq), 0) FROM search_changes", [], |r| r.get(0))?;
         if max <= self.inner.applied.load(Ordering::SeqCst) { return Ok(()); }
-        let guard = self.inner.sync_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = self.inner.sync_lock.lock().unwrap_or_else(|p| p.into_inner());
         let applied = self.inner.applied.load(Ordering::SeqCst);
         if max <= applied { return Ok(()); }
         let rows: Vec<(i64, String, i64)> = db.prepare_cached("SELECT seq, kind, ref_id FROM search_changes WHERE seq > ?1 ORDER BY seq LIMIT ?2")?
             .query_map(params![applied, MAX_REPLAY as i64 + 1], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        if rows.len() > MAX_REPLAY { drop(guard); return self.rebuild(db); }
+        if rows.len() > MAX_REPLAY { return self.rebuild_locked(db); }
         let last = rows.last().map_or(applied, |r| r.0);
         let changes: Vec<(String, i64)> = rows.into_iter().map(|(_, k, id)| (k, id)).collect();
         let mut ops = Vec::new();
@@ -446,8 +455,7 @@ impl Scope {
         let Some(project) = self.visible_in(engine, d) else { return false };
         if self.project.is_some() && project != self.project { return false; }
         if let Some(extra) = &self.extra { if !extra(d.kind, d.id, &d.visibility, project) { return false; } }
-        if !(self.tags.is_empty() || (matches!(d.kind, Kind::Task | Kind::Note) && tags_match(&d.tags, &self.tags))) { return false; }
-        true
+        self.tags.is_empty() || (matches!(d.kind, Kind::Task | Kind::Note) && tags_match(&d.tags, &self.tags))
     }
 }
 

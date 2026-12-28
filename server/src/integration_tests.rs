@@ -17,7 +17,8 @@ fn init_env() {
     INIT.call_once(|| {
         let base = std::env::temp_dir().join(format!("arnotes-tests-{}", std::process::id()));
         let statics = base.join("dist");
-        std::fs::create_dir_all(&statics).unwrap();
+        std::fs::create_dir_all(statics.join("assets")).unwrap();
+        std::fs::write(statics.join("assets/index-abc.js"), "export {}").unwrap();
         std::fs::write(statics.join("index.html"), "<!doctype html><title>Arnotes</title><div id=app></div>").unwrap();
         // Set once, before anything reads them (config/attachments cache these in OnceLocks).
         std::env::set_var("ARNOTES_UPLOAD_DIR", base.join("uploads"));
@@ -1239,6 +1240,11 @@ mod due_sweep_tests;
 
 // Workspace agents and API keys on the REST API (agents.rs, mcp/tokens.rs rest_gate).
 mod agents_tests;
+
+// Regressions found by the 2026-12-28 backend audit.
+mod audit_tests;
+// Request timings on a large workspace (ignored).
+mod bench;
 
 // Adversarial security suite: attacks on API keys, agents, MCP, CORS/CSRF, IDOR and search.
 mod adversarial_tests;

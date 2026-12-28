@@ -212,7 +212,7 @@ pub async fn create_as(state: &AppState, actor_id: i64, group_id: i64, role: Str
     let name = crate::security::clean_line(&input.name, "Cycle name", 1, 80)?;
     check_dates(&input.start_date, &input.end_date)?;
     let st = state.clone();
-    state.write(move |db| {
+    state.write_tx(move |db| {
         access::require_project(&db, actor_id, group_id, &role, project_id, ProjectRole::Editor)?;
         let count: i64 = db.query_row("SELECT COUNT(*) FROM cycles WHERE project_id=?", [project_id], |r| r.get(0))?;
         if count >= MAX_CYCLES { return Err(bad_request("Too many cycles in this project")); }
@@ -227,7 +227,7 @@ pub async fn create_as(state: &AppState, actor_id: i64, group_id: i64, role: Str
 /// `PUT /cycles/{id} {name?, start_date?, end_date?}` — project editor+.
 pub async fn update(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<CycleUpdate>) -> ApiResult<Cycle> {
     let (actor, group_id, role) = active_group(&state, &headers)?;
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         let old = cycle_editor(&db, id, actor.id, group_id, &role, ProjectRole::Editor)?;
         let name = match &input.name { Some(n) => crate::security::clean_line(n, "Cycle name", 1, 80)?, None => old.name.clone() };
         let start = input.start_date.clone().unwrap_or(old.start_date.clone());
@@ -284,7 +284,7 @@ pub async fn complete(State(state): State<AppState>, headers: HeaderMap, Path(id
 pub async fn set_scale(State(state): State<AppState>, headers: HeaderMap, Path(project_id): Path<i64>, Json(input): Json<ScaleInput>) -> ApiResult<ScaleOutput> {
     let (actor, group_id, role) = active_group(&state, &headers)?;
     if !SCALES.contains(&input.scale.as_str()) { return Err(bad_request("Invalid estimate scale")); }
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         access::require_project(&db, actor.id, group_id, &role, project_id, ProjectRole::Admin)?;
         db.execute("UPDATE projects SET estimate_scale=? WHERE id=?", params![input.scale, project_id])?;
         state.emit(serde_json::json!({"type":"project_changed","group_id":group_id,"project_id":project_id,"actor_id":actor.id}));
@@ -301,7 +301,7 @@ pub struct CyclesEnabledOutput { pub project_id: i64, pub cycles_enabled: bool }
 /// cycles and the tasks' cycle (they show again when switched back on).
 pub async fn set_enabled(State(state): State<AppState>, headers: HeaderMap, Path(project_id): Path<i64>, Json(input): Json<CyclesEnabledInput>) -> ApiResult<CyclesEnabledOutput> {
     let (actor, group_id, role) = active_group(&state, &headers)?;
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         access::require_project(&db, actor.id, group_id, &role, project_id, ProjectRole::Admin)?;
         db.execute("UPDATE projects SET cycles_enabled=? WHERE id=?", params![input.enabled, project_id])?;
         state.emit(serde_json::json!({"type":"project_changed","group_id":group_id,"project_id":project_id,"actor_id":actor.id}));

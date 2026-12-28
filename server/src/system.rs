@@ -254,6 +254,8 @@ pub async fn restore_backup(State(state): State<AppState>, headers: HeaderMap, U
 pub async fn restore_upload(State(state): State<AppState>, headers: HeaderMap, mut multipart: Multipart) -> ApiResult<Value> {
     let actor = require_admin(&state, &headers).await?;
     let staged = data_dir(state.db.path()).join(format!("arnotes-restore-upload-{}.db", crate::security::random_token()));
+    // Removes the file unless it was handed to `park_and_restart` (failed, too large, or the client went away).
+    let mut partial = crate::attachments::Staged { paths: vec![staged.clone()], armed: true };
     let mut found = false;
     while let Some(mut field) = multipart.next_field().await.map_err(|_| crate::bad_request("Upload failed"))? {
         if field.name() != Some("file") { continue; }
@@ -262,8 +264,6 @@ pub async fn restore_upload(State(state): State<AppState>, headers: HeaderMap, m
         while let Some(chunk) = field.chunk().await.map_err(|_| crate::bad_request("Upload failed"))? {
             written += chunk.len();
             if written > MAX_RESTORE_BYTES {
-                drop(out);
-                let _ = tokio::fs::remove_file(&staged).await;
                 return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, "That database is too large".into()));
             }
             tokio::io::AsyncWriteExt::write_all(&mut out, &chunk).await.map_err(server_error)?;
@@ -273,6 +273,7 @@ pub async fn restore_upload(State(state): State<AppState>, headers: HeaderMap, m
         break;
     }
     if !found { return Err(crate::bad_request("Choose a database file")); }
+    partial.armed = false;
     let st = state.clone();
     tokio::task::spawn_blocking(move || park_and_restart(&st, &staged, actor, "upload")).await.map_err(server_error)?
 }

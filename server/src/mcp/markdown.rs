@@ -18,6 +18,11 @@ use crate::security::safe_url;
 // Markdown → TipTap
 // ---------------------------------------------------------------------------------------------
 
+/// Deepest block nesting kept; the content of anything deeper goes into the last kept block. JSON
+/// is written and read recursively: thousands of `>` in a row would overflow the stack (and take
+/// the server down), and serde_json refuses to read back more than 128 levels (2 per block).
+const MAX_DEPTH: usize = 40;
+
 /// Markdown → TipTap JSON string (`""` for blank input). `tables`: allow GFM tables (the notes
 /// schema has them, task descriptions and comments don't — there they stay text).
 pub fn to_doc(markdown: &str, tables: bool) -> String {
@@ -31,7 +36,7 @@ pub fn to_blocks(markdown: &str, tables: bool) -> Vec<Value> {
     if markdown.trim().is_empty() { return Vec::new(); }
     let mut options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     if tables { options |= Options::ENABLE_TABLES; }
-    let mut b = Builder { stack: vec![node("doc")], marks: Vec::new(), links: Vec::new(), in_code: false, in_head: false };
+    let mut b = Builder { stack: vec![node("doc")], too_deep: 0, marks: Vec::new(), repeated: Vec::new(), links: Vec::new(), in_code: false, in_head: false };
     for event in Parser::new_ext(markdown, options) { b.event(event); }
     while b.stack.len() > 1 { b.close(); }
     let doc = b.stack.pop().unwrap_or_else(|| node("doc"));
@@ -51,8 +56,12 @@ fn is_container(k: &str) -> bool { matches!(k, "doc" | "listItem" | "taskItem" |
 struct Builder {
     /// Open nodes, innermost last (the bottom is the doc).
     stack: Vec<Value>,
-    /// Active inline marks (bold/italic/strike), outermost first.
+    /// Open containers left out because of `MAX_DEPTH`.
+    too_deep: usize,
+    /// Active inline marks (bold/italic/strike), outermost first, each once.
     marks: Vec<Value>,
+    /// Per open emphasis: whether its mark was active already (`*a *b* c*`).
+    repeated: Vec<bool>,
     /// Open links: `Some(mark)` for a safe href, `None` for a dropped one.
     links: Vec<Option<Value>>,
     in_code: bool,
@@ -185,7 +194,16 @@ impl Builder {
         }
     }
 
+    fn mark(&mut self, kind: &str) {
+        let mark = json!({"type": kind});
+        let active = self.marks.contains(&mark);
+        self.repeated.push(active);
+        if !active { self.marks.push(mark); }
+    }
+
     fn start(&mut self, tag: Tag) {
+        let nests = matches!(tag, Tag::BlockQuote(_) | Tag::List(_) | Tag::Item | Tag::Table(_) | Tag::TableHead | Tag::TableRow | Tag::TableCell);
+        if nests && (self.too_deep > 0 || self.stack.len() >= MAX_DEPTH) { self.too_deep += 1; return; }
         match tag {
             Tag::Paragraph => { self.close_implicit(); self.ensure_block_parent(); self.stack.push(node("paragraph")); }
             Tag::Heading { level, .. } => {
@@ -204,9 +222,9 @@ impl Builder {
             Tag::List(Some(start)) => self.open(json!({"type": "orderedList", "attrs": {"start": start.min(1_000_000)}})),
             Tag::List(None) => self.open(node("bulletList")),
             Tag::Item => self.open(node("listItem")),
-            Tag::Emphasis => self.marks.push(json!({"type": "italic"})),
-            Tag::Strong => self.marks.push(json!({"type": "bold"})),
-            Tag::Strikethrough => self.marks.push(json!({"type": "strike"})),
+            Tag::Emphasis => self.mark("italic"),
+            Tag::Strong => self.mark("bold"),
+            Tag::Strikethrough => self.mark("strike"),
             Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
                 let href = dest_url.trim();
                 self.links.push(safe_url(href).then(|| json!({"type": "link", "attrs": {"href": href, "target": "_blank", "rel": "noopener noreferrer nofollow", "class": null}})));
@@ -229,8 +247,10 @@ impl Builder {
     }
 
     fn end(&mut self, tag: TagEnd) {
+        let nests = matches!(tag, TagEnd::BlockQuote(_) | TagEnd::List(_) | TagEnd::Item | TagEnd::Table | TagEnd::TableHead | TagEnd::TableRow | TagEnd::TableCell);
+        if nests && self.too_deep > 0 { self.too_deep -= 1; return; }
         match tag {
-            TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough => { self.marks.pop(); }
+            TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough => { if self.repeated.pop() == Some(false) { self.marks.pop(); } }
             TagEnd::Link | TagEnd::Image => { self.links.pop(); }
             TagEnd::Paragraph | TagEnd::Heading(_) => { self.close_implicit(); if matches!(self.top_kind(), "paragraph" | "heading") { self.close(); } }
             TagEnd::CodeBlock => { self.in_code = false; self.close_to("codeBlock"); }
@@ -551,5 +571,17 @@ mod tests {
             {"type":"text","text":"end"},
         ]}]}).to_string();
         assert_eq!(to_markdown(&stored), "**hello** plain end");
+    }
+
+    #[test]
+    fn deep_nesting_does_not_overflow_the_stack() {
+        let lists = (0..300).map(|i| format!("{}- x{i}\n", "  ".repeat(i))).collect::<String>();
+        let emphasis = format!("{}b{}", "*a ".repeat(15_000), "*".repeat(15_000));
+        for (md, last) in [(format!("{} deep", ">".repeat(50_000)), "deep"), (lists, "x299"), (emphasis, "b")] {
+            // Tokio's worker / blocking threads have 2 MB.
+            let doc = std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(move || to_doc(&md, true)).unwrap().join().unwrap();
+            assert!(serde_json::from_str::<Value>(&doc).is_ok(), "readable again: {}", &doc[..200.min(doc.len())]);
+            assert!(doc.contains(last) && doc.len() < 1_000_000, "the text is kept, without a pile of marks: {}", doc.len());
+        }
     }
 }

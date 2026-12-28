@@ -11,7 +11,7 @@
 //! immediately when a membership/group/project event arrives. A socket whose session ended or whose
 //! member left the group is closed (4401 / 4403).
 use axum::{
-    extract::{ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade}, State},
+    extract::{ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade}, State},
     http::HeaderMap,
     response::IntoResponse,
 };
@@ -51,8 +51,8 @@ pub struct PresenceEntry { pub member_id: i64, pub task_id: Option<i64>, pub pro
 
 #[derive(Clone)]
 pub enum Payload {
-    /// Pre-serialized JSON, forwarded verbatim.
-    Json(Arc<str>),
+    /// Pre-serialized JSON, forwarded verbatim (one shared buffer for every recipient).
+    Json(Utf8Bytes),
     /// Group presence; rendered per socket so entries pointing at projects the recipient cannot
     /// see are reduced to "online".
     Presence(Arc<Vec<PresenceEntry>>),
@@ -182,7 +182,7 @@ pub async fn websocket(State(state): State<AppState>, headers: HeaderMap, ws: We
         .on_upgrade(move |socket| run(socket, state, headers, member.id, group_id, role)))
 }
 
-enum Outcome { Skip, Send(String), Close(u16, &'static str) }
+enum Outcome { Skip, Send(Utf8Bytes), Close(u16, &'static str) }
 
 struct Bucket { tokens: f64, at: Instant, dropped: u32 }
 impl Bucket {
@@ -201,9 +201,6 @@ struct Conn {
     role: String,
     headers: HeaderMap,
     last_auth: Instant,
-    /// Re-check on the next tick: access events are emitted before their transaction commits, so
-    /// the check they trigger may still read the old role / project rows.
-    recheck: bool,
     bucket: Bucket,
     /// task id → its project id if the task is in this group and visible to the member.
     tasks: HashMap<i64, Option<i64>>,
@@ -239,7 +236,7 @@ async fn run(mut socket: WebSocket, state: AppState, headers: HeaderMap, member_
     let _guard = LeaveGuard { id, tx: state.events.clone() };
     let mut shutdown = SHUTDOWN.subscribe();
     let mut conn = Conn {
-        id, member_id, group_id, role, headers, last_auth: Instant::now(), recheck: false,
+        id, member_id, group_id, role, headers, last_auth: Instant::now(),
         bucket: Bucket { tokens: RATE_PER_SEC, at: Instant::now(), dropped: 0 },
         tasks: HashMap::new(), projects: HashMap::new(),
     };
@@ -262,7 +259,7 @@ async fn run(mut socket: WebSocket, state: AppState, headers: HeaderMap, member_
                 // Missed events: tell the client to refetch its snapshot.
                 // Missed events may include access changes, so re-check before anything else goes out.
                 Err(broadcast::error::RecvError::Lagged(_)) => match conn.reauthorize(&state) {
-                    Ok(()) => Outcome::Send(json!({"type":"resync","group_id":group_id}).to_string()),
+                    Ok(()) => Outcome::Send(json!({"type":"resync","group_id":group_id}).to_string().into()),
                     Err((code, reason)) => Outcome::Close(code, reason),
                 },
                 Err(broadcast::error::RecvError::Closed) => break,
@@ -270,13 +267,13 @@ async fn run(mut socket: WebSocket, state: AppState, headers: HeaderMap, member_
             _ = shutdown.changed() => Outcome::Close(1001, "server shutting down"),
             _ = tick.tick() => {
                 if last_seen.elapsed() > IDLE_TIMEOUT { Outcome::Close(1001, "idle timeout") }
-                else if conn.recheck || conn.last_auth.elapsed() > AUTH_RECHECK { conn.reauthorize(&state).err().map_or(Outcome::Skip, |(c, r)| Outcome::Close(c, r)) }
+                else if conn.last_auth.elapsed() > AUTH_RECHECK { conn.reauthorize(&state).err().map_or(Outcome::Skip, |(c, r)| Outcome::Close(c, r)) }
                 else { Outcome::Skip }
             }
         };
         match outcome {
             Outcome::Skip => {}
-            Outcome::Send(text) => { if socket.send(Message::Text(text.into())).await.is_err() { break; } }
+            Outcome::Send(text) => { if socket.send(Message::Text(text)).await.is_err() { break; } }
             Outcome::Close(code, reason) => {
                 let _ = socket.send(Message::Close(Some(CloseFrame { code, reason: reason.into() }))).await;
                 break;
@@ -302,7 +299,6 @@ impl Conn {
     fn reauthorize(&mut self, state: &AppState) -> Result<(), (u16, &'static str)> {
         self.projects.clear();
         self.tasks.clear();
-        self.recheck = false;
         self.authorize(state)
     }
 
@@ -347,7 +343,6 @@ impl Conn {
         if event.target_member_id.is_some_and(|m| m != self.member_id) { return Outcome::Skip; }
         if event.invalidate {
             if let Err((code, reason)) = self.reauthorize(state) { return Outcome::Close(code, reason); }
-            self.recheck = true;
         }
         // Project access filter: events about a project (tasks, comments, typing, drafts, fields…)
         // only reach members who can access that project.
@@ -355,9 +350,16 @@ impl Conn {
         // Employees-only events (workspace notes): never to workspace Clients.
         if event.employees_only && self.role != "Admin" && self.role != "Member" { return Outcome::Skip; }
         match &event.payload {
-            Payload::Json(text) => Outcome::Send(text.to_string()),
-            Payload::Presence(entries) => Outcome::Send(self.render_presence(state, entries)),
+            Payload::Json(text) => Outcome::Send(text.clone()),
+            Payload::Presence(entries) => Outcome::Send(self.render_presence(state, entries).into()),
         }
+    }
+
+    /// [`Self::task_project`] from the database: a relay must follow a task that just moved to
+    /// another project, or its text would keep going to the old project's members.
+    fn fresh_task_project(&mut self, state: &AppState, task_id: i64) -> Option<i64> {
+        self.tasks.remove(&task_id);
+        self.task_project(state, task_id)
     }
 
     fn relay(&self, state: &AppState, project_id: i64, value: Value) {
@@ -387,7 +389,7 @@ impl Conn {
             }
             ClientMessage::Typing { task_id, target, active } => {
                 if target.as_deref().unwrap_or("comment") != "comment" { return Outcome::Skip; }
-                let Some(project_id) = self.task_project(state, task_id) else { return Outcome::Skip };
+                let Some(project_id) = self.fresh_task_project(state, task_id) else { return Outcome::Skip };
                 self.relay(state, project_id, json!({"type":"typing","group_id":group_id,"actor_id":actor_id,"task_id":task_id,"project_id":project_id,"target":"comment","active":active.unwrap_or(true)}));
                 Outcome::Skip
             }
@@ -396,7 +398,7 @@ impl Conn {
                 if self.role != "Admin" && self.role != "Member" { return Outcome::Skip; }
                 let cap = match field.as_str() { "description" => MAX_DESCRIPTION_DRAFT_BYTES, "title" => MAX_TITLE_DRAFT_BYTES, _ => return Outcome::Skip };
                 if content.len() > cap { return Outcome::Skip; }
-                let Some(project_id) = self.task_project(state, task_id) else { return Outcome::Skip };
+                let Some(project_id) = self.fresh_task_project(state, task_id) else { return Outcome::Skip };
                 if !can_edit_project(state, self.member_id, self.group_id, &self.role, project_id) { return Outcome::Skip; } // project ACL: viewers can't draft
                 self.relay(state, project_id, json!({"type":"draft","group_id":group_id,"actor_id":actor_id,"task_id":task_id,"project_id":project_id,"field":field,"content":content}));
                 Outcome::Skip
@@ -423,4 +425,18 @@ fn project_access(state: &AppState, member_id: i64, group_id: i64, project_id: i
 fn can_edit_project(state: &AppState, member_id: i64, group_id: i64, role: &str, project_id: i64) -> bool {
     let Ok(db) = reader(&state.db) else { return false };
     matches!(crate::access::project_role(&db, member_id, group_id, role, project_id), Ok(Some(r)) if r >= crate::access::ProjectRole::Editor)
+}
+
+/// A socket's message handling without the network, for the integration tests.
+#[cfg(test)]
+pub struct TestSocket(Conn);
+#[cfg(test)]
+impl TestSocket {
+    pub fn open(member_id: i64, group_id: i64, role: &str) -> Self {
+        TestSocket(Conn {
+            id: 0, member_id, group_id, role: role.into(), headers: HeaderMap::new(), last_auth: Instant::now(),
+            bucket: Bucket { tokens: RATE_PER_SEC, at: Instant::now(), dropped: 0 }, tasks: HashMap::new(), projects: HashMap::new(),
+        })
+    }
+    pub fn send(&mut self, state: &AppState, message: Value) { self.0.handle(state, &message.to_string()); }
 }

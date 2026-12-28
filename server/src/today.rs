@@ -84,7 +84,7 @@ pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> ApiResul
 pub async fn put(State(state): State<AppState>, headers: HeaderMap, Path(task_id): Path<i64>, Json(input): Json<DayInput>) -> ApiResult<TodayOutput> {
     let (member, group_id, role) = active_group(&state, &headers)?;
     let st = state.clone();
-    let items = state.write(move |db| {
+    let items = state.write_tx(move |db| {
         if !valid_day(db, &input.day)? { return Err(bad_request("day must be YYYY-MM-DD")); }
         access::require_task(db, member.id, group_id, &role, task_id, access::ProjectRole::Viewer)?;
         pin(db, member.id, task_id, &input.day)?;
@@ -115,7 +115,7 @@ pub async fn put_many(State(state): State<AppState>, headers: HeaderMap, Json(in
 pub async fn delete(State(state): State<AppState>, headers: HeaderMap, Path(task_id): Path<i64>) -> ApiResult<TodayOutput> {
     let (member, group_id, role) = active_group(&state, &headers)?;
     let st = state.clone();
-    let items = state.write(move |db| {
+    let items = state.write_tx(move |db| {
         // Only pins in this workspace: the task id must belong to it.
         let here: Option<i64> = db.query_row("SELECT t.id FROM tasks t JOIN projects p ON p.id=t.project_id WHERE t.id=? AND p.group_id=?",
             params![task_id, group_id], |r| r.get(0)).optional()?;

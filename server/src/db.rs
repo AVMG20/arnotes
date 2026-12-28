@@ -39,10 +39,11 @@ pub fn derive_identifier(name: &str, taken: &[String]) -> String {
     while base.chars().count() < 2 { base.push('X'); }
     if base.chars().count() > 5 { base = base.chars().take(5).collect(); }
     if taken.iter().all(|t| !t.eq_ignore_ascii_case(&base)) { return base; }
-    let stem: String = base.chars().take(4).collect();
     for n in 2..1000 {
-        let candidate = format!("{stem}{n}");
-        let candidate: String = candidate.chars().take(5).collect();
+        // The stem gives way to the number (`WEBS9`, then `WEB10`): 5 characters at most.
+        let number = n.to_string();
+        let stem: String = base.chars().take(5 - number.len()).collect();
+        let candidate = format!("{stem}{number}");
         if taken.iter().all(|t| !t.eq_ignore_ascii_case(&candidate)) { return candidate; }
     }
     base
@@ -239,6 +240,18 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
     }
     db.execute("CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project_id,status,position)", [])?;
     db.execute("CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id)", [])?;
+    // Task numbers: `MAX(seq)` per project and lookups by key (`WEB-12`).
+    db.execute("CREATE INDEX IF NOT EXISTS idx_tasks_project_seq ON tasks(project_id,seq)", [])?;
+    // A member's open work by due date (due reminders, on every inbox read).
+    db.execute("CREATE INDEX IF NOT EXISTS idx_tasks_assignee_due ON tasks(assignee_id,due_date) WHERE assignee_id IS NOT NULL", [])?;
+    // Highest task number ever given out in the project (tasks::next_seq): a number is not reused
+    // after its task was moved away or deleted for good.
+    if !has_column(db, "projects", "last_seq")? {
+        let tx = db.unchecked_transaction()?;
+        tx.execute("ALTER TABLE projects ADD COLUMN last_seq INTEGER NOT NULL DEFAULT 0", [])?;
+        tx.execute("UPDATE projects SET last_seq=(SELECT COALESCE(MAX(seq),0) FROM tasks WHERE project_id=projects.id)", [])?;
+        tx.commit()?;
+    }
 
     // --- 4. Backfill project identifiers now that the column definitely exists ------------
     if identifier_missing {
@@ -325,7 +338,6 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
         }
     }
 
-    augment_existing_groups(db)?;
     // --- 6. Project access backfill (once, when upgrading a DB that predates project_members):
     // keep today's behaviour — employees become editors, Clients viewers, the lead admin.
     // Projects that already have rows (e.g. the fresh demo seed) are left alone.
@@ -477,8 +489,6 @@ fn seed_demo_content(db: &Connection, group_id: i64, member_ids: &HashMap<&str, 
     let field_reviewer = db.last_insert_rowid();
 
     struct T<'a> { project: i64, title: &'a str, status: &'a str, priority: &'a str, assignee: Option<i64>, start: Option<i32>, due: Option<i32>, labels: &'a [&'a str], parent: Option<usize> }
-    let members_slice = [olivia, phoenix, lana, demi];
-    let _ = members_slice;
     let tasks: Vec<T> = vec![
         // WEB
         T { project: web, title: "Audit current website", status: "done", priority: "medium", assignee: Some(olivia), start: Some(-9), due: Some(-6), labels: &["Research"], parent: None },
@@ -519,7 +529,7 @@ fn seed_demo_content(db: &Connection, group_id: i64, member_ids: &HashMap<&str, 
 
     let mut seq_counter: HashMap<i64, i64> = HashMap::new();
     let mut task_ids: Vec<i64> = Vec::with_capacity(tasks.len());
-    for (idx, t) in tasks.iter().enumerate() {
+    for t in &tasks {
         let seq = { let c = seq_counter.entry(t.project).or_insert(0); *c += 1; *c };
         let parent_id = t.parent.map(|p| task_ids[p]);
         let completed_at_offset = if matches!(t.status, "done" | "cancelled") { t.due.or(Some(0)) } else { None };
@@ -542,7 +552,6 @@ fn seed_demo_content(db: &Connection, group_id: i64, member_ids: &HashMap<&str, 
         for label in t.labels {
             db.execute("INSERT INTO task_labels(task_id,label_id) VALUES(?,?)", params![id, label_ids[label]])?;
         }
-        let _ = idx;
     }
 
     // Custom field values on a handful of WEB tasks (index 0..=11 above).
@@ -573,58 +582,18 @@ fn seed_demo_content(db: &Connection, group_id: i64, member_ids: &HashMap<&str, 
     Ok(())
 }
 
-/// For groups whose data predates labels/fields, adds the standard demo set so the feature
-/// is visible without touching existing tasks beyond attaching a few sample values.
-fn augment_existing_groups(db: &Connection) -> rusqlite::Result<()> {
-    let groups: Vec<i64> = db.prepare("SELECT id FROM groups")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    for group_id in groups {
-        let has_projects: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE group_id=?)", [group_id], |r| r.get(0))?;
-        if !has_projects { continue; }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        let label_count: i64 = db.query_row("SELECT COUNT(*) FROM labels WHERE group_id=?", [group_id], |r| r.get(0))?;
-        let mut label_ids: HashMap<&str, i64> = HashMap::new();
-        if label_count == 0 {
-            for (name, color) in [("Bug", "#ef4444"), ("Feature", "#6366f1"), ("Design", "#ec4899"), ("Research", "#14b8a6"), ("Chore", "#a3a3a3")] {
-                db.execute("INSERT INTO labels(group_id,name,color) VALUES(?,?,?)", params![group_id, name, color])?;
-                label_ids.insert(name, db.last_insert_rowid());
-            }
-            // Sprinkle labels on a few existing tasks so they're visible immediately.
-            let task_ids: Vec<i64> = db.prepare("SELECT t.id FROM tasks t JOIN projects p ON p.id=t.project_id WHERE p.group_id=? ORDER BY t.id LIMIT 6")?
-                .query_map([group_id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            let cycle = ["Bug", "Feature", "Design", "Research", "Chore"];
-            for (i, task_id) in task_ids.iter().enumerate() {
-                let label = cycle[i % cycle.len()];
-                db.execute("INSERT OR IGNORE INTO task_labels(task_id,label_id) VALUES(?,?)", params![task_id, label_ids[label]])?;
-            }
+    #[test]
+    fn identifiers_stay_unique_past_nine_projects_of_one_name() {
+        let mut taken: Vec<String> = Vec::new();
+        for _ in 0..150 {
+            let id = derive_identifier("Website", &taken);
+            assert!((2..=5).contains(&id.chars().count()) && !taken.contains(&id), "{id} (taken: {taken:?})");
+            taken.push(id);
         }
-
-        let field_count: i64 = db.query_row("SELECT COUNT(*) FROM fields f JOIN projects p ON p.id=f.project_id WHERE p.group_id=?", [group_id], |r| r.get(0))?;
-        if field_count == 0 {
-            let project_id: Option<i64> = db.query_row("SELECT id FROM projects WHERE group_id=? ORDER BY id LIMIT 1", [group_id], |r| r.get(0)).optional()?;
-            let Some(project_id) = project_id else { continue };
-            let design = gen_id();
-            let engineering = gen_id();
-            let marketing = gen_id();
-            let team_options = serde_json::json!([
-                {"id": design, "label": "Design", "color": "#ec4899"},
-                {"id": engineering, "label": "Engineering", "color": "#6366f1"},
-                {"id": marketing, "label": "Marketing", "color": "#f59e0b"},
-            ]).to_string();
-            db.execute("INSERT INTO fields(project_id,name,kind,options,position) VALUES(?,'Estimate','number','[]',1)", [project_id])?;
-            let field_estimate = db.last_insert_rowid();
-            db.execute("INSERT INTO fields(project_id,name,kind,options,position) VALUES(?,?,?,?,?)", params![project_id, "Team", "select", team_options, 2])?;
-            let field_team = db.last_insert_rowid();
-            db.execute("INSERT INTO fields(project_id,name,kind,options,position) VALUES(?,'Spec','url','[]',3)", [project_id])?;
-            db.execute("INSERT INTO fields(project_id,name,kind,options,position) VALUES(?,'Reviewer','person','[]',4)", [project_id])?;
-
-            let task_ids: Vec<i64> = db.prepare("SELECT id FROM tasks WHERE project_id=? ORDER BY id LIMIT 4")?
-                .query_map([project_id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            let options = [design, engineering, marketing];
-            for (i, task_id) in task_ids.iter().enumerate() {
-                db.execute("INSERT OR IGNORE INTO task_field_values(task_id,field_id,value) VALUES(?,?,?)", params![task_id, field_estimate, (i as i64 + 1) * 2])?;
-                db.execute("INSERT OR IGNORE INTO task_field_values(task_id,field_id,value) VALUES(?,?,?)", params![task_id, field_team, serde_json::json!(options[i % options.len()]).to_string()])?;
-            }
-        }
+        assert_eq!((taken[0].as_str(), taken[1].as_str(), taken[9].as_str()), ("WEBS", "WEBS2", "WEB10"));
     }
-    Ok(())
 }

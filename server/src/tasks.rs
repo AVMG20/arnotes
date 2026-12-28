@@ -32,14 +32,14 @@ pub const MAX_DESCRIPTION: usize = 200_000;
 /// Largest value of a `duration` property, in minutes (100 000 hours).
 pub const MAX_DURATION_MINUTES: u64 = 6_000_000;
 
-/// Parses a duration typed by a person: "2h 30m", "2h30m", "200h", "45m", "1.5h", "2 hours 5 min",
-/// "2:30" (h:mm) or a bare number of hours ("2"). Case and whitespace are ignored, a comma works as
-/// decimal separator. Returns whole minutes; `None` when it isn't a duration or is out of range.
-/// Mirrors `parseDuration` in src/lib/duration.ts.
 /// Whether duration text names its unit (`2h`, `45m`, `2:30`). A bare number is hours in the app's
 /// grammar, which surprises imports and agents that mean minutes, so those callers require a unit.
 pub fn duration_has_unit(input: &str) -> bool { input.chars().any(|c| c == ':' || c.is_alphabetic()) }
 
+/// Parses a duration typed by a person: "2h 30m", "2h30m", "200h", "45m", "1.5h", "2 hours 5 min",
+/// "2:30" (h:mm) or a bare number of hours ("2"). Case and whitespace are ignored, a comma works as
+/// decimal separator. Returns whole minutes; `None` when it isn't a duration or is out of range.
+/// Mirrors `parseDuration` in src/lib/duration.ts.
 pub fn parse_duration(input: &str) -> Option<u64> {
     let s: String = input.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase().replace(',', ".");
     if s.is_empty() { return None; }
@@ -87,15 +87,21 @@ pub fn format_duration(minutes: u64) -> String {
         (h, m) => format!("{h}h {m}m"),
     }
 }
+/// `YYYY-MM-DD` that exists on the calendar (no 2026-02-30).
 pub fn validate_date(s: &str) -> Result<(), ApiError> {
-    let b = s.as_bytes();
-    let ok = s.len() == 10 && b[4] == b'-' && b[7] == b'-'
-        && s[0..4].bytes().all(|c| c.is_ascii_digit())
-        && s[5..7].bytes().all(|c| c.is_ascii_digit())
-        && s[8..10].bytes().all(|c| c.is_ascii_digit())
-        && s[5..7].parse::<u32>().is_ok_and(|m| (1..=12).contains(&m))
-        && s[8..10].parse::<u32>().is_ok_and(|d| (1..=31).contains(&d));
-    if ok { Ok(()) } else { Err(bad_request("Dates must be in YYYY-MM-DD format")) }
+    let part = |range: std::ops::Range<usize>| s.get(range).filter(|p| p.bytes().all(|b| b.is_ascii_digit())).and_then(|p| p.parse::<u32>().ok());
+    let shape = s.len() == 10 && s.get(4..5) == Some("-") && s.get(7..8) == Some("-");
+    let (Some(y), Some(m), Some(d), true) = (part(0..4), part(5..7), part(8..10), shape) else {
+        return Err(bad_request("Dates must be in YYYY-MM-DD format"));
+    };
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400)) => 29,
+        2 => 28,
+        _ => 0,
+    };
+    if (1..=days).contains(&d) { Ok(()) } else { Err(bad_request(&format!("{s} is not a date on the calendar"))) }
 }
 
 #[derive(Debug, Serialize)]
@@ -215,37 +221,49 @@ pub fn get_live_task(db: &Connection, id: i64) -> Result<Task, ApiError> {
     get_task(db, id)
 }
 
-/// All tasks for a group's projects, with `label_ids` and `fields` populated in bulk.
-pub fn list_tasks_for_group(db: &Connection, group_id: i64) -> Result<Vec<Task>, ApiError> {
+/// Live tasks of `projects` in board order, with `label_ids` and `fields` populated in bulk.
+/// `lean` (callers that don't show descriptions): only a description with a checklist is loaded,
+/// any other one is a single space — enough for [`summarize_descriptions`].
+pub fn list_tasks(db: &Connection, projects: impl IntoIterator<Item = i64>, lean: bool) -> Result<Vec<Task>, ApiError> {
+    let ids = crate::db::id_list(projects);
+    let columns = if lean { TASK_COLUMNS.replacen("description", "CASE WHEN instr(description,'taskItem')>0 THEN description WHEN description<>'' THEN ' ' ELSE '' END", 1) } else { TASK_COLUMNS.to_string() };
     let mut tasks: Vec<Task> = db
-        .prepare(&format!("SELECT t.id,t.project_id,t.seq,t.parent_id,t.title,t.description,t.status,t.priority,t.assignee_id,t.start_date,t.due_date,t.position,t.created_by,t.created_at,t.updated_at,t.completed_at,t.state_id,t.estimate,t.cycle_id FROM tasks t JOIN projects p ON p.id=t.project_id WHERE p.group_id=? AND t.deleted_at IS NULL ORDER BY t.project_id,t.position,t.id"))?
-        .query_map([group_id], task_row)?
+        .prepare(&format!("SELECT {columns} FROM tasks WHERE project_id IN ({ids}) AND deleted_at IS NULL ORDER BY project_id,position,id"))?
+        .query_map([], task_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut label_map: HashMap<i64, Vec<i64>> = HashMap::new();
-    {
-        let mut stmt = db.prepare("SELECT tl.task_id,tl.label_id FROM task_labels tl JOIN tasks t ON t.id=tl.task_id JOIN projects p ON p.id=t.project_id WHERE p.group_id=?")?;
-        for row in stmt.query_map([group_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
-            let (tid, lid) = row?;
-            label_map.entry(tid).or_default().push(lid);
-        }
+    let index: HashMap<i64, usize> = tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
+    // Trashed tasks are skipped by `index`: checking `deleted_at` here would read every task row
+    // (past its description) instead of only the index.
+    let in_projects = format!("JOIN tasks t ON t.id=x.task_id WHERE t.project_id IN ({ids})");
+    let mut stmt = db.prepare(&format!("SELECT x.task_id,x.label_id FROM task_labels x {in_projects}"))?;
+    for row in stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)))? {
+        let (id, label) = row?;
+        if let Some(&i) = index.get(&id) { tasks[i].label_ids.push(label); }
     }
-    let mut field_map: HashMap<i64, serde_json::Map<String, serde_json::Value>> = HashMap::new();
-    {
-        let mut stmt = db.prepare("SELECT v.task_id,v.field_id,v.value FROM task_field_values v JOIN tasks t ON t.id=v.task_id JOIN projects p ON p.id=t.project_id WHERE p.group_id=?")?;
-        for row in stmt.query_map([group_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))? {
-            let (tid, fid, val) = row?;
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&val) { field_map.entry(tid).or_default().insert(fid.to_string(), v); }
-        }
+    let mut stmt = db.prepare(&format!("SELECT x.task_id,x.field_id,x.value FROM task_field_values x {in_projects}"))?;
+    for row in stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))? {
+        let (id, field, value) = row?;
+        if let (Some(&i), Ok(v)) = (index.get(&id), serde_json::from_str(&value)) { tasks[i].fields.insert(field.to_string(), v); }
     }
-    let attachment_counts: HashMap<i64, i64> = db
-        .prepare("SELECT a.task_id,COUNT(*) FROM attachments a JOIN tasks t ON t.id=a.task_id JOIN projects p ON p.id=t.project_id WHERE p.group_id=? GROUP BY a.task_id")?
-        .query_map([group_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-    for task in &mut tasks {
-        task.label_ids = label_map.remove(&task.id).unwrap_or_default();
-        task.fields = field_map.remove(&task.id).unwrap_or_default();
-        task.attachments = attachment_counts.get(&task.id).copied().unwrap_or(0);
+    let mut stmt = db.prepare(&format!("SELECT x.task_id,COUNT(*) FROM attachments x {in_projects} GROUP BY x.task_id"))?;
+    for row in stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)))? {
+        let (id, count) = row?;
+        if let Some(&i) = index.get(&id) { tasks[i].attachments = count; }
     }
+    for t in &mut tasks { t.label_ids.sort_unstable(); }
     Ok(tasks)
+}
+
+/// The next task number of a project (`WEB-13`). `projects.last_seq` remembers the highest one given
+/// out, so a number whose task was moved away or deleted for good never comes back on another task.
+pub fn next_seq(db: &Connection, project_id: i64) -> Result<i64, ApiError> {
+    db.query_row("UPDATE projects SET last_seq=MAX(last_seq,(SELECT COALESCE(MAX(seq),0) FROM tasks WHERE project_id=?1))+1 WHERE id=?1 RETURNING last_seq",
+        [project_id], |r| r.get(0)).optional()?.ok_or_else(not_found)
+}
+
+/// Position at the end of a board column.
+pub fn end_position(db: &Connection, state_id: i64) -> rusqlite::Result<f64> {
+    db.query_row("SELECT COALESCE(MAX(position),0)+1024.0 FROM tasks WHERE state_id=?", [state_id], |r| r.get(0))
 }
 
 fn label_group(db: &Connection, label_id: i64, group_id: i64) -> Result<(), ApiError> {
@@ -321,6 +339,13 @@ pub fn validate_field_value(field: &Field, group_id: i64, db: &Connection, value
         _ => {}
     }
     Ok(())
+}
+
+/// A multi-select value without the options that were deleted from the property since it was stored:
+/// clients send the whole list back, and a leftover id must not block every later edit.
+fn without_deleted_options(field: &Field, value: &serde_json::Value, stored: Option<&serde_json::Value>) -> serde_json::Value {
+    let (Some(ids), Some(stored)) = (value.as_array().filter(|_| field.kind == "multi_select"), stored.and_then(|v| v.as_array())) else { return value.clone() };
+    ids.iter().filter(|id| field.options.iter().any(|o| Some(o.id.as_str()) == id.as_str()) || !stored.contains(id)).cloned().collect::<Vec<_>>().into()
 }
 
 fn field_display_value(field: &Field, value: &serde_json::Value, db: &Connection) -> String {
@@ -425,14 +450,8 @@ pub async fn create_task_as(state: &AppState, actor_id: i64, group_id: i64, role
         let status = crate::states::status_for(&wf_state.category).to_string();
         let estimate = match &input.estimate { Some(v) => crate::cycles::parse_estimate(&db, input.project_id, v)?, None => None };
         if let Some(cid) = input.cycle_id { crate::cycles::assignable_cycle(&db, cid, group_id, input.project_id)?; }
-        let seq: i64 = db.query_row("SELECT COALESCE(MAX(seq),0)+1 FROM tasks WHERE project_id=?", [input.project_id], |r| r.get(0))?;
-        let position = match input.position {
-            Some(p) => p,
-            None => {
-                let max: f64 = db.query_row("SELECT COALESCE(MAX(position),0) FROM tasks WHERE project_id=? AND state_id=?", params![input.project_id, wf_state.id], |r| r.get(0))?;
-                max + 1024.0
-            }
-        };
+        let seq = next_seq(&db, input.project_id)?;
+        let position = match input.position { Some(p) => p, None => end_position(&db, wf_state.id)? };
         let completed_at: Option<String> = if matches!(status.as_str(), "done" | "cancelled") { Some(db.query_row("SELECT datetime('now')", [], |r| r.get(0))?) } else { None };
         db.execute(
             "INSERT INTO tasks(project_id,seq,parent_id,title,description,status,priority,assignee_id,start_date,due_date,position,created_by,state_id,completed_at,estimate,cycle_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -556,13 +575,11 @@ pub async fn patch_task_as(state: &AppState, actor_id: i64, group_id: i64, role:
                 if n == id { return Err(bad_request("A task cannot be its own parent")); }
                 let parent = get_live_task(&db, n)?;
                 require_same_project(&db, parent.project_id, group_id, project_id, "Parent must be in the same project")?;
-                // Reject cycles (A -> B -> A): walk up from the new parent.
-                let mut cursor = parent.parent_id;
-                for _ in 0..64 {
-                    let Some(ancestor) = cursor else { break };
-                    if ancestor == id { return Err(bad_request("A task cannot be nested under its own subtask")); }
-                    cursor = db.query_row("SELECT parent_id FROM tasks WHERE id=?", [ancestor], |r| r.get(0)).optional()?.flatten();
-                }
+                // Reject cycles (A -> B -> A): the task must not be among the new parent's ancestors.
+                let nested: bool = db.query_row(
+                    "WITH RECURSIVE up(id) AS (SELECT ?1 UNION SELECT t.parent_id FROM tasks t JOIN up ON t.id=up.id WHERE t.parent_id IS NOT NULL) SELECT EXISTS(SELECT 1 FROM up WHERE id=?2)",
+                    [n, id], |r| r.get(0))?;
+                if nested { return Err(bad_request("A task cannot be nested under its own subtask")); }
                 Some(n)
             };
         } else if project_id != old.project_id && old.parent_id.is_some() {
@@ -601,8 +618,8 @@ pub async fn patch_task_as(state: &AppState, actor_id: i64, group_id: i64, role:
             None => None,
         };
 
-        // Field value merge: gather (field, old_value, new_value) for validation + event text.
-        let mut field_changes: Vec<(Field, Option<serde_json::Value>, Option<serde_json::Value>)> = Vec::new();
+        // Field value merge: gather (field, new value or None = cleared) for validation + event text.
+        let mut field_changes: Vec<(Field, Option<serde_json::Value>)> = Vec::new();
         if let Some(fields_map) = raw.get("fields").and_then(|v| v.as_object()) {
             for (key, value) in fields_map {
                 let field_id: i64 = key.parse().map_err(|_| bad_request("Invalid field id"))?;
@@ -610,12 +627,13 @@ pub async fn patch_task_as(state: &AppState, actor_id: i64, group_id: i64, role:
                 require_same_project(&db, field.project_id, group_id, project_id, "Field does not belong to this project")?;
                 let old_val = old.fields.get(key).cloned();
                 if value.is_null() {
-                    if old_val.is_some() { field_changes.push((field, old_val, None)); }
+                    if old_val.is_some() { field_changes.push((field, None)); }
                 } else {
-                    validate_field_value(&field, group_id, &db, value)?;
-                    if old_val.as_ref() != Some(value) {
-                        require_new_person(&db, &field, group_id, value, actor_id)?;
-                        field_changes.push((field, old_val, Some(value.clone())));
+                    let value = without_deleted_options(&field, value, old_val.as_ref());
+                    validate_field_value(&field, group_id, &db, &value)?;
+                    if old_val.as_ref() != Some(&value) {
+                        require_new_person(&db, &field, group_id, &value, actor_id)?;
+                        field_changes.push((field, Some(value)));
                     }
                 }
             }
@@ -624,10 +642,7 @@ pub async fn patch_task_as(state: &AppState, actor_id: i64, group_id: i64, role:
         let was_terminal = matches!(old.status.as_str(), "done" | "cancelled");
         let now_terminal = matches!(status.as_str(), "done" | "cancelled");
         let completed_at = if now_terminal { if was_terminal { old.completed_at.clone() } else { Some(db.query_row("SELECT datetime('now')", [], |r| r.get::<_, String>(0))?) } } else { None };
-        let mut seq = old.seq;
-        if project_id != old.project_id {
-            seq = db.query_row("SELECT COALESCE(MAX(seq),0)+1 FROM tasks WHERE project_id=?", [project_id], |r| r.get(0))?;
-        }
+        let seq = if project_id != old.project_id { next_seq(&db, project_id)? } else { old.seq };
 
         db.execute(
             "UPDATE tasks SET project_id=?,seq=?,title=?,description=?,status=?,priority=?,assignee_id=?,start_date=?,due_date=?,position=?,parent_id=?,updated_at=datetime('now'),completed_at=?,state_id=?,estimate=?,cycle_id=? WHERE id=?",
@@ -637,12 +652,14 @@ pub async fn patch_task_as(state: &AppState, actor_id: i64, group_id: i64, role:
             db.execute("DELETE FROM task_labels WHERE task_id=?", [id])?;
             for lid in ids { db.execute("INSERT OR IGNORE INTO task_labels(task_id,label_id) VALUES(?,?)", params![id, lid])?; }
         }
+        let mut moved: Vec<i64> = Vec::new(); // live tasks that left the old project
         if project_id != old.project_id {
             // Custom-field values follow by property name + kind (transfer.rs); sub-tasks move along.
             crate::transfer::remap_task_fields(&db, group_id, id, &old.fields, old.project_id, project_id)?;
-            crate::transfer::move_descendants(&state, &db, group_id, actor_id, id, old.project_id, project_id)?;
+            moved = crate::transfer::move_descendants(&state, &db, group_id, actor_id, id, old.project_id, project_id)?;
+            moved.push(id);
         }
-        for (field, _, new_val) in &field_changes {
+        for (field, new_val) in &field_changes {
             match new_val {
                 Some(v) => { db.execute("INSERT INTO task_field_values(task_id,field_id,value) VALUES(?,?,?) ON CONFLICT(task_id,field_id) DO UPDATE SET value=excluded.value", params![id, field.id, v.to_string()])?; }
                 None => { db.execute("DELETE FROM task_field_values WHERE task_id=? AND field_id=?", params![id, field.id])?; }
@@ -689,7 +706,7 @@ pub async fn patch_task_as(state: &AppState, actor_id: i64, group_id: i64, role:
             for added in new_set.difference(&old_set) { events.push(format!("added label {}", label_name(&db, *added)?)); }
             for removed in old_set.difference(&new_set) { events.push(format!("removed label {}", label_name(&db, *removed)?)); }
         }
-        for (field, _, new_val) in &field_changes {
+        for (field, new_val) in &field_changes {
             events.push(match new_val {
                 Some(v) => format!("set {} to {}", field.name, field_display_value(field, v, &db)),
                 None => format!("cleared {}", field.name),
@@ -699,6 +716,7 @@ pub async fn patch_task_as(state: &AppState, actor_id: i64, group_id: i64, role:
 
         let task = get_task(&db, id)?;
         state.emit(serde_json::json!({"type":"task_changed","group_id":group_id,"task_id":id,"project_id":task.project_id,"task":task,"actor_id":actor_id}));
+        if !moved.is_empty() { crate::transfer::emit_left_project(&state, &db, group_id, actor_id, &moved, old.project_id, project_id)?; }
         crate::inbox::on_task_updated(&state, &db, group_id, actor_id, &old, &task);
         Ok(task)
     }).await
@@ -722,7 +740,7 @@ pub async fn add_update(State(state): State<AppState>, headers: HeaderMap, Path(
     let (member, group_id, role) = active_group(&state, &headers)?;
     if input.content.trim().is_empty() { return Err(bad_request("Status update cannot be empty")); }
     if input.content.len() > 65_536 { return Err(bad_request("Status update is too long")); }
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         let (task, _) = access::require_task(&db, member.id, group_id, &role, id, ProjectRole::Editor)?;
         db.execute("INSERT INTO task_updates(task_id,member_id,kind,content) VALUES(?,?,'note',?)", params![id, member.id, input.content.trim()])?;
         let update_id = db.last_insert_rowid();
@@ -745,12 +763,10 @@ fn get_label(db: &Connection, id: i64) -> Result<crate::Label, ApiError> {
 }
 
 pub async fn create_label(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<LabelInput>) -> ApiResult<crate::Label> {
-    let actor = employee(&state, &headers)?;
-    let (_, group_id, _) = active_group(&state, &headers)?;
-    if input.name.trim().is_empty() { return Err(bad_request("Label name is required")); }
+    let (actor, group_id) = employee(&state, &headers)?;
     let name = crate::security::clean_line(&input.name, "Label name", 1, 50)?;
     let color = crate::security::clean_color(&input.color)?;
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         crate::agents::require_workspace_wide(&db, group_id, actor.id)?;
         let count: i64 = db.query_row("SELECT COUNT(*) FROM labels WHERE group_id=?", [group_id], |r| r.get(0))?;
         if count >= 500 { return Err(bad_request("Too many labels in this workspace")); }
@@ -761,12 +777,10 @@ pub async fn create_label(State(state): State<AppState>, headers: HeaderMap, Jso
     }).await
 }
 pub async fn update_label(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<LabelInput>) -> ApiResult<crate::Label> {
-    let actor = employee(&state, &headers)?;
-    let (_, group_id, _) = active_group(&state, &headers)?;
-    if input.name.trim().is_empty() { return Err(bad_request("Label name is required")); }
+    let (actor, group_id) = employee(&state, &headers)?;
     let name = crate::security::clean_line(&input.name, "Label name", 1, 50)?;
     let color = crate::security::clean_color(&input.color)?;
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         crate::agents::require_workspace_wide(&db, group_id, actor.id)?;
         label_group(&db, id, group_id)?;
         db.execute("UPDATE labels SET name=?,color=? WHERE id=?", params![name, color, id])?;
@@ -776,9 +790,8 @@ pub async fn update_label(State(state): State<AppState>, headers: HeaderMap, Pat
     }).await
 }
 pub async fn delete_label(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
-    let actor = employee(&state, &headers)?;
-    let (_, group_id, _) = active_group(&state, &headers)?;
-    state.clone().write(move |db| {
+    let (actor, group_id) = employee(&state, &headers)?;
+    state.clone().write_tx(move |db| {
         crate::agents::require_workspace_wide(&db, group_id, actor.id)?;
         label_group(&db, id, group_id)?;
         db.execute("DELETE FROM labels WHERE id=?", [id])?;
@@ -851,7 +864,7 @@ pub async fn create_field_as(state: &AppState, actor_id: i64, group_id: i64, rol
     if !FIELD_KINDS.contains(&input.kind.as_str()) { return Err(bad_request("Invalid field kind")); }
     // Only select kinds have options.
     let options = if matches!(input.kind.as_str(), "select" | "multi_select") { resolve_options(input.options.unwrap_or_default())? } else { Vec::new() };
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         require_property_admin(&db, actor_id, group_id, &role, project_id)?;
         require_unique_field_name(&db, project_id, input.name.trim(), None)?;
         let count: i64 = db.query_row("SELECT COUNT(*) FROM fields WHERE project_id=?", [project_id], |r| r.get(0))?;
@@ -866,7 +879,7 @@ pub async fn create_field_as(state: &AppState, actor_id: i64, group_id: i64, rol
 }
 pub async fn update_field(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<FieldUpdateInput>) -> ApiResult<Field> {
     let (actor, group_id, role) = active_group(&state, &headers)?;
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         let field = field_admin(&db, id, actor.id, group_id, &role)?;
         let name = input.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or(field.name);
         crate::security::clean_line(&name, "Field name", 1, 100)?;
@@ -882,7 +895,7 @@ pub async fn update_field(State(state): State<AppState>, headers: HeaderMap, Pat
 }
 pub async fn delete_field(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
     let (actor, group_id, role) = active_group(&state, &headers)?;
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         let field = field_admin(&db, id, actor.id, group_id, &role)?;
         db.execute("DELETE FROM fields WHERE id=?", [id])?;
         state.emit(serde_json::json!({"type":"field_changed","group_id":group_id,"project_id":field.project_id,"field_id":id,"deleted":true,"actor_id":actor.id}));

@@ -123,11 +123,11 @@ pub fn init_schema(db: &Connection) -> rusqlite::Result<()> {
 }
 
 /// Hourly (from trash.rs): permanently deletes notes trashed more than `days` ago. Attachment
-/// rows cascade and their files are queued for the attachment sweeper. Also runs the orphaned
-/// attachment cleanup (and drains its files itself, so trash.rs needs no change).
+/// rows cascade and their files are queued (`attachments::drain_trash`, by the caller). Also runs
+/// the orphaned attachment cleanup.
 pub fn purge_expired(db: &Connection, days: i64) -> rusqlite::Result<usize> {
     match purge_orphaned_attachments(db) {
-        Ok(n) if n > 0 => { tracing::info!(note_attachments = n, "orphaned note attachments deleted"); attachments::drain_trash(db); }
+        Ok(n) if n > 0 => { tracing::info!(note_attachments = n, "orphaned note attachments deleted"); }
         Ok(_) => {}
         Err(e) => tracing::error!(error = %e, "orphaned note attachment cleanup error"),
     }
@@ -144,7 +144,8 @@ const ORPHAN_GRACE: &str = "-24 hours";
 /// Two-phase, so a file is never deleted on a single observation: a pass marks unreferenced files
 /// (`unreferenced_since`), clears the mark when a reference is back, and deletes files marked
 /// more than 24 h ago. "Referenced" is checked everywhere a note image may have been pasted: every note
-/// (incl. trashed ones), task descriptions, comments and task updates.
+/// (incl. trashed ones), task descriptions, comments, task updates, note comments, task templates
+/// and Home scratchpads. New rich-text columns belong in this list.
 /// Runs on the writer connection, so no write can slip in between the scan and the delete.
 /// Attachments of trashed notes are left to the trash purge.
 pub fn purge_orphaned_attachments(db: &Connection) -> rusqlite::Result<usize> {
@@ -154,7 +155,8 @@ pub fn purge_orphaned_attachments(db: &Connection) -> rusqlite::Result<usize> {
         .query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     if candidates.is_empty() { return Ok(0); }
     let mut referenced = std::collections::HashSet::new();
-    for (table, column) in [("notes", "content"), ("tasks", "description"), ("comments", "content"), ("task_updates", "content")] {
+    for (table, column) in [("notes", "content"), ("tasks", "description"), ("comments", "content"), ("task_updates", "content"),
+        ("note_comments", "body"), ("task_templates", "payload"), ("member_scratchpads", "content")] {
         let mut stmt = db.prepare(&format!("SELECT {column} FROM {table} WHERE instr({column}, '/api/note-attachments/') > 0"))?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
@@ -682,6 +684,22 @@ pub struct PatchInput {
     #[serde(default)] pub pinned: Option<bool>,
     #[serde(default)] pub visibility: Option<String>,
     #[serde(default, deserialize_with = "double_option")] pub project_id: Option<Option<i64>>,
+    /// Blocks to add at the end of the current text (MCP `append_markdown`), merged inside the
+    /// write so a save that lands in between is not overwritten.
+    #[serde(skip)] pub append: Option<Vec<Value>>,
+}
+
+/// Adds TipTap blocks at the end of stored rich text (legacy plain text is converted first).
+fn append_blocks(stored: &str, blocks: Vec<Value>) -> String {
+    let mut doc = serde_json::from_str::<Value>(stored).ok().filter(Value::is_object)
+        .or_else(|| serde_json::from_str(&crate::transfer::text_to_doc(stored)).ok())
+        .unwrap_or_else(|| json!({"type": "doc"}));
+    let mut content = doc.get("content").and_then(Value::as_array).cloned().unwrap_or_default();
+    // Drop a single trailing empty paragraph (a fresh editor document).
+    if content.last().is_some_and(|b| b.get("type").and_then(Value::as_str) == Some("paragraph") && b.get("content").is_none()) { content.pop(); }
+    content.extend(blocks);
+    doc["content"] = Value::Array(content);
+    doc.to_string()
 }
 
 /// `PATCH /notes/{id} {title?, content?, pinned?, visibility?, project_id?}` → Note.
@@ -696,13 +714,18 @@ pub async fn patch_as(state: &AppState, member_id: i64, group_id: i64, role: &st
     patch_by(state, viewer_of(member_id, group_id, role), id, input).await
 }
 
-async fn patch_by(state: &AppState, v: Viewer, id: i64, input: PatchInput) -> Result<Note, ApiError> {
+async fn patch_by(state: &AppState, v: Viewer, id: i64, mut input: PatchInput) -> Result<Note, ApiError> {
     let state = state.clone();
     let title = input.title.as_deref().map(clean_title).transpose()?;
     if let Some(c) = &input.content { check_content(c)?; }
     state.clone().write_tx(move |db| {
         let cur = visible_note(db, &v, id)?;
         if !v.can_edit(db, &cur)? { return Err(no_edit()); }
+        if let Some(blocks) = input.append.take() {
+            let content = append_blocks(&cur.content, blocks);
+            check_content(&content)?;
+            input.content = Some(content);
+        }
         let before = audience(&cur.summary);
 
         // Visibility / project move.
@@ -795,17 +818,19 @@ pub async fn trash(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
 /// deleted right away.
 pub async fn purge(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
     let v = viewer(&state, &headers)?;
-    state.clone().write(move |db| {
+    let (st, files) = (state.clone(), state.db.clone());
+    state.write_tx(move |db| {
         let note = load(db, id)?;
         if !v.can_manage(&note) {
             return Err(if note.deleted_at.is_none() && v.can_view(db, &note)? { no_manage() } else { not_found() });
         }
         if note.deleted_at.is_none() { return Err(bad_request("Move the note to the trash first")); }
         db.execute("DELETE FROM notes WHERE id=?", [id])?;
-        attachments::drain_trash(db);
-        emit_gone(&state, v.group_id, v.id, id, audience(&note.summary));
-        Ok(StatusCode::NO_CONTENT)
-    }).await
+        emit_gone(&st, v.group_id, v.id, id, audience(&note.summary));
+        Ok(())
+    }).await?;
+    let _ = tokio::task::spawn_blocking(move || attachments::drain_trash(&files)).await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -832,7 +857,7 @@ pub async fn upload(State(state): State<AppState>, headers: HeaderMap, Path(id):
         file = Some(attachments::receive_field(&mut field, &raw_name, &mut staged).await?);
     }
     let file = file.ok_or_else(|| bad_request("No file in upload"))?;
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         check(db, &v)?; // the note may have been deleted or access revoked while streaming
         attachments::commit_file(&file.key, &mut staged)?;
         db.execute("INSERT INTO note_attachments(note_id,member_id,filename,mime,size,storage_key) VALUES(?,?,?,?,?,?)",
@@ -944,6 +969,10 @@ mod tests {
         crate::db::init(&db).unwrap();
         crate::archive::init_schema(&db).unwrap();
         init_schema(&db).unwrap();
+        crate::inbox::init_schema(&db).unwrap();
+        crate::note_comments::init_schema(&db).unwrap();
+        crate::templates::init_schema(&db).unwrap();
+        crate::scratchpad::init_schema(&db).unwrap();
         let old = "datetime('now','-3 days')";
         db.execute_batch(&format!("
             INSERT INTO members(id,name,email) VALUES(1,'Ann','a@x');
@@ -957,8 +986,16 @@ mod tests {
               (2,10,'gone.png','image/png',1,'k2',{old}),   -- unreferenced
               (3,10,'new.png','image/png',1,'k3',datetime('now')), -- too young to judge
               (4,10,'task.png','image/png',1,'k4',{old}),   -- pasted into a task description
-              (5,11,'trashed.png','image/png',1,'k5',{old}); -- note in the trash: left to the trash purge
+              (5,11,'trashed.png','image/png',1,'k5',{old}), -- note in the trash: left to the trash purge
+              (6,10,'comment.png','image/png',1,'k6',{old}),  -- in a note comment
+              (7,10,'template.png','image/png',1,'k7',{old}), -- in a task template
+              (8,10,'pad.png','image/png',1,'k8',{old});      -- in a scratchpad
+            INSERT INTO note_comments(note_id,body) VALUES(10,'{{\"src\":\"/api/note-attachments/6\"}}');
+            INSERT INTO member_scratchpads(member_id,group_id,content) VALUES(1,1,'{{\"src\":\"/api/note-attachments/8\"}}');
         ")).unwrap();
+        // Templates hold the description as a JSON string inside their JSON payload.
+        let payload = json!({"description": json!({"src": "/api/note-attachments/7"}).to_string()}).to_string();
+        db.execute("INSERT INTO task_templates(project_id,name,payload) VALUES(7,'T',?)", [payload]).unwrap();
         let alive = |db: &Connection| -> Vec<i64> { db.prepare("SELECT id FROM note_attachments ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect() };
         let marked = |db: &Connection| -> Vec<i64> { db.prepare("SELECT id FROM note_attachments WHERE unreferenced_since IS NOT NULL ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect() };
         assert_eq!(purge_orphaned_attachments(&db).unwrap(), 0, "the first sighting only marks");
@@ -968,7 +1005,7 @@ mod tests {
         // A reference that comes back clears the mark instead.
         db.execute("UPDATE note_attachments SET unreferenced_since=datetime('now','-25 hours') WHERE id=1", []).unwrap();
         assert_eq!(purge_orphaned_attachments(&db).unwrap(), 1);
-        assert_eq!(alive(&db), vec![1, 3, 4, 5]);
+        assert_eq!(alive(&db), vec![1, 3, 4, 5, 6, 7, 8]);
         assert!(marked(&db).is_empty());
         let queued: i64 = db.query_row("SELECT COUNT(*) FROM attachment_trash WHERE storage_key='k2'", [], |r| r.get(0)).unwrap();
         assert_eq!(queued, 1, "the file is queued for the sweeper");

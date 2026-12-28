@@ -113,8 +113,7 @@ fn validate_payload(db: &Connection, group_id: i64, project_id: i64, p: &mut Pay
     p.label_ids.sort_unstable();
     p.label_ids.dedup();
     for lid in &p.label_ids {
-        let ok: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM labels WHERE id=? AND group_id=?)", params![lid, group_id], |r| r.get(0))?;
-        if !ok { return Err(bad_request("Unknown label")); }
+        if !label_exists(db, group_id, *lid)? { return Err(bad_request("Unknown label")); }
     }
     p.fields.retain(|_, v| !v.is_null());
     for (key, value) in &p.fields {
@@ -129,6 +128,24 @@ fn validate_payload(db: &Connection, group_id: i64, project_id: i64, p: &mut Pay
         s.title = crate::security::clean_line(&s.title, "Sub-task title", 1, MAX_TITLE)?;
         crate::security::clean_text(&s.description, "Sub-task description", MAX_DESCRIPTION)?;
         check_priority_status(&s.priority, &s.status)?;
+    }
+    Ok(())
+}
+
+fn label_exists(db: &Connection, group_id: i64, id: i64) -> rusqlite::Result<bool> {
+    db.query_row("SELECT EXISTS(SELECT 1 FROM labels WHERE id=? AND group_id=?)", params![id, group_id], |r| r.get(0))
+}
+
+/// An edit sends the whole payload back, including things that were deleted since the template was
+/// saved and that the form can't show. Those (unchanged from `stored`) are dropped; anything new
+/// is still validated strictly.
+fn drop_stale(db: &Connection, group_id: i64, project_id: i64, stored: &Payload, p: &mut Payload) -> Result<(), ApiError> {
+    let gone = stored.label_ids.iter().copied().filter_map(|id| label_exists(db, group_id, id).map(|ok| (!ok).then_some(id)).transpose()).collect::<rusqlite::Result<Vec<i64>>>()?;
+    p.label_ids.retain(|id| !gone.contains(id));
+    let usable = usable_fields(db, group_id, project_id, &stored.fields)?;
+    p.fields.retain(|key, value| usable.contains_key(key) || stored.fields.get(key) != Some(value));
+    if let Some(m) = p.assignee_id.filter(|m| stored.assignee_id == Some(*m)) {
+        if !access::member_has_project_access(db, m, group_id, project_id)? { p.assignee_id = None; }
     }
     Ok(())
 }
@@ -186,11 +203,15 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, Path(project_
         access::require_project(&db, actor.id, group_id, &role, project_id, ProjectRole::Editor)?;
         let count: i64 = db.query_row("SELECT COUNT(*) FROM task_templates WHERE project_id=?", [project_id], |r| r.get(0))?;
         if count >= MAX_TEMPLATES_PER_PROJECT { return Err(bad_request("Too many templates in this project (max 100)")); }
+        // What a task holds may have gone stale since (a removed option, a person without access):
+        // like the assignee below, that is left out instead of failing the save.
         let mut payload = match (input.task_id, input.payload) {
             (Some(tid), _) => {
                 let (task, _) = access::require_task(&db, actor.id, group_id, &role, tid, ProjectRole::Editor)?;
                 if task.project_id != project_id { return Err(bad_request("The task is not in this project")); }
-                payload_from_task(&db, &task, input.include_subtasks.unwrap_or(true))?
+                let mut p = payload_from_task(&db, &task, input.include_subtasks.unwrap_or(true))?;
+                p.fields = usable_fields(&db, group_id, project_id, &p.fields)?;
+                p
             }
             (None, Some(p)) => p,
             (None, None) => Payload::default(),
@@ -219,7 +240,7 @@ async fn update(State(state): State<AppState>, headers: HeaderMap, Path(id): Pat
         require_owner(&db, actor.id, group_id, &role, &current)?;
         let name = match &input.name { Some(n) => clean_name(n)?, None => current.name.clone() };
         let payload = match input.payload {
-            Some(mut p) => { validate_payload(&db, group_id, current.project_id, &mut p)?; p }
+            Some(mut p) => { drop_stale(&db, group_id, current.project_id, &stored_payload(&current), &mut p)?; validate_payload(&db, group_id, current.project_id, &mut p)?; p }
             None => stored_payload(&current),
         };
         db.execute("UPDATE task_templates SET name=?,payload=?,updated_at=datetime('now') WHERE id=?",
@@ -232,7 +253,7 @@ async fn update(State(state): State<AppState>, headers: HeaderMap, Path(id): Pat
 
 async fn remove(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
     let (actor, group_id, role) = active_group(&state, &headers)?;
-    state.clone().write(move |db| {
+    state.clone().write_tx(move |db| {
         let current = get_template(db, id)?;
         require_owner(db, actor.id, group_id, &role, &current)?;
         db.execute("DELETE FROM task_templates WHERE id=?", [id])?;
@@ -267,9 +288,8 @@ async fn use_template(State(state): State<AppState>, headers: HeaderMap, Path(id
             Some(sid) => { let s = states::get_state(&db, sid)?; if s.project_id != project_id { return Err(bad_request("State does not belong to this project")); } s }
             None => states::state_for_category(&db, project_id, states::category_for(&p.status))?,
         };
-        let label_ids: Vec<i64> = p.label_ids.iter().copied()
-            .filter(|l| db.query_row("SELECT EXISTS(SELECT 1 FROM labels WHERE id=? AND group_id=?)", params![l, group_id], |r| r.get(0)).unwrap_or(false)).collect();
-        let fields = usable_fields(&db, group_id, project_id, &p.fields)?;
+        let label_ids: Vec<i64> = p.label_ids.iter().copied().filter(|l| label_exists(&db, group_id, *l).unwrap_or(false)).collect();
+        let fields = usable_fields(&db, group_id, project_id, &p.fields)?.into_iter().filter_map(|(k, v)| Some((k.parse().ok()?, v))).collect();
         let due_date: Option<String> = match p.due_in_days {
             Some(d) => Some(db.query_row("SELECT date('now', ?)", [format!("+{d} days")], |r| r.get(0))?),
             None => None,
@@ -296,16 +316,16 @@ async fn use_template(State(state): State<AppState>, headers: HeaderMap, Path(id
     }).await
 }
 
-/// Field values of a template that are still valid in the project today.
-fn usable_fields(db: &Connection, group_id: i64, project_id: i64, values: &Map<String, Value>) -> Result<Vec<(i64, Value)>, ApiError> {
-    let mut out = Vec::new();
+/// Field values that are (still) valid in the project today.
+fn usable_fields(db: &Connection, group_id: i64, project_id: i64, values: &Map<String, Value>) -> Result<Map<String, Value>, ApiError> {
+    let mut out = Map::new();
     for (key, value) in values {
         let Ok(fid) = key.parse::<i64>() else { continue };
         let Ok(field) = tasks::get_field(db, fid) else { continue };
         if field.project_id != project_id || tasks::validate_field_value(&field, group_id, db, value).is_err() { continue; }
         // People hidden since the template was saved (agents.rs) are skipped like ones without access.
         if field.kind == "person" && value.as_i64().is_some_and(|m| crate::agents::is_hidden(db, group_id, m).unwrap_or(true)) { continue; }
-        out.push((fid, value.clone()));
+        out.insert(key.clone(), value.clone());
     }
     Ok(out)
 }

@@ -89,19 +89,6 @@ pub fn accessible_project_ids(db: &Connection, member_id: i64, group_id: i64, gr
     Ok(ids)
 }
 
-/// Same as `accessible_project_ids` but looks the group role up itself (used by the websocket
-/// relay, which only knows member + group). Empty set when the member left the group.
-#[allow(dead_code)] // kept for the websocket relay / future callers
-pub fn accessible_project_ids_for(db: &Connection, member_id: i64, group_id: i64) -> rusqlite::Result<HashSet<i64>> {
-    let role: Option<String> = db.query_row("SELECT role FROM group_members WHERE group_id=? AND member_id=?", params![group_id, member_id], |r| r.get(0)).optional()?;
-    match role { Some(role) => accessible_project_ids(db, member_id, group_id, &role), None => Ok(HashSet::new()) }
-}
-
-#[allow(dead_code)]
-pub fn can_access_project(db: &Connection, member_id: i64, group_id: i64, group_role: &str, project_id: i64) -> bool {
-    matches!(project_role(db, member_id, group_id, group_role, project_id), Ok(Some(_)))
-}
-
 /// True when `member_id` (any workspace role) can see the project — used to validate new
 /// assignees / person-field values.
 pub fn member_has_project_access(db: &Connection, member_id: i64, group_id: i64, project_id: i64) -> Result<bool, ApiError> {

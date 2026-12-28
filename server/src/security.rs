@@ -96,9 +96,11 @@ const SESSION_TOUCH_SECS: i64 = 10 * 60;
 #[derive(Clone, Copy, Debug)]
 pub struct SessionInfo { pub member_id: i64, pub group_id: Option<i64> }
 
+/// `synchronous = NORMAL` (SQLite's advice for WAL): no fsync per commit, only at checkpoints. An app
+/// crash loses nothing; a power cut can lose the last commits, never corrupt the file.
 pub fn configure_connection(db: &Connection) -> rusqlite::Result<()> {
     db.busy_timeout(Duration::from_secs(5))?;
-    db.execute_batch("PRAGMA foreign_keys = ON;")
+    db.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")
 }
 
 pub fn init_schema(db: &Connection) -> rusqlite::Result<()> {
@@ -131,28 +133,8 @@ pub fn create_session(db: &Connection, member_id: i64, group_id: Option<i64>) ->
     Ok(token)
 }
 
-/// Resolves a valid session; slides its idle expiry (capped at the absolute lifetime).
-/// (Handlers use `peek_session` on a reader + `touch_session` on the writer instead.)
-#[allow(dead_code)]
-pub fn lookup_session(db: &Connection, token: &str) -> rusqlite::Result<Option<SessionInfo>> {
-    if !is_token(token) { return Ok(None); }
-    let hash = sha256_hex(token);
-    let t = now();
-    let row: Option<(i64, Option<i64>, i64, i64)> = db.query_row(
-        "SELECT member_id,group_id,created_at,last_seen FROM sessions WHERE token_hash=? AND expires_at>? AND created_at>?",
-        params![hash, t, t - SESSION_MAX_SECS],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-    ).optional()?;
-    let Some((member_id, group_id, created_at, last_seen)) = row else { return Ok(None) };
-    if t - last_seen > SESSION_TOUCH_SECS {
-        let expires = (t + SESSION_IDLE_SECS).min(created_at + SESSION_MAX_SECS);
-        db.execute("UPDATE sessions SET last_seen=?,expires_at=? WHERE token_hash=?", params![t, expires, hash])?;
-    }
-    Ok(Some(SessionInfo { member_id, group_id }))
-}
-
-/// Read-only variant of `lookup_session` for reader connections: returns the session plus whether
-/// its sliding expiry is due for a `touch_session` (done separately on the writer).
+/// Resolves a valid session (on a reader connection), plus whether its sliding expiry is due for a
+/// `touch_session` (done separately on the writer).
 pub fn peek_session(db: &Connection, token: &str) -> rusqlite::Result<Option<(SessionInfo, bool)>> {
     if !is_token(token) { return Ok(None); }
     let t = now();
@@ -183,8 +165,7 @@ pub fn delete_session(db: &Connection, token: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Signs a member out everywhere (use after a password change / account disable).
-#[allow(dead_code)]
+/// Signs a member out everywhere but `keep_token` (password change).
 pub fn revoke_member_sessions(db: &Connection, member_id: i64, keep_token: Option<&str>) -> rusqlite::Result<usize> {
     let keep = keep_token.map(sha256_hex).unwrap_or_default();
     db.execute("DELETE FROM sessions WHERE member_id=? AND token_hash<>?", params![member_id, keep])

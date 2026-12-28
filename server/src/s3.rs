@@ -61,12 +61,14 @@ fn region_from_host(host: &str) -> String {
     }
 }
 
-/// Uploads one backup file; retries a couple of times. Returns the object key.
+/// Uploads one backup file; retries a couple of times (sharing one buffer). Returns the object key.
 pub async fn upload(t: &Target, name: &str, body: Vec<u8>) -> Result<String, String> {
     let key = format!("{}{name}", t.prefix);
     let path = format!("/{}/{}", uri_encode(&t.bucket), key.split('/').map(uri_encode).collect::<Vec<_>>().join("/"));
     let client = reqwest::Client::builder().timeout(TIMEOUT).user_agent(concat!("Arnotes/", env!("CARGO_PKG_VERSION"))).build().map_err(|e| e.to_string())?;
-    let payload_hash = hex(&Sha256::digest(&body));
+    let body = axum::body::Bytes::from(body);
+    let hashed = body.clone();
+    let payload_hash = tokio::task::spawn_blocking(move || hex(&Sha256::digest(&hashed))).await.map_err(|e| e.to_string())?;
     let mut last = String::new();
     for attempt in 1..=ATTEMPTS {
         let amz_date = amz_date(SystemTime::now());

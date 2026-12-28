@@ -83,12 +83,12 @@ pub async fn ready(State(state): State<AppState>) -> impl IntoResponse {
     }
 }
 
-/// Resolves on Ctrl+C or SIGTERM (`docker stop`), then asks open websockets to close.
 /// Asks the server to shut down gracefully so it restarts (Docker `restart: unless-stopped`);
 /// used after a database restore was parked (system.rs).
 pub fn request_restart() { RESTART.notify_one(); }
 static RESTART: std::sync::LazyLock<tokio::sync::Notify> = std::sync::LazyLock::new(tokio::sync::Notify::new);
 
+/// Resolves on Ctrl+C, SIGTERM (`docker stop`) or `request_restart`, then asks open websockets to close.
 pub async fn shutdown_signal() {
     let ctrl_c = async { let _ = tokio::signal::ctrl_c().await; };
     #[cfg(unix)]

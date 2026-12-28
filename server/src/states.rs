@@ -43,11 +43,6 @@ fn state_row(r: &rusqlite::Row) -> rusqlite::Result<ProjectState> {
 }
 const STATE_COLUMNS: &str = "id,project_id,name,color,category,position";
 
-fn has_column(db: &Connection, table: &str, col: &str) -> rusqlite::Result<bool> {
-    let cols = db.prepare(&format!("PRAGMA table_info({table})"))?.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(cols.iter().any(|c| c == col))
-}
-
 /// Idempotent schema + migration (runs on every start, after `db::init`):
 /// creates `project_states` / `task_relations`, adds `tasks.state_id`, seeds the 6 default states
 /// for projects that have none, points every task without a (valid) state at the first state of
@@ -79,10 +74,11 @@ pub fn init_schema(db: &Connection) -> rusqlite::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_task_relations_related ON task_relations(related_id);
     "#))?;
-    if !has_column(db, "tasks", "state_id")? {
+    if !crate::db::has_column(db, "tasks", "state_id")? {
         db.execute("ALTER TABLE tasks ADD COLUMN state_id INTEGER REFERENCES project_states(id) ON DELETE SET NULL", [])?;
     }
-    db.execute("CREATE INDEX IF NOT EXISTS idx_tasks_state ON tasks(state_id)", [])?;
+    // (state_id, position): tasks of a state and the end of its board column (tasks::end_position).
+    db.execute_batch("CREATE INDEX IF NOT EXISTS idx_tasks_state_position ON tasks(state_id,position); DROP INDEX IF EXISTS idx_tasks_state;")?;
 
     let tx = db.unchecked_transaction()?;
     // Projects created before states existed (or by the trigger-less first run) get the defaults.
@@ -131,7 +127,7 @@ fn seed_defaults(db: &Connection, project_id: i64) -> rusqlite::Result<()> {
 pub fn get_state(db: &Connection, id: i64) -> Result<ProjectState, ApiError> {
     db.query_row(&format!("SELECT {STATE_COLUMNS} FROM project_states WHERE id=?"), [id], state_row).optional()?.ok_or_else(not_found)
 }
-fn states_of(db: &Connection, project_id: i64) -> Result<Vec<ProjectState>, ApiError> {
+pub fn states_of(db: &Connection, project_id: i64) -> Result<Vec<ProjectState>, ApiError> {
     Ok(db.prepare(&format!("SELECT {STATE_COLUMNS} FROM project_states WHERE project_id=? ORDER BY position,id"))?
         .query_map([project_id], state_row)?.collect::<rusqlite::Result<_>>()?)
 }
@@ -148,9 +144,12 @@ pub fn list_for_group(db: &Connection, group_id: i64, visible: &HashSet<i64>) ->
 pub fn state_for_category(db: &Connection, project_id: i64, category: &str) -> Result<ProjectState, ApiError> {
     let mut list = states_of(db, project_id)?;
     if list.is_empty() { seed_defaults(db, project_id)?; list = states_of(db, project_id)?; }
+    closest_state(&list, category).cloned().ok_or_else(not_found)
+}
+fn closest_state<'a>(list: &'a [ProjectState], category: &str) -> Option<&'a ProjectState> {
     list.iter().find(|s| s.category == category)
         .or_else(|| list.iter().find(|s| is_closed(&s.category) == is_closed(category)))
-        .or(list.first()).cloned().ok_or_else(not_found)
+        .or(list.first())
 }
 
 /// Display name of a task's state ("In Progress"), falling back to the legacy status label.
@@ -202,8 +201,7 @@ pub async fn create_state(State(state): State<AppState>, headers: HeaderMap, Pat
     validate_category(&input.category)?;
     if input.position.is_some_and(|p| !p.is_finite()) { return Err(bad_request("Invalid position")); }
     let st = state.clone();
-    state.write(move |db| {
-    let db: &Connection = db;
+    state.write_tx(move |db| {
     access::require_project(&db, actor.id, group_id, &role, project_id, ProjectRole::Admin)?;
     let count: i64 = db.query_row("SELECT COUNT(*) FROM project_states WHERE project_id=?", [project_id], |r| r.get(0))?;
     if count >= MAX_STATES { return Err(bad_request("Too many states in this project")); }
@@ -229,8 +227,7 @@ pub async fn create_state(State(state): State<AppState>, headers: HeaderMap, Pat
 pub async fn update_state(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<StateUpdate>) -> ApiResult<ProjectState> {
     let (actor, group_id, role) = active_group(&state, &headers)?;
     let st = state.clone();
-    state.write(move |db| {
-    let db: &Connection = db;
+    state.write_tx(move |db| {
     let old = state_admin(&db, id, actor.id, group_id, &role)?;
     let name = match &input.name { Some(n) => crate::security::clean_line(n, "State name", 1, 50)?, None => old.name.clone() };
     let color = match &input.color { Some(c) => crate::security::clean_color(c)?, None => old.color.clone() };
@@ -243,10 +240,8 @@ pub async fn update_state(State(state): State<AppState>, headers: HeaderMap, Pat
         for s in &mut list { if s.id == id { s.category = category.clone(); } }
         check_coverage(&list)?;
     }
-    let tx = db.unchecked_transaction()?;
-    tx.execute("UPDATE project_states SET name=?,color=?,category=?,position=? WHERE id=?", params![name, color, category, position, id])?;
-    if category != old.category { sync_tasks_of_state(&tx, id, &category)?; }
-    tx.commit()?;
+    db.execute("UPDATE project_states SET name=?,color=?,category=?,position=? WHERE id=?", params![name, color, category, position, id])?;
+    if category != old.category { sync_tasks_of_state(db, id, &category)?; }
     let updated = get_state(&db, id)?;
     emit_states(&st, group_id, old.project_id, id, actor.id, false);
     Ok(Json(updated))
@@ -258,34 +253,33 @@ pub async fn update_state(State(state): State<AppState>, headers: HeaderMap, Pat
 pub async fn delete_state(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Query(q): Query<DeleteQuery>) -> Result<StatusCode, ApiError> {
     let (actor, group_id, role) = active_group(&state, &headers)?;
     let st = state.clone();
-    state.write(move |db| {
-    let db: &Connection = db;
+    state.write_tx(move |db| {
     let old = state_admin(&db, id, actor.id, group_id, &role)?;
     let list = states_of(&db, old.project_id)?;
     if list.len() <= 1 { return Err(bad_request("A project needs at least one state")); }
     let rest: Vec<ProjectState> = list.iter().filter(|s| s.id != id).cloned().collect();
     check_coverage(&rest)?;
-    let task_ids: Vec<i64> = db.prepare("SELECT id FROM tasks WHERE state_id=?")?.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    // (task id, in the trash)
+    let task_ids: Vec<(i64, bool)> = db.prepare("SELECT id,deleted_at IS NOT NULL FROM tasks WHERE state_id=?")?
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    let live = task_ids.iter().filter(|(_, trashed)| !trashed).count();
     let target = match q.move_to {
         Some(t) => Some(rest.iter().find(|s| s.id == t).cloned().ok_or_else(|| bad_request("Pick another state of this project to move the tasks to"))?),
         None if task_ids.is_empty() => None,
-        None => return Err(bad_request(&format!("Choose a state to move its {} task{} to", task_ids.len(), if task_ids.len() == 1 { "" } else { "s" }))),
+        // Only trashed tasks, which nobody sees in the column: no need to ask, they get the closest state.
+        None if live == 0 => closest_state(&rest, &old.category).cloned(),
+        None => return Err(bad_request(&format!("Choose a state to move its {live} task{} to", if live == 1 { "" } else { "s" }))),
     };
-    let tx = db.unchecked_transaction()?;
     if let Some(target) = &target {
-        let closed = is_closed(&target.category);
-        tx.execute(
+        db.execute(
             "UPDATE tasks SET state_id=?1, status=?2, updated_at=datetime('now'),
                completed_at=CASE WHEN ?3 THEN COALESCE(completed_at,datetime('now')) ELSE NULL END WHERE state_id=?4",
-            params![target.id, status_for(&target.category), closed, id],
+            params![target.id, status_for(&target.category), is_closed(&target.category), id],
         )?;
         let text = format!("changed status from {} to {}", old.name, target.name);
-        for task_id in &task_ids {
-            tx.execute("INSERT INTO task_updates(task_id,member_id,kind,content) VALUES(?,?,'event',?)", params![task_id, actor.id, text])?;
-        }
+        for (task_id, _) in &task_ids { event(db, *task_id, actor.id, &text)?; }
     }
-    tx.execute("DELETE FROM project_states WHERE id=?", [id])?;
-    tx.commit()?;
+    db.execute("DELETE FROM project_states WHERE id=?", [id])?;
     emit_states(&st, group_id, old.project_id, id, actor.id, true);
     Ok(StatusCode::NO_CONTENT)
     }).await
@@ -356,8 +350,7 @@ pub async fn create_relation(State(state): State<AppState>, headers: HeaderMap, 
 /// `create_relation` for an already authenticated member (also used by the MCP tools, mcp/tools.rs).
 pub async fn create_relation_as(state: &AppState, actor_id: i64, group_id: i64, role: String, id: i64, input: RelationInput) -> Result<Relation, ApiError> {
     let st = state.clone();
-    state.write(move |db| {
-    let db: &Connection = db;
+    state.write_tx(move |db| {
     let (task, _) = access::require_task(&db, actor_id, group_id, &role, id, ProjectRole::Editor)?;
     let (related, _) = access::require_task(&db, actor_id, group_id, &role, input.related_id, ProjectRole::Viewer)?;
     if task.id == related.id { return Err(bad_request("A task cannot be related to itself")); }
@@ -391,8 +384,7 @@ pub async fn delete_relation(State(state): State<AppState>, headers: HeaderMap, 
 /// `delete_relation` for an already authenticated member (also used by the MCP tools); returns the removed relation.
 pub async fn delete_relation_as(state: &AppState, actor_id: i64, group_id: i64, role: String, id: i64) -> Result<Relation, ApiError> {
     let st = state.clone();
-    state.write(move |db| {
-    let db: &Connection = db;
+    state.write_tx(move |db| {
     let relation = db.query_row("SELECT id,task_id,related_id,kind,created_by,created_at FROM task_relations WHERE id=?", [id], relation_row).optional()?.ok_or_else(not_found)?;
     let (a, role_a) = access::require_task(&db, actor_id, group_id, &role, relation.task_id, ProjectRole::Viewer)?;
     let (b, role_b) = access::require_task(&db, actor_id, group_id, &role, relation.related_id, ProjectRole::Viewer)?;
@@ -417,7 +409,7 @@ mod tests {
             CREATE TABLE members(id INTEGER PRIMARY KEY);
             CREATE TABLE projects(id INTEGER PRIMARY KEY, group_id INTEGER, identifier TEXT NOT NULL DEFAULT 'P');
             CREATE TABLE tasks(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, seq INTEGER NOT NULL DEFAULT 1,
-              status TEXT NOT NULL DEFAULT 'todo', updated_at TEXT NOT NULL DEFAULT (datetime('now')), completed_at TEXT);
+              position REAL NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'todo', updated_at TEXT NOT NULL DEFAULT (datetime('now')), completed_at TEXT);
             CREATE TABLE task_updates(id INTEGER PRIMARY KEY, task_id INTEGER, member_id INTEGER, kind TEXT, content TEXT);
             INSERT INTO projects(id) VALUES(1),(2);
             INSERT INTO tasks(id,project_id,status) VALUES(1,1,'todo'),(2,1,'done'),(3,2,'in_review'),(4,2,'bogus');").unwrap();
